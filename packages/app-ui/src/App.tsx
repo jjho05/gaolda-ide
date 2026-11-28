@@ -247,6 +247,7 @@ export function App({
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
+  const [showAddRepoForm, setShowAddRepoForm] = useState<boolean>(false);
 
   const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -401,6 +402,12 @@ export function App({
         return;
       }
 
+      if (!event.shiftKey && key === "b") {
+        event.preventDefault();
+        setSidebarVisible((prev) => !prev);
+        return;
+      }
+
       if ((!event.shiftKey && key === ",") || (event.shiftKey && key === "j")) {
         event.preventDefault();
         setSettingsOpen((prev) => !prev);
@@ -435,6 +442,8 @@ export function App({
         setSettingsOpen(false);
         userModifiedPrefsRef.current.mode = true;
         setMode((prev) => (prev === "ide" ? "app" : "ide"));
+      } else if (data.action === "toggle-sidebar") {
+        setSidebarVisible((prev) => !prev);
       }
     }
 
@@ -736,8 +745,30 @@ export function App({
     setSidebarVisible((prev) => !prev);
   }, []);
 
+  const handleTopBarAddProject = useCallback(() => {
+    setErrorMessage(null);
+    if (effectivePickFolder) {
+      void effectivePickFolder()
+        .then(async (selected) => {
+          if (selected && selected.trim().length > 0) {
+            await handleRegisterProject(selected.trim());
+          }
+        })
+        .catch((err) => {
+          setErrorMessage(err instanceof Error ? err.message : String(err));
+        });
+      return;
+    }
+    setSettingsOpen(false);
+    setMode("app");
+    setShowAddRepoForm((prev) => !prev);
+  }, [effectivePickFolder, handleRegisterProject]);
+
+  // Hybrid A+B: collapsing the rail (`⌘B`) in Agents mode enters Codex Pure focus mode
+  const agentsFocusMode = mode === "app" && !settingsOpen && !sidebarVisible;
+
   return (
-    <div className="gaolda-shell">
+    <div className={`gaolda-shell ${agentsFocusMode ? "gaolda-shell--focus" : ""}`}>
       <TopBar
         activeMode={mode}
         settingsOpen={settingsOpen}
@@ -745,22 +776,27 @@ export function App({
         projects={projects}
         activeProjectId={activeProject?.id ?? null}
         onSelectProject={setActiveProjectId}
+        onAddProject={handleTopBarAddProject}
+        onOpenInIde={handleOpenInIde}
         sidebarVisible={sidebarVisible}
         onToggleSidebar={handleToggleSidebar}
         onToggleSettings={handleToggleSettings}
+        busy={busy}
         theme={theme}
         messages={messages}
       />
 
-      <div className="gaolda-workbench">
-        <ActivityBar
-          activeMode={mode}
-          settingsOpen={settingsOpen}
-          settingsSection={settingsSection}
-          onSelectMode={handleSelectMode}
-          onOpenSettings={handleOpenSettings}
-          messages={messages}
-        />
+      <div className={`gaolda-workbench ${agentsFocusMode ? "gaolda-workbench--rail-hidden" : ""}`}>
+        {!agentsFocusMode && (
+          <ActivityBar
+            activeMode={mode}
+            settingsOpen={settingsOpen}
+            settingsSection={settingsSection}
+            onSelectMode={handleSelectMode}
+            onOpenSettings={handleOpenSettings}
+            messages={messages}
+          />
+        )}
 
         <main className="gaolda-main">
           {settingsOpen ? (
@@ -773,7 +809,9 @@ export function App({
               startupMode={startupMode}
               offlineMode={offlineMode}
               editorSettings={editorSettings}
+              ideStatus={ideStatus}
               agentStatus={agentStatus}
+              projects={projects}
               onChangeLocale={(nextLocale) => persistPreferences({ locale: nextLocale })}
               onChangeTheme={(nextTheme) => persistPreferences({ theme: nextTheme })}
               onChangeStartupMode={(nextStartup) =>
@@ -785,6 +823,8 @@ export function App({
               onChangeEditorSettings={persistEditorSettings}
               onWakeAgent={() => handleEnsureAgent(activeProject?.id)}
               onHibernateAgent={handleHibernateAgent}
+              onHibernateIde={handleHibernateIde}
+              onRemoveProject={handleRemoveProject}
               hardware={hardware}
               busy={busy}
               errorMessage={errorMessage}
@@ -796,22 +836,15 @@ export function App({
             <ModeAppView
               projects={projects}
               activeProjectId={activeProject?.id ?? null}
-              ideStatus={ideStatus}
               agentStatus={agentStatus}
-              hardware={hardware}
-              offlineMode={offlineMode}
-              sidebarVisible={sidebarVisible}
+              showAddRepoForm={showAddRepoForm}
               busy={busy}
               errorMessage={errorMessage}
-              onSelectProject={setActiveProjectId}
+              onCloseAddRepoForm={() => setShowAddRepoForm(false)}
               onOpenInIde={handleOpenInIde}
               onRegisterProject={handleRegisterProject}
-              onRemoveProject={handleRemoveProject}
-              onHibernateIde={handleHibernateIde}
               onEnsureAgent={handleEnsureAgent}
               onHibernateAgent={handleHibernateAgent}
-              onOpenSettings={handleOpenSettings}
-              pickFolder={effectivePickFolder}
               messages={messages}
             />
           ) : (
@@ -834,16 +867,16 @@ export function App({
         </main>
       </div>
 
-      <StatusBar
-        ideStatus={ideStatus}
-        agentStatus={agentStatus}
-        hardware={hardware}
-        offlineMode={offlineMode}
-        busy={busy}
-        onHibernateIde={handleHibernateIde}
-        onOpenSettings={handleOpenSettings}
-        messages={messages}
-      />
+      {!agentsFocusMode && (
+        <StatusBar
+          ideStatus={ideStatus}
+          agentStatus={agentStatus}
+          hardware={hardware}
+          offlineMode={offlineMode}
+          onOpenSettings={handleOpenSettings}
+          messages={messages}
+        />
+      )}
     </div>
   );
 }

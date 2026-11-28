@@ -12,9 +12,12 @@ export interface TopBarProps {
   projects: Project[];
   activeProjectId: string | null;
   onSelectProject: (projectId: string) => void;
+  onAddProject: () => void;
+  onOpenInIde: (projectId: string) => void;
   sidebarVisible: boolean;
   onToggleSidebar: () => void;
   onToggleSettings: () => void;
+  busy: boolean;
   theme: ThemeId;
   messages: Messages;
 }
@@ -26,9 +29,12 @@ export function TopBar({
   projects,
   activeProjectId,
   onSelectProject,
+  onAddProject,
+  onOpenInIde,
   sidebarVisible,
   onToggleSidebar,
   onToggleSettings,
+  busy,
   theme,
   messages,
 }: TopBarProps) {
@@ -36,6 +42,7 @@ export function TopBar({
     { mode: "ide", label: messages.topbar.ideTab },
     { mode: "app", label: messages.topbar.agentsTab },
   ];
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
 
   return (
     <header className="gaolda-topbar">
@@ -43,6 +50,29 @@ export function TopBar({
         <span className="gaolda-topbar-brand" aria-hidden="true">
           <CamaraAbiertaMark theme={theme} size={16} />
         </span>
+
+        <button
+          type="button"
+          className={`gaolda-icon-btn ${sidebarVisible && !settingsOpen ? "gaolda-icon-btn--active" : ""}`}
+          aria-label={messages.topbar.toggleSidebar}
+          aria-pressed={sidebarVisible}
+          title={`${messages.topbar.toggleSidebar} (⌘B)`}
+          onClick={onToggleSidebar}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect
+              x="1.5"
+              y="2.5"
+              width="13"
+              height="11"
+              rx="1.5"
+              stroke="currentColor"
+              strokeWidth="1.25"
+            />
+            <line x1="5.75" y1="2.5" x2="5.75" y2="13.5" stroke="currentColor" strokeWidth="1.25" />
+          </svg>
+        </button>
+
         <div
           className="gaolda-tablist"
           role="tablist"
@@ -67,51 +97,68 @@ export function TopBar({
       </div>
 
       <div className="gaolda-topbar-center">
-        <select
-          aria-label={messages.topbar.activeRepositoryLabel}
-          className="gaolda-workspace-select"
-          value={activeProjectId ?? ""}
-          onChange={(e) => {
-            if (e.target.value) {
-              onSelectProject(e.target.value);
-            }
-          }}
-          disabled={projects.length === 0}
-        >
-          {projects.length === 0 ? (
-            <option value="">{messages.topbar.noRepositoryOption}</option>
-          ) : (
-            projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))
-          )}
-        </select>
+        <div className="gaolda-workspace-picker">
+          <select
+            aria-label={messages.topbar.activeRepositoryLabel}
+            className="gaolda-workspace-select"
+            value={activeProjectId ?? ""}
+            onChange={(e) => {
+              if (e.target.value) {
+                onSelectProject(e.target.value);
+              }
+            }}
+            disabled={projects.length === 0}
+          >
+            {projects.length === 0 ? (
+              <option value="">{messages.topbar.noRepositoryOption}</option>
+            ) : (
+              projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))
+            )}
+          </select>
+          <button
+            type="button"
+            className="gaolda-icon-btn"
+            aria-label={messages.agents.addRepository}
+            title={messages.agents.addRepository}
+            onClick={onAddProject}
+            disabled={busy}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M8 3.25v9.5M3.25 8h9.5"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div className="gaolda-topbar-right">
-        <button
-          type="button"
-          className={`gaolda-icon-btn ${sidebarVisible && !settingsOpen ? "gaolda-icon-btn--active" : ""}`}
-          aria-label={messages.topbar.toggleSidebar}
-          aria-pressed={sidebarVisible}
-          title={messages.topbar.toggleSidebar}
-          onClick={onToggleSidebar}
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect
-              x="1.5"
-              y="2.5"
-              width="13"
-              height="11"
-              rx="1.5"
-              stroke="currentColor"
-              strokeWidth="1.25"
-            />
-            <line x1="5.75" y1="2.5" x2="5.75" y2="13.5" stroke="currentColor" strokeWidth="1.25" />
-          </svg>
-        </button>
+        {!settingsOpen && activeMode === "app" && activeProject && (
+          <button
+            type="button"
+            className="gaolda-topbar-ghost-btn"
+            onClick={() => onOpenInIde(activeProject.id)}
+            disabled={busy}
+          >
+            <svg width="13" height="13" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path
+                d="M10.5 3.5h4v4M14.5 3.5 8.5 9.5M13 10.5v3.2a1.3 1.3 0 0 1-1.3 1.3H4.8a1.3 1.3 0 0 1-1.3-1.3V6.8A1.3 1.3 0 0 1 4.8 5.5H8"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>{messages.agents.openInIde}</span>
+          </button>
+        )}
 
         <button
           type="button"

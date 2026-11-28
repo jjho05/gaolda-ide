@@ -7,8 +7,6 @@ export interface StatusBarProps {
   agentStatus: AgentHostStatus;
   hardware: HardwareSnapshot | null;
   offlineMode: boolean;
-  busy: boolean;
-  onHibernateIde: () => Promise<void>;
   onOpenSettings: (section: SettingsSection) => void;
   messages: Messages;
 }
@@ -25,63 +23,36 @@ function formatHardwarePill(hardware: HardwareSnapshot | null, messages: Message
   return `${formatProfileName(hardware.activeProfile, messages)} · ${gb} GB`;
 }
 
-function dotClassFor(state: IdeHostStatus["state"]): string {
-  if (state === "ready") return "gaolda-dot--ready";
-  if (state === "booting") return "gaolda-dot--booting";
-  if (state === "stopping") return "gaolda-dot--stopping";
-  return "gaolda-dot--hibernated";
-}
-
 export function StatusBar({
   ideStatus,
   agentStatus,
   hardware,
   offlineMode,
-  busy,
-  onHibernateIde,
   onOpenSettings,
   messages,
 }: StatusBarProps) {
-  const ideRunning = ideStatus.state === "ready" || ideStatus.state === "booting";
   const ideLabel = `${messages.statusBar.idePrefix}: ${messages.statusBar.states[ideStatus.state]}`;
   const agentLabel = `${messages.statusBar.agentsPrefix}: ${messages.statusBar.states[agentStatus.state]}`;
 
   return (
     <footer className="gaolda-statusbar" aria-label={messages.statusBar.regionLabel}>
       <div className="gaolda-statusbar-group">
-        <span className="gaolda-statusbar-item">
-          <span className={`gaolda-dot ${dotClassFor(ideStatus.state)}`} aria-hidden="true" />
-          <span>{ideLabel}</span>
-        </span>
-        {ideStatus.pid && (
-          <span className="gaolda-statusbar-muted gaolda-mono-inline">PID {ideStatus.pid}</span>
-        )}
-        {ideRunning && (
-          <button
-            type="button"
-            className="gaolda-statusbar-btn"
-            disabled={busy}
-            onClick={() => {
-              void onHibernateIde().catch(() => {
-                // App.tsx surfaces errorMessage banner on hibernate failure
-              });
-            }}
-          >
-            {messages.statusBar.hibernateQuick}
-          </button>
-        )}
-
+        <button
+          type="button"
+          className="gaolda-statusbar-btn"
+          onClick={() => onOpenSettings("rendimiento")}
+        >
+          {ideLabel}
+        </button>
         <span className="gaolda-statusbar-sep" aria-hidden="true">
           ·
         </span>
-
         <button
           type="button"
-          className="gaolda-statusbar-btn gaolda-statusbar-item"
+          className="gaolda-statusbar-btn"
           onClick={() => onOpenSettings("agentes")}
         >
-          <span className={`gaolda-dot ${dotClassFor(agentStatus.state)}`} aria-hidden="true" />
-          <span>{agentLabel}</span>
+          {agentLabel}
         </button>
       </div>
 

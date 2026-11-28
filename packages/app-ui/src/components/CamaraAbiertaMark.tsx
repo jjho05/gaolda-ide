@@ -1,16 +1,17 @@
 import type { ThemeId } from "@gaolda/contracts";
-import { useId } from "react";
 
 export interface CamaraAbiertaMarkProps {
   theme: ThemeId;
   size?: number;
 }
 
+/**
+ * Monochrome + ice-blue Camera-Aperture brand mark aligned with Gaolda's P2 Graphite palette.
+ */
 export function CamaraAbiertaMark({ theme, size = 48 }: CamaraAbiertaMarkProps) {
-  const uid = useId();
   const isLight = theme === "gaolda-light";
-  const portalGradId = `gaolda_gp_${uid}`;
-  const coreGradId = `gaolda_gc_${uid}`;
+  const frameColor = isLight ? "#14171D" : "#E5E8EE";
+  const coreColor = isLight ? "#0284C7" : "#38BDF8";
 
   return (
     <svg
@@ -21,40 +22,11 @@ export function CamaraAbiertaMark({ theme, size = 48 }: CamaraAbiertaMarkProps) 
       fill="none"
       aria-hidden="true"
     >
-      <defs>
-        <linearGradient
-          id={portalGradId}
-          x1="3"
-          y1="3"
-          x2="21"
-          y2="21"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor={isLight ? "#059669" : "#6EE7B7"} />
-          <stop offset={isLight ? "60%" : "50%"} stopColor={isLight ? "#0F766E" : "#10B981"} />
-          <stop offset="100%" stopColor={isLight ? "#115E59" : "#0F766E"} />
-        </linearGradient>
-        <linearGradient
-          id={coreGradId}
-          x1="9"
-          y1="9"
-          x2="15"
-          y2="15"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor={isLight ? "#0284C7" : "#7DD3FC"} />
-          {!isLight && <stop offset="55%" stopColor="#06B6D4" />}
-          <stop offset="100%" stopColor="#0369A1" />
-        </linearGradient>
-      </defs>
       <path
         d="M 14.2 3.2 L 8.2 3.2 A 5.0 5.0 0 0 0 3.2 8.2 L 3.2 15.8 A 5.0 5.0 0 0 0 8.2 20.8 L 15.8 20.8 A 5.0 5.0 0 0 0 20.8 15.8 L 20.8 9.8 L 17.6 9.8 L 17.6 15.8 A 1.8 1.8 0 0 1 15.8 17.6 L 8.2 17.6 A 1.8 1.8 0 0 1 6.4 15.8 L 6.4 8.2 A 1.8 1.8 0 0 1 8.2 6.4 L 14.2 6.4 Z"
-        fill={`url(#${portalGradId})`}
+        fill={frameColor}
       />
-      <path
-        d="M 10.8500 9.5000 L 13.1500 9.5000 A 1.3500 1.3500 0 0 1 14.5000 10.8500 L 14.5000 13.1500 A 1.3500 1.3500 0 0 1 13.1500 14.5000 L 10.8500 14.5000 A 1.3500 1.3500 0 0 1 9.5000 13.1500 L 9.5000 10.8500 A 1.3500 1.3500 0 0 1 10.8500 9.5000 Z"
-        fill={`url(#${coreGradId})`}
-      />
+      <rect x="9.6" y="9.6" width="4.8" height="4.8" rx="1.35" fill={coreColor} />
     </svg>
   );
 }

@@ -8,7 +8,12 @@ import type {
 } from "@gaolda/contracts";
 import { useState } from "react";
 import type { Messages } from "../i18n/messages.js";
-import type { HardwareSnapshot, ResourceProfile } from "../services/daemonClient.js";
+import type {
+  HardwareSnapshot,
+  IdeHostStatus,
+  Project,
+  ResourceProfile,
+} from "../services/daemonClient.js";
 
 export type SettingsSection =
   | "general"
@@ -28,7 +33,9 @@ export interface SettingsViewProps {
   startupMode: StartupMode;
   offlineMode: boolean;
   editorSettings: EditorSettings;
+  ideStatus: IdeHostStatus;
   agentStatus: AgentHostStatus;
+  projects: Project[];
   onChangeLocale: (locale: Locale) => Promise<void>;
   onChangeTheme: (theme: ThemeId) => Promise<void>;
   onChangeStartupMode: (mode: StartupMode) => Promise<void>;
@@ -36,6 +43,8 @@ export interface SettingsViewProps {
   onChangeEditorSettings: (patch: EditorSettingsPatch) => Promise<void>;
   onWakeAgent: () => Promise<void>;
   onHibernateAgent: () => Promise<void>;
+  onHibernateIde: () => Promise<void>;
+  onRemoveProject: (projectId: string) => Promise<void>;
   hardware: HardwareSnapshot | null;
   busy: boolean;
   errorMessage: string | null;
@@ -83,7 +92,9 @@ export function SettingsView({
   startupMode,
   offlineMode,
   editorSettings,
+  ideStatus,
   agentStatus,
+  projects,
   onChangeLocale,
   onChangeTheme,
   onChangeStartupMode,
@@ -91,6 +102,8 @@ export function SettingsView({
   onChangeEditorSettings,
   onWakeAgent,
   onHibernateAgent,
+  onHibernateIde,
+  onRemoveProject,
   hardware,
   busy,
   errorMessage,
@@ -1131,6 +1144,34 @@ export function SettingsView({
             </div>
 
             <div className="gaolda-settings-section">
+              <h2 className="gaolda-section-heading">
+                {messages.agents.repositoriesHeading} ({projects.length})
+              </h2>
+              {projects.length === 0 ? (
+                <p className="gaolda-setting-desc">{messages.agents.emptyRepositories}</p>
+              ) : (
+                <div className="gaolda-settings-rows">
+                  {projects.map((project) => (
+                    <div key={project.id} className="gaolda-setting-row">
+                      <div className="gaolda-setting-meta">
+                        <span className="gaolda-setting-label">{project.name}</span>
+                        <p className="gaolda-setting-desc gaolda-mono-inline">{project.path}</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="gaolda-btn gaolda-btn--compact gaolda-btn--danger"
+                        disabled={busy}
+                        onClick={() => void onRemoveProject(project.id)}
+                      >
+                        {messages.agents.removeRepo}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="gaolda-settings-section">
               <h2 className="gaolda-section-heading">{t.agentes.clisHeading}</h2>
               <p className="gaolda-setting-desc">{t.agentes.clisDesc}</p>
             </div>
@@ -1144,14 +1185,30 @@ export function SettingsView({
                 <h1 className="gaolda-settings-title">{t.rendimiento.title}</h1>
                 <p className="gaolda-settings-subtitle">{t.rendimiento.subtitle}</p>
               </div>
-              <button
-                type="button"
-                className="gaolda-btn"
-                onClick={() => void onRefreshHardware()}
-                disabled={busy}
-              >
-                {t.rendimiento.refreshButton}
-              </button>
+              <div className="gaolda-actions">
+                {(ideStatus.state === "ready" || ideStatus.state === "booting") && (
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--danger"
+                    onClick={() => {
+                      void onHibernateIde().catch(() => {
+                        // App.tsx surfaces errorMessage banner on hibernate failure
+                      });
+                    }}
+                    disabled={busy}
+                  >
+                    {messages.ide.hibernateIde}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="gaolda-btn"
+                  onClick={() => void onRefreshHardware()}
+                  disabled={busy}
+                >
+                  {t.rendimiento.refreshButton}
+                </button>
+              </div>
             </header>
 
             <div className="gaolda-settings-section">

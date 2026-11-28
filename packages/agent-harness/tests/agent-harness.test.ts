@@ -30,16 +30,21 @@ describe("@gaolda/agent-harness", () => {
     }
   });
 
-  it("disables all telemetry, account, official-brand, and office plugins in Cordis overlay", () => {
+  it("disables all telemetry, account, official-brand, recommendation, and unused shell/meta plugins in Cordis overlay", () => {
     const onlineYaml = buildGaoldaDshPatchYaml({
       gaoldaPluginPath: "/abs/gaolda-plugin.js",
       offlineMode: false,
       theme: "gaolda-dark",
       locale: "es",
+      platform: "darwin",
     });
     for (const pluginId of GAOLDA_DISABLED_DSH_PLUGINS) {
       expect(onlineYaml).toContain(`- id: ${pluginId}\n  disabled: true`);
     }
+    expect(onlineYaml).toContain("- id: tool-pwsh\n  disabled: true");
+    expect(onlineYaml).not.toContain("- id: tool-bash\n  disabled: true");
+    expect(onlineYaml).toContain("- id: session-title-llm\n  disabled: true");
+    expect(onlineYaml).toContain("- id: ui-creation-recommendations\n  disabled: true");
     expect(onlineYaml).toContain("- id: ui-theme\n  config:\n    preference: dark");
     expect(onlineYaml).toContain("- id: locale\n  config:\n    preference: es");
     expect(onlineYaml).toContain(
@@ -57,7 +62,9 @@ describe("@gaolda/agent-harness", () => {
       offlineMode: true,
       theme: "gaolda-light",
       locale: "en",
+      platform: "win32",
     });
+    expect(offlineYaml).toContain("- id: tool-bash\n  disabled: true");
     expect(offlineYaml).toContain("- id: ui-theme\n  config:\n    preference: light");
     expect(offlineYaml).toContain("- id: locale\n  config:\n    preference: en");
     expect(offlineYaml).toContain("- id: web-fetch-http\n  disabled: true");

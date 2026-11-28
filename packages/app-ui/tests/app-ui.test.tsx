@@ -155,7 +155,11 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(document.documentElement.lang).toBe("en");
     expect(screen.getByRole("button", { name: /^Offline$/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^EN$/i })).toBeInTheDocument();
-    expect(screen.getAllByText("/tmp/demo").length).toBeGreaterThanOrEqual(1);
+    // Zero redundant repository sidebar in Agents mode — active repo lives cleanly in TopBar
+    expect(
+      screen.queryByRole("complementary", { name: /Repository List/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def");
     expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
@@ -168,7 +172,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
   });
 
-  it("hydrates embedded DeepSeek Harness in Agents mode, supports hibernate/wake, and navigates to Settings -> Modelos", async () => {
+  it("hydrates embedded DeepSeek Harness full-bleed in Agents mode, toggles A/B focus mode with Cmd+B, supports hibernate/wake in Settings, and opens Modelos", async () => {
     const call = vi.fn(async (method: string) => {
       if (method === "hardware.snapshot") return makeEcoHardware(16384);
       if (method === "projects.list") {
@@ -211,7 +215,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByRole("button", { name: /^Eco · 16 GB$/i })).toBeInTheDocument(),
     );
 
-    // Embedded DeepSeek Harness iframe mounts lazily via agent.ensure
+    // Embedded DeepSeek Harness iframe mounts lazily via agent.ensure without debug bar or PIDs
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("agent.ensure", { projectId: "abc1234567890def" });
       expect(screen.getByTitle(/Gaolda Agents \(DeepSeek Harness\)/i)).toHaveAttribute(
@@ -219,16 +223,35 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         "http://127.0.0.1:49888/?gaolda_embed=testsecret",
       );
     });
+    expect(screen.queryByText(/PID 6200/i)).not.toBeInTheDocument();
 
-    // Hibernating Agents stops DSH and offers Wake Agents
+    // Hybrid A+B: Cmd+B collapses the left rail and StatusBar into Codex Pure focus mode
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(
+      screen.queryByRole("complementary", { name: /Barra de actividad/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("contentinfo", { name: /Barra de estado/i })).not.toBeInTheDocument();
+
+    // Pressing Cmd+B again restores the rail and StatusBar
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(screen.getByRole("contentinfo", { name: /Barra de estado/i })).toBeInTheDocument();
+
+    // Clicking Agents status in StatusBar opens Settings -> Agentes where Hibernate Agents lives
+    fireEvent.click(screen.getByRole("button", { name: /Agents: Listo/i }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: /Agentes \(DeepSeek Harness\)/i }),
+      ).toBeInTheDocument(),
+    );
+
     fireEvent.click(screen.getByRole("button", { name: /^Hibernar Agents$/i }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("agent.hibernate", {});
       expect(screen.getByRole("button", { name: /^Despertar Agents$/i })).toBeInTheDocument();
     });
 
-    // Quick Models button jumps directly to Settings -> Modelos (Model Hub)
-    fireEvent.click(screen.getByRole("button", { name: /Modelos/i }));
+    // Navigate to Modelos (Model Hub) inside Unified Settings
+    fireEvent.click(screen.getByRole("button", { name: /Modelos \(Model Hub\)/i }));
 
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /Modelos \(Model Hub\)/i })).toBeInTheDocument(),
@@ -442,7 +465,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         "true",
       ),
     );
-    expect(screen.getByText(/^Repositories \(0\)$/i)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /Agents Workspace/i })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "e", metaKey: true });
     await waitFor(() =>
@@ -450,7 +473,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     );
   });
 
-  it("registers repositories via native folder picker and inline path entry, and removes repositories", async () => {
+  it("registers repositories via TopBar folder picker and inline bar, and removes repositories in Settings", async () => {
     const projects = [
       {
         id: "abc1234567890def",
@@ -498,17 +521,20 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       />,
     );
 
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
+    const repoSelect = await screen.findByLabelText(/Active repository/i);
+    await waitFor(() => expect(repoSelect).toHaveValue("abc1234567890def"));
 
     fireEvent.click(screen.getByRole("button", { name: /\+ Add Repository/i }));
     await waitFor(() => {
       expect(pickFolder).toHaveBeenCalledTimes(1);
       expect(call).toHaveBeenCalledWith("projects.register", { path: "/tmp/native-repo" });
-      expect(within(repoSidebar).getByText("/tmp/native-repo")).toBeInTheDocument();
+      expect(repoSelect).toHaveValue("fedcba9876543210");
     });
 
-    const removeButtons = within(repoSidebar).getAllByRole("button", { name: /^Remove$/i });
+    // Remove registered repository cleanly from Unified Settings -> Agents
+    fireEvent.click(screen.getByRole("button", { name: /Agents:/i }));
+    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+    const removeButtons = screen.getAllByRole("button", { name: /^Remove$/i });
     const firstRemove = removeButtons[0];
     expect(firstRemove).toBeDefined();
     if (firstRemove) {
@@ -517,12 +543,12 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("projects.remove", { id: "abc1234567890def" });
-      expect(within(repoSidebar).queryByText("/tmp/demo")).not.toBeInTheDocument();
+      expect(screen.queryByText("/tmp/demo")).not.toBeInTheDocument();
     });
 
     unmount();
 
-    // Browser / fallback mode without native pickFolder opens inline path-entry form
+    // Browser / fallback mode without native pickFolder opens compact inline path-entry bar
     const callManual = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "hardware.snapshot") return makeEcoHardware();
       if (method === "projects.list") return [];
@@ -556,11 +582,11 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     await waitFor(() => {
       expect(callManual).toHaveBeenCalledWith("projects.register", { path: "/tmp/manual-repo" });
-      expect(screen.getAllByText("/tmp/manual-repo").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111222233334444");
     });
   });
 
-  it("hibernates running IDE via ide.hibernate (both IDE view and StatusBar), unmounts iframe, and reacts to ide.status events", async () => {
+  it("hibernates running IDE via ide.hibernate (both IDE view and Settings -> Performance), unmounts iframe, and reacts to ide.status events without showing PIDs", async () => {
     const bus: { listener: ((event: DaemonEvent) => void) | null } = { listener: null };
 
     const call = vi.fn(async (method: string) => {
@@ -599,24 +625,23 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       />,
     );
 
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def"),
+    );
 
-    // Open in IDE from Agents view
-    const openButtons = within(repoSidebar).getAllByRole("button", { name: /Open in IDE/i });
-    const firstOpen = openButtons[0];
-    expect(firstOpen).toBeDefined();
-    if (firstOpen) fireEvent.click(firstOpen);
+    // Open in IDE from clean TopBar ghost button
+    const topBar = screen.getByRole("banner");
+    fireEvent.click(within(topBar).getByRole("button", { name: /^Open in IDE$/i }));
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" });
       expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument();
     });
 
-    // StatusBar shows quick Hibernate button when running
+    // StatusBar is quiet: shows IDE: Ready with zero raw PIDs or noisy Hibernate buttons
     const statusBar = screen.getByRole("contentinfo", { name: /Status Bar/i });
     expect(within(statusBar).getByText(/IDE: Ready/i)).toBeInTheDocument();
-    expect(within(statusBar).getByRole("button", { name: /^Hibernate$/i })).toBeInTheDocument();
+    expect(within(statusBar).queryByText(/PID 5150/i)).not.toBeInTheDocument();
 
     // Click Hibernate IDE inside IDE view
     fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
@@ -638,12 +663,14 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         },
       });
     });
+    await waitFor(() => expect(within(statusBar).getByText(/IDE: Ready/i)).toBeInTheDocument());
+
+    // Clicking IDE: Ready in StatusBar opens Performance & RAM where Hibernate IDE lives cleanly
+    fireEvent.click(within(statusBar).getByRole("button", { name: /IDE: Ready/i }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeInTheDocument(),
     );
-
-    // Quick Hibernate in StatusBar works too
-    fireEvent.click(within(statusBar).getByRole("button", { name: /^Hibernate$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
     await waitFor(() =>
       expect(within(statusBar).getByText(/IDE: Hibernated/i)).toBeInTheDocument(),
     );
@@ -679,8 +706,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
 
     render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/alpha")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
+    );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -726,8 +754,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
 
     render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def"),
+    );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -790,8 +819,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
 
     render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/alpha")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
+    );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -858,8 +888,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
 
     render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/alpha")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
+    );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -941,8 +972,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         initialLocale="en"
       />,
     );
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/alpha")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
+    );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() => expect(screen.getByText(/IDE Host Failed to Start/i)).toBeInTheDocument());
@@ -1045,9 +1077,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
 
     render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
     await waitFor(() =>
-      expect(within(repoSidebar).getByText("C:/Users/José/Proyecto")).toBeInTheDocument(),
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
     );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
@@ -1092,8 +1123,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
 
     render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def"),
+    );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() => expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument());
@@ -1197,8 +1229,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
 
     render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
-    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
-    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def"),
+    );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -1211,7 +1244,11 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(within(statusBar).getByText(/IDE: Booting/i)).toBeInTheDocument();
     expect(within(statusBar).queryByText(/IDE: Hibernated/i)).not.toBeInTheDocument();
 
-    // Hibernate while slow ide.ensure is still pending
+    // Hibernate via Settings -> Performance while slow ide.ensure is still pending
+    fireEvent.click(within(statusBar).getByRole("button", { name: /IDE: Booting/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeInTheDocument(),
+    );
     fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
     await waitFor(() =>
       expect(within(statusBar).getByText(/IDE: Hibernated/i)).toBeInTheDocument(),

@@ -23,7 +23,16 @@ export const GAOLDA_DISABLED_DSH_PLUGINS = [
   "web-deepseek-api",
   "office-kit",
   "skill-office",
+  "tool-office",
   "client-hmr",
+  // First-turn token trim & zero unsolicited new-chat suggestions
+  "session-title-llm",
+  "tool-plugin-manager",
+  "cordis-inspect-providers",
+  "tool-goal",
+  "creation-recommendations",
+  "ui-creation-recommendations",
+  "personalized-recommendations",
 ] as const;
 
 export const DSH_WELCOME_NOTICE_VERSION = "2026-09-28.1";
@@ -37,15 +46,24 @@ export interface GaoldaDshPatchOptions {
   theme?: "gaolda-dark" | "gaolda-light";
   /** Active Gaolda UI locale (`es` | `en`) mapped onto DSH's `locale`. */
   locale?: "es" | "en";
+  /** Target OS platform used to prune unused shell tool schemas (defaults to `process.platform`). */
+  platform?: NodeJS.Platform;
 }
 
 /**
  * Builds the Cordis patch YAML overlay passed to `dsh --profile web --patch <file>`.
- * Disables every telemetry/analytics/account/official-brand/office plugin, locks DSH's
+ * Disables every telemetry/analytics/account/official-brand/office/recommendation plugin,
+ * trims unused shell/meta tool schemas to prevent first-turn token bloat, locks DSH's
  * theme/locale/onboarding to Gaolda's native shell, and inserts Gaolda's P2 bridge plugin.
  */
 export function buildGaoldaDshPatchYaml(opts: GaoldaDshPatchOptions): string {
   const disabledIds: string[] = [...GAOLDA_DISABLED_DSH_PLUGINS];
+  const targetPlatform = opts.platform ?? process.platform;
+  if (targetPlatform === "win32") {
+    disabledIds.push("tool-bash");
+  } else {
+    disabledIds.push("tool-pwsh");
+  }
   if (opts.offlineMode) {
     disabledIds.push("web-fetch-http");
   }

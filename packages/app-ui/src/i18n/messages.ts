@@ -466,7 +466,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         statusLabel: "Estado actual",
         workspaceLabel: "Directorio activo",
         telemetryLabel: "Plugins bloqueados",
-        telemetryValue: "otel, product-analytics, deepseek-account, ui-brand-official, office-kit",
+        telemetryValue:
+          "otel, product-analytics, deepseek-account, ui-brand-official, session-title-llm, recommendations, office-kit",
         wakeButton: "Despertar Agents",
         hibernateButton: "Hibernar Agents",
         clisHeading: "Orquestación con los 5 CLIs y Worktrees",
@@ -746,7 +747,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         statusLabel: "Current state",
         workspaceLabel: "Active directory",
         telemetryLabel: "Disabled plugins",
-        telemetryValue: "otel, product-analytics, deepseek-account, ui-brand-official, office-kit",
+        telemetryValue:
+          "otel, product-analytics, deepseek-account, ui-brand-official, session-title-llm, recommendations, office-kit",
         wakeButton: "Wake Agents",
         hibernateButton: "Hibernate Agents",
         clisHeading: "5 External CLIs & Worktree Orchestration",

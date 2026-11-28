@@ -18,7 +18,60 @@ interface DshContextLike {
   ): () => boolean;
 }
 
-function buildP2ThemeCss(themeId: string): string {
+function buildGaoldaMarkDataUri(isLight: boolean): string {
+  const frame = isLight ? "%2314171D" : "%23E5E8EE";
+  const core = isLight ? "%230284C7" : "%2338BDF8";
+  return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M14.2 3.2H8.2A5 5 0 0 0 3.2 8.2v7.6a5 5 0 0 0 5 5h7.6a5 5 0 0 0 5-5V9.8h-3.2v6a1.8 1.8 0 0 1-1.8 1.8H8.2a1.8 1.8 0 0 1-1.8-1.8V8.2a1.8 1.8 0 0 1 1.8-1.8h6V3.2Z' fill='${frame}'/%3E%3Crect x='9.6' y='9.6' width='4.8' height='4.8' rx='1.35' fill='${core}'/%3E%3C/svg%3E")`;
+}
+
+function buildP2ThemeCss(themeId: string, locale: string): string {
+  const isLight = themeId === "gaolda-light";
+  const markUri = buildGaoldaMarkDataUri(isLight);
+  const heroHeadline = locale === "en" ? "What shall we build?" : "¿Qué construimos?";
+  const brandCss = `
+/* Replace DeepSeek whale fallback & local-build version badge cleanly via CSS (zero React DOM mutation) */
+[class*="brandMark"] > *,
+[class*="railMark"] > *,
+[class*="fishHitbox"] > * {
+  display: none !important;
+}
+[class*="brandMark"],
+[class*="railMark"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 20px !important;
+  height: 20px !important;
+  background: ${markUri} no-repeat center / contain !important;
+}
+[class*="fishHitbox"] {
+  display: inline-flex !important;
+  width: 30px !important;
+  height: 30px !important;
+  background: ${markUri} no-repeat center / contain !important;
+}
+[class*="brandName"] > * {
+  display: none !important;
+}
+[class*="brandName"]::after {
+  content: "Gaolda";
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--dsw-alias-label-primary, #ECEEF2);
+}
+[class*="titleGroup"] > * {
+  display: none !important;
+}
+[class*="titleGroup"]::after {
+  content: ${JSON.stringify(heroHeadline)};
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--dsw-alias-label-primary, #ECEEF2);
+}
+`;
+
   const darkOverride = `
 body[data-ds-dark-theme],
 body[data-gaolda-theme="gaolda-dark"] {
@@ -75,8 +128,8 @@ body:not([data-ds-dark-theme])[data-gaolda-theme="gaolda-light"] {
 }
 `;
 
-  const initialBg = themeId === "gaolda-light" ? "#FFFFFF" : "#0E1014";
-  return `html, body { background-color: ${initialBg}; }${darkOverride}`;
+  const initialBg = isLight ? "#FFFFFF" : "#0E1014";
+  return `html, body { background-color: ${initialBg}; }${darkOverride}${brandCss}`;
 }
 
 function buildEmbedBootstrapScript(themeId: string): string {
@@ -178,6 +231,10 @@ function buildEmbedBootstrapScript(themeId: string): string {
           ev.preventDefault();
           ev.stopPropagation();
           window.parent.postMessage({ type: "gaolda:shortcut", action: "toggle-mode" }, "*");
+        } else if (!ev.shiftKey && k === "b") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.parent.postMessage({ type: "gaolda:shortcut", action: "toggle-sidebar" }, "*");
         }
       }, true);
     }
@@ -188,17 +245,18 @@ function buildEmbedBootstrapScript(themeId: string): string {
 /**
  * Official Cordis plugin mounted by `@gaolda/agent-harness`.
  * Uses `webserver/index-inject` exclusively (zero private internals) to apply Gaolda's P2
- * Graphite Dark / Warm Paper Light theme tokens and attach `X-Gaolda-Embed` to same-origin
- * fetch/WebSocket traffic through the authenticated loopback gateway.
+ * Graphite Dark / Warm Paper Light theme tokens, brand mark, and attach `X-Gaolda-Embed` to
+ * same-origin fetch/WebSocket traffic through the authenticated loopback gateway.
  */
 export function apply(rawCtx: Context): void {
   const ctx = rawCtx as unknown as DshContextLike;
   const themeId = process.env.GAOLDA_THEME ?? "gaolda-dark";
+  const locale = process.env.GAOLDA_LOCALE ?? "es";
 
   ctx.on("webserver/index-inject", (table) => {
     table.push({
       kind: "style",
-      text: buildP2ThemeCss(themeId),
+      text: buildP2ThemeCss(themeId, locale),
     });
     table.push({
       kind: "html",
