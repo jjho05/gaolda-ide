@@ -8,11 +8,13 @@ import {
   JSON_RPC_ERROR_CODES,
   ProjectSchema,
 } from "@gaolda/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { DaemonSecurityError, generateBearerToken, writeDiscoveryFile } from "../src/auth.js";
+import { openGaoldaDb } from "../src/db.js";
 import * as daemonEntrypoint from "../src/index.js";
 import { ensureDaemonRunning, resolveSpawnInvocation, stopDaemon } from "../src/lifecycle.js";
+import { ProjectRegistry } from "../src/project-registry.js";
 import { createDaemonServer } from "../src/server.js";
 
 const tempDirs: string[] = [];
@@ -785,5 +787,101 @@ describe("daemon hardware & project registry RPC wiring (Task 4)", () => {
 
     const badRemove = await callDaemonRpc(info, "projects.remove", { id: "" });
     expect(badRemove.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+  });
+
+  it("initializes SQLite and ProjectRegistry before publishing daemon.json or accepting RPCs", async () => {
+    const runDir = makeTempDir("gaolda-srv-ready-race-");
+    const dbPath = path.join(runDir, "gaolda.sqlite");
+
+    // Pre-seed SQLite with a registered project and a persisted activeProfile
+    const seedDb = openGaoldaDb(dbPath);
+    seedDb.setSetting("activeProfile", "performance");
+    const seedReg = new ProjectRegistry(seedDb);
+    const seeded = seedReg.register("/tmp/preseeded-repo", "Preseeded");
+    seedDb.close();
+
+    const srv = createDaemonServer({
+      runDir,
+      dbPath,
+      hardwareProbe: {
+        totalRamMb: 8192,
+        freeRamMb: 4000,
+        cpuCores: 8,
+        gpuBackend: "cpu",
+      },
+    });
+    activeServer = srv;
+
+    let raceListResult: unknown[] | undefined;
+    let raceListError: { code: number; message: string } | undefined;
+    let raceActiveProfile: unknown;
+
+    const origRename = fs.promises.rename.bind(fs.promises);
+    const renameSpy = vi
+      .spyOn(fs.promises, "rename")
+      .mockImplementation(async (oldPath, newPath) => {
+        await origRename(oldPath, newPath);
+        if (String(newPath).endsWith("daemon.json")) {
+          const published = JSON.parse(fs.readFileSync(String(newPath), "utf8")) as {
+            host: string;
+            port: number;
+            token: string;
+          };
+          const [listRes, statusRes] = await Promise.all([
+            callDaemonRpc<unknown[]>(published, "projects.list"),
+            callDaemonRpc<{ activeProfile: string }>(published, "daemon.status"),
+          ]);
+          raceListResult = listRes.body.result;
+          raceListError = listRes.body.error;
+          raceActiveProfile = statusRes.body.result?.activeProfile;
+        }
+      });
+
+    try {
+      await srv.start();
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    expect(raceListError).toBeUndefined();
+    expect(raceListResult).toHaveLength(1);
+    expect(ProjectSchema.parse(raceListResult?.[0]).id).toBe(seeded.id);
+    expect(raceActiveProfile).toBe("performance");
+    await srv.stop();
+    activeServer = null;
+
+    // Failing DB open must abort start() before any daemon.json discovery file is published
+    const failRunDir = makeTempDir("gaolda-srv-dbfail-");
+    const blockerFile = path.join(makeTempDir("gaolda-srv-dbblock-"), "not-a-dir");
+    fs.writeFileSync(blockerFile, "x");
+    const badDbSrv = createDaemonServer({
+      runDir: failRunDir,
+      dbPath: path.join(blockerFile, "gaolda.sqlite"),
+    });
+
+    const publishSpy = vi.spyOn(fs.promises, "rename");
+    try {
+      await expect(badDbSrv.start()).rejects.toThrow();
+      const publishedCalls = publishSpy.mock.calls.filter(([, dest]) =>
+        String(dest).endsWith("daemon.json"),
+      );
+      expect(publishedCalls).toHaveLength(0);
+      expect(fs.existsSync(path.join(failRunDir, "daemon.json"))).toBe(false);
+    } finally {
+      publishSpy.mockRestore();
+    }
+
+    // Blocked runDir still raises DaemonSecurityError without touching custom dbPath
+    const blockedBase = makeTempDir("gaolda-srv-secfirst-");
+    const runBlocker = path.join(blockedBase, "blocker");
+    fs.writeFileSync(runBlocker, "x");
+    const customDbDir = makeTempDir("gaolda-srv-unused-db-");
+    const unusedDbPath = path.join(customDbDir, "never-created.sqlite");
+    const secSrv = createDaemonServer({
+      runDir: path.join(runBlocker, "run"),
+      dbPath: unusedDbPath,
+    });
+    await expect(secSrv.start()).rejects.toBeInstanceOf(DaemonSecurityError);
+    expect(fs.existsSync(unusedDbPath)).toBe(false);
   });
 });

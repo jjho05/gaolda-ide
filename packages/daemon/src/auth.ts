@@ -77,7 +77,11 @@ async function removeFileQuietly(filePath: string): Promise<void> {
   }
 }
 
-async function ensureSecureRunDir(runDir: string): Promise<void> {
+/**
+ * Ensures `runDir` exists as a real non-symlink directory owned by the current user
+ * with `0700` permissions on POSIX. Raises `DaemonSecurityError` on any violation.
+ */
+export async function ensureSecureRunDir(runDir: string): Promise<void> {
   try {
     await fs.promises.mkdir(runDir, { recursive: true, mode: 0o700 });
   } catch (err) {

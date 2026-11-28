@@ -21,6 +21,7 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import {
   DEFAULT_ALLOWED_ORIGINS,
+  ensureSecureRunDir,
   extractBearerToken,
   generateBearerToken,
   isOriginAllowed,
@@ -698,6 +699,14 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
           let wroteDiscovery = false;
 
           try {
+            await ensureSecureRunDir(runDir);
+            if (generation !== myGeneration) {
+              throw new DaemonStartupAbortedError();
+            }
+
+            db = openGaoldaDb(dbPath);
+            registry = new ProjectRegistry(db);
+
             wss = createBoundWss();
 
             await new Promise<void>((resolve, reject) => {
@@ -733,13 +742,6 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
 
             await writeDiscoveryFile(runDir, nextDiscovery);
             wroteDiscovery = true;
-
-            if (generation !== myGeneration) {
-              throw new DaemonStartupAbortedError();
-            }
-
-            db = openGaoldaDb(dbPath);
-            registry = new ProjectRegistry(db);
 
             if (generation !== myGeneration) {
               throw new DaemonStartupAbortedError();
