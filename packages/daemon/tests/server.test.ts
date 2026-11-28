@@ -408,6 +408,103 @@ describe("daemon server auth & origin guard (Review Focus #2 & #5)", () => {
       expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(false);
     }
   });
+
+  it("does not delete another daemon's discovery file when stop() runs unstarted or after a start()/stop() race", async () => {
+    const runDir = makeTempDir("gaolda-srv-token-guard-");
+    const foreignDiscovery = {
+      pid: process.pid,
+      host: "127.0.0.1",
+      port: 41234,
+      token: generateBearerToken(),
+      startedAt: new Date().toISOString(),
+      protocolVersion: "1.0",
+    };
+
+    // 1. Unstarted server stop() must not remove an existing foreign daemon.json
+    await writeDiscoveryFile(runDir, foreignDiscovery);
+    const unstarted = createDaemonServer({ runDir });
+    await unstarted.stop();
+    expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(true);
+    const afterUnstarted = JSON.parse(
+      fs.readFileSync(path.join(runDir, "daemon.json"), "utf8"),
+    ) as { token: string };
+    expect(afterUnstarted.token).toBe(foreignDiscovery.token);
+
+    // 2. start()/stop() race must preserve a foreign daemon.json written once start() unwinds
+    const racing = createDaemonServer({ runDir });
+    const startP = racing.start();
+    const stopP = racing.stop();
+    await startP.catch(async () => {
+      await writeDiscoveryFile(runDir, foreignDiscovery);
+    });
+    await stopP;
+
+    expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(true);
+    const afterRace = JSON.parse(fs.readFileSync(path.join(runDir, "daemon.json"), "utf8")) as {
+      token: string;
+    };
+    expect(afterRace.token).toBe(foreignDiscovery.token);
+  });
+
+  it("serializes start() behind an in-flight stop() so old teardown never breaks the new server", async () => {
+    const runDir = makeTempDir("gaolda-srv-stop-then-start-");
+    const srv = createDaemonServer({ runDir });
+    activeServer = srv;
+
+    // 1. Live server -> concurrent stop() + immediate start()
+    const initial = await srv.start();
+    const stopP = srv.stop();
+    const restartP = srv.start();
+    const [, restarted] = await Promise.all([stopP, restartP]);
+
+    expect(restarted.token).not.toBe(initial.token);
+    expect(srv.getDiscovery()).toEqual(restarted);
+    expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(true);
+
+    const httpPing = await fetch(`http://${restarted.host}:${restarted.port}/rpc`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${restarted.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "s1", method: "daemon.status", params: {} }),
+    });
+    expect(httpPing.status).toBe(200);
+
+    const wsPing = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const ws = new WebSocket(`ws://${restarted.host}:${restarted.port}/ws`, {
+        headers: { Authorization: `Bearer ${restarted.token}` },
+      });
+      ws.on("open", () =>
+        ws.send(JSON.stringify({ jsonrpc: "2.0", id: "w1", method: "daemon.status", params: {} })),
+      );
+      ws.on("message", (buf) => {
+        ws.close();
+        resolve(JSON.parse(buf.toString()) as Record<string, unknown>);
+      });
+      ws.on("error", reject);
+    });
+    expect(wsPing.id).toBe("w1");
+
+    // 2. Three-way concurrent start() -> stop() -> start()
+    await srv.stop();
+    const s1 = srv.start();
+    const t1 = srv.stop();
+    const s2 = srv.start();
+
+    const [r1, r2] = await Promise.allSettled([s1, s2]);
+    await t1;
+
+    expect(r1.status).toBe("rejected");
+    expect(r2.status).toBe("fulfilled");
+    if (r2.status === "fulfilled") {
+      expect(srv.getDiscovery()).toEqual(r2.value);
+      expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(true);
+      const ping2 = await fetch(`http://${r2.value.host}:${r2.value.port}/rpc`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${r2.value.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "s2", method: "daemon.status", params: {} }),
+      });
+      expect(ping2.status).toBe(200);
+    }
+  });
 });
 
 describe("daemon lifecycle & entrypoint isolation (Review Focus #1)", () => {

@@ -476,30 +476,48 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   }
 
   function stop(): Promise<void> {
-    if (stopPromise) {
+    if (stopPromise && !startPromise) {
       return stopPromise;
     }
     generation++;
     const inFlightStart = startPromise;
-    stopPromise = (async () => {
-      if (shutdownTimer !== null) {
-        clearTimeout(shutdownTimer);
-        shutdownTimer = null;
-      }
-      if (inFlightStart) {
-        await inFlightStart.catch(() => {
-          // startup aborted or failed cleanly; continue ensuring full teardown
-        });
-      }
-      const tokenToMatch = discovery?.token ?? activeToken ?? undefined;
-      discovery = null;
-      activeToken = null;
-      boundPort = 0;
+    startPromise = null;
+    const priorStop = stopPromise;
+    const tokenToMatch = discovery?.token ?? activeToken ?? undefined;
+    discovery = null;
 
-      await removeDiscoveryFile(runDir, tokenToMatch);
-      await closeTransports();
+    let myStop: Promise<void> | null = null;
+    myStop = (async () => {
+      try {
+        if (shutdownTimer !== null) {
+          clearTimeout(shutdownTimer);
+          shutdownTimer = null;
+        }
+        if (priorStop) {
+          await priorStop;
+        }
+        if (inFlightStart) {
+          await inFlightStart.catch(() => {
+            // startup aborted or failed cleanly; continue ensuring full teardown
+          });
+        }
+        discovery = null;
+        activeToken = null;
+        boundPort = 0;
+
+        if (tokenToMatch !== undefined) {
+          await removeDiscoveryFile(runDir, tokenToMatch);
+        }
+        await closeTransports();
+      } finally {
+        if (stopPromise === myStop) {
+          stopPromise = null;
+        }
+      }
     })();
-    return stopPromise;
+
+    stopPromise = myStop;
+    return myStop;
   }
 
   // Register built-in Ring 2 daemon lifecycle handlers
@@ -530,80 +548,93 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
 
   return {
     start(): Promise<DaemonDiscovery> {
-      if (discovery) {
+      if (discovery && !stopPromise) {
         return Promise.resolve(discovery);
       }
       if (startPromise) {
         return startPromise;
       }
 
-      stopPromise = null;
+      const priorStop = stopPromise;
       const myGeneration = ++generation;
-      startPromise = (async () => {
-        const token = generateBearerToken();
-        activeToken = token;
-        startedAtMs = Date.now();
-        startedAtIso = new Date(startedAtMs).toISOString();
-        let wroteDiscovery = false;
-
+      let myStart: Promise<DaemonDiscovery> | null = null;
+      myStart = (async () => {
         try {
-          wss = createBoundWss();
+          if (priorStop) {
+            await priorStop;
+          }
+          if (generation !== myGeneration) {
+            throw new DaemonStartupAbortedError();
+          }
 
-          await new Promise<void>((resolve, reject) => {
-            const onError = (err: Error) => {
-              httpServer.off("error", onError);
-              reject(err);
-            };
-            httpServer.once("error", onError);
-            httpServer.listen(0, DAEMON_HOST, () => {
-              httpServer.off("error", onError);
-              resolve();
+          const token = generateBearerToken();
+          activeToken = token;
+          startedAtMs = Date.now();
+          startedAtIso = new Date(startedAtMs).toISOString();
+          let wroteDiscovery = false;
+
+          try {
+            wss = createBoundWss();
+
+            await new Promise<void>((resolve, reject) => {
+              const onError = (err: Error) => {
+                httpServer.off("error", onError);
+                reject(err);
+              };
+              httpServer.once("error", onError);
+              httpServer.listen(0, DAEMON_HOST, () => {
+                httpServer.off("error", onError);
+                resolve();
+              });
             });
-          });
 
-          if (generation !== myGeneration) {
-            throw new DaemonStartupAbortedError();
+            if (generation !== myGeneration) {
+              throw new DaemonStartupAbortedError();
+            }
+
+            const addr = httpServer.address();
+            if (!addr || typeof addr === "string" || addr.port <= 0) {
+              throw new Error("Failed to determine loopback server port");
+            }
+            boundPort = addr.port;
+
+            const nextDiscovery: DaemonDiscovery = {
+              pid: process.pid,
+              port: addr.port,
+              host: DAEMON_HOST,
+              token,
+              startedAt: startedAtIso,
+              protocolVersion: PROTOCOL_VERSION,
+            };
+
+            await writeDiscoveryFile(runDir, nextDiscovery);
+            wroteDiscovery = true;
+
+            if (generation !== myGeneration) {
+              throw new DaemonStartupAbortedError();
+            }
+
+            discovery = nextDiscovery;
+            return nextDiscovery;
+          } catch (err) {
+            discovery = null;
+            activeToken = null;
+            boundPort = 0;
+            if (wroteDiscovery) {
+              await removeDiscoveryFile(runDir, token);
+            }
+            await closeTransports();
+            throw err;
           }
-
-          const addr = httpServer.address();
-          if (!addr || typeof addr === "string" || addr.port <= 0) {
-            throw new Error("Failed to determine loopback server port");
-          }
-          boundPort = addr.port;
-
-          const nextDiscovery: DaemonDiscovery = {
-            pid: process.pid,
-            port: addr.port,
-            host: DAEMON_HOST,
-            token,
-            startedAt: startedAtIso,
-            protocolVersion: PROTOCOL_VERSION,
-          };
-
-          await writeDiscoveryFile(runDir, nextDiscovery);
-          wroteDiscovery = true;
-
-          if (generation !== myGeneration) {
-            throw new DaemonStartupAbortedError();
-          }
-
-          discovery = nextDiscovery;
-          return nextDiscovery;
-        } catch (err) {
-          discovery = null;
-          activeToken = null;
-          boundPort = 0;
-          if (wroteDiscovery) {
-            await removeDiscoveryFile(runDir, token);
-          }
-          await closeTransports();
-          throw err;
         } finally {
-          startPromise = null;
+          if (startPromise === myStart) {
+            startPromise = null;
+          }
         }
       })();
 
-      return startPromise;
+      startPromise = myStart;
+      return myStart;
     },
 
     stop,
