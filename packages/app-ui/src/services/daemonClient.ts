@@ -1,12 +1,30 @@
 import type {
   HardwareSnapshot,
   IdeHostStatus,
+  IdeMode,
+  Locale,
   Project,
   ResourceProfile,
   RpcMethod,
+  StartupMode,
+  ThemeId,
+  UiPreferences,
+  UiPreferencesPatch,
 } from "@gaolda/contracts";
 
-export type { HardwareSnapshot, IdeHostStatus, Project, ResourceProfile, RpcMethod };
+export type {
+  HardwareSnapshot,
+  IdeHostStatus,
+  IdeMode,
+  Locale,
+  Project,
+  ResourceProfile,
+  RpcMethod,
+  StartupMode,
+  ThemeId,
+  UiPreferences,
+  UiPreferencesPatch,
+};
 
 export interface DaemonConnection {
   pid: number;
@@ -152,10 +170,11 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
       return;
     }
     pollTimer = setInterval(() => {
+      const pollSeq = latestMutationSeq;
       void call("ide.status", {})
         .then((status) => {
-          const serialized = JSON.stringify(status);
-          if (serialized !== lastIdeStatusJson) {
+          const serialized = JSON.stringify(status) ?? "";
+          if (pollSeq === latestMutationSeq && serialized !== lastIdeStatusJson) {
             lastIdeStatusJson = serialized;
             emitEvent({ method: "ide.status", params: status });
           }
@@ -248,10 +267,8 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
 
     const result = payload.result;
     if (isIdeMutation && callMutationSeq === latestMutationSeq) {
-      lastIdeStatusJson = JSON.stringify(result);
+      lastIdeStatusJson = JSON.stringify(result) ?? "";
       emitEvent({ method: "ide.status", params: result });
-    } else if (method === "ide.status" && callMutationSeq === latestMutationSeq) {
-      lastIdeStatusJson = JSON.stringify(result);
     }
     return result;
   }

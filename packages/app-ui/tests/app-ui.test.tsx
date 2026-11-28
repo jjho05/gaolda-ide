@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import type { DaemonEvent } from "../src/services/daemonClient.js";
@@ -20,37 +20,142 @@ function makeEcoHardware(totalRamMb = 8192) {
   };
 }
 
-describe("Gaolda Dual-Mode Shell", () => {
-  it("starts in Modo App without booting Theia, and triggers ide.ensure only when switching to IDE", async () => {
+describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
+  it("defaults to IDE mode in Spanish without Model Hub tab in Titlebar, renders empty Explorer + Cámara Abierta canvas, and does not call ide.ensure with 0 projects", async () => {
     const call = vi.fn(async (method: string) => {
-      if (method === "hardware.snapshot") {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") {
         return {
-          totalRamMb: 8192,
-          freeRamMb: 4200,
-          cpuCores: 8,
-          gpuBackend: "metal",
-          recommendedProfile: "eco",
-          activeProfile: "eco",
-          ramCapsMb: { appTarget: 150, appHardMax: 200, ideTarget: 420, ideHardMax: 600 },
+          locale: "es",
+          theme: "gaolda-dark",
+          startupMode: "ide",
+          offlineMode: false,
         };
       }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
+    expect(document.documentElement.dataset.theme).toBe("gaolda-dark");
+    expect(document.documentElement.lang).toBe("es");
+
+    // Titlebar tablist has ONLY IDE and Agents — zero Model Hub tab
+    const tablist = screen.getByRole("tablist");
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual(["IDE", "Agents"]);
+    expect(screen.queryByRole("tab", { name: /Model Hub/i })).not.toBeInTheDocument();
+
+    // Empty IDE workbench renders Explorer sidebar + Cámara Abierta canvas + shortcuts
+    expect(screen.getByText(/EXPLORADOR/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i })).toBeInTheDocument();
+    expect(screen.getByText("Gaolda IDE")).toBeInTheDocument();
+    expect(screen.getByText("⌘E")).toBeInTheDocument();
+    expect(screen.getByText("⇧⌘J")).toBeInTheDocument();
+    expect(screen.getByText("⌘O")).toBeInTheDocument();
+    expect(screen.getByText(/IDE: Hibernado/i)).toBeInTheDocument();
+    expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
+
+    // Toggle sidebar collapses and restores Explorer
+    const toggleSidebarBtn = screen.getByRole("button", { name: /Alternar barra lateral/i });
+    fireEvent.click(toggleSidebarBtn);
+    expect(screen.queryByText(/EXPLORADOR/i)).not.toBeInTheDocument();
+    fireEvent.click(toggleSidebarBtn);
+    expect(screen.getByText(/EXPLORADOR/i)).toBeInTheDocument();
+  });
+
+  it("allows opening a folder directly from empty IDE Explorer via pickFolder or manual path and boots Theia once registered", async () => {
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "projects.register") {
+        return {
+          id: "abc1234567890def",
+          name: "demo",
+          path: String(params?.path ?? ""),
+          lastOpenedAt: null,
+        };
+      }
+      if (method === "ide.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49210",
+          workspacePath: "/tmp/demo",
+          pid: 5110,
+        };
+      }
+      return {};
+    });
+
+    const pickFolder = vi.fn(async () => "/tmp/demo");
+    render(<App client={{ call, onEvent: () => () => {} }} pickFolder={pickFolder} />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i })).toBeInTheDocument(),
+    );
+    expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
+
+    fireEvent.click(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i }));
+    await waitFor(() => {
+      expect(pickFolder).toHaveBeenCalledTimes(1);
+      expect(call).toHaveBeenCalledWith("projects.register", { path: "/tmp/demo" });
+      expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" });
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49210",
+      );
+    });
+  });
+
+  it("hydrates settings.get startupMode='app', locale='en', theme='gaolda-light', offlineMode=true without booting Theia, and boots IDE when switching to IDE tab", async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
       if (method === "projects.list") {
         return [
           {
             id: "abc1234567890def",
             name: "demo",
             path: "/tmp/demo",
-            addedAt: "2026-11-27T00:00:00Z",
+            lastOpenedAt: null,
           },
         ];
       }
       if (method === "ide.status") return { state: "hibernated", url: null };
-      if (method === "ide.ensure") return { state: "ready", url: "http://127.0.0.1:49200" };
+      if (method === "settings.get") {
+        return {
+          locale: "en",
+          theme: "gaolda-light",
+          startupMode: "app",
+          offlineMode: true,
+        };
+      }
+      if (method === "ide.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49200",
+          workspacePath: "/tmp/demo",
+          pid: 5001,
+        };
+      }
       return {};
     });
 
     render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText(/Eco · 8 GB/i)).toBeTruthy());
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
+    expect(document.documentElement.dataset.theme).toBe("gaolda-light");
+    expect(document.documentElement.lang).toBe("en");
+    expect(screen.getByRole("button", { name: /^Offline$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^EN$/i })).toBeInTheDocument();
+    expect(screen.getAllByText("/tmp/demo").length).toBeGreaterThanOrEqual(1);
     expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
@@ -61,6 +166,189 @@ describe("Gaolda Dual-Mode Shell", () => {
       const iframe = screen.getByTitle(/Gaolda IDE Workspace/i);
       expect(iframe).toHaveAttribute("src", "http://127.0.0.1:49200");
     });
+  });
+
+  it("opens inline Model selector popover in Agents mode, captures prompt draft truthfully, and navigates straight to Settings -> Modelos", async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware(16384);
+      if (method === "projects.list") {
+        return [{ id: "abc1234567890def", name: "demo", path: "/tmp/demo", lastOpenedAt: null }];
+      }
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="es" />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 16 GB$/i })).toBeInTheDocument(),
+    );
+
+    // Composer draft submission shows truthful Milestone 2 status
+    const promptInput = screen.getByLabelText(/Mensaje para el agente/i);
+    fireEvent.change(promptInput, { target: { value: "Auditar server.ts" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Enviar$/i }));
+    expect(screen.getByText(/Auditar server\.ts/)).toBeInTheDocument();
+    expect(screen.getByText(/Borrador capturado localmente/i)).toBeInTheDocument();
+
+    const modelChip = screen.getByRole("button", { name: /Modelo:/i });
+    fireEvent.click(modelChip);
+
+    const manageModelsBtn = await screen.findByRole("button", {
+      name: /Gestionar modelos \(Model Hub\)/i,
+    });
+    fireEvent.click(manageModelsBtn);
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /Modelos \(Model Hub\)/i })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/^metal$/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Milestone 2/i).length).toBeGreaterThanOrEqual(1);
+    const refreshHwBtn = screen.getByRole("button", { name: /Actualizar hardware/i });
+    fireEvent.click(refreshHwBtn);
+    await waitFor(() =>
+      expect(call.mock.calls.filter(([method]) => method === "hardware.snapshot")).toHaveLength(2),
+    );
+  });
+
+  it("switches ES <-> EN live, switches theme and startupMode, sets Eco/Balanced/Performance profile in Settings -> Rendimiento, and toggles offlineMode in Settings -> Privacidad", async () => {
+    const settingsState = {
+      locale: "es",
+      theme: "gaolda-dark",
+      startupMode: "ide",
+      offlineMode: false,
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware(16384);
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") return { ...settingsState };
+      if (method === "settings.set") {
+        Object.assign(settingsState, params);
+        return { ...settingsState };
+      }
+      if (method === "hardware.setProfile") {
+        expect(params).toEqual({ profile: "balanced" });
+        return {
+          totalRamMb: 16384,
+          freeRamMb: 8500,
+          cpuCores: 8,
+          gpuBackend: "metal",
+          recommendedProfile: "balanced",
+          activeProfile: "balanced",
+          ramCapsMb: {
+            appTarget: 220,
+            appHardMax: 320,
+            ideTarget: 650,
+            ideHardMax: 900,
+          },
+        };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 16 GB$/i })).toBeInTheDocument(),
+    );
+
+    // Open Settings via Cmd+Shift+J
+    fireEvent.keyDown(window, { key: "j", metaKey: true, shiftKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /^General$/i })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/⌘,/)).toBeInTheDocument();
+    expect(screen.getByText(/⌘K ⌘S/)).toBeInTheDocument();
+
+    // Live switch ES -> EN
+    const localeSelect = screen.getByLabelText(/Idioma \/ Language/i);
+    fireEvent.change(localeSelect, { target: { value: "en" } });
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("settings.set", { locale: "en" });
+      expect(screen.getByRole("button", { name: /^EN$/i })).toBeInTheDocument();
+    });
+    expect(document.documentElement.lang).toBe("en");
+
+    // Live switch Theme -> gaolda-light
+    const themeSelect = screen.getByLabelText(/Theme/i);
+    fireEvent.change(themeSelect, { target: { value: "gaolda-light" } });
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("settings.set", { theme: "gaolda-light" }),
+    );
+    expect(document.documentElement.dataset.theme).toBe("gaolda-light");
+
+    // Live switch Startup Mode -> app
+    const startupSelect = screen.getByLabelText(/Startup mode/i);
+    fireEvent.change(startupSelect, { target: { value: "app" } });
+    await waitFor(() => expect(call).toHaveBeenCalledWith("settings.set", { startupMode: "app" }));
+
+    // Click Eco · 16 GB in StatusBar -> navigates to Performance & RAM and switches profile to balanced
+    fireEvent.click(screen.getByRole("button", { name: /^Eco · 16 GB$/i }));
+    await waitFor(() => expect(screen.getByText(/metal/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Use Balanced/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("hardware.setProfile", { profile: "balanced" });
+      expect(screen.getByRole("button", { name: /^Balanced · 16 GB$/i })).toBeInTheDocument();
+    });
+
+    // Click 0-Telemetry Shield in ActivityBar to jump to Privacy & Offline and toggle offlineMode
+    fireEvent.click(screen.getByRole("button", { name: /0-Telemetry & Privacy/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /Privacy & Offline/i })).toBeInTheDocument(),
+    );
+    const offlineSwitch = screen.getByRole("switch", { name: /Offline Mode/i });
+    expect(offlineSwitch).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(offlineSwitch);
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("settings.set", { offlineMode: true });
+      expect(offlineSwitch).toHaveAttribute("aria-checked", "true");
+      expect(screen.getByRole("button", { name: /^Offline$/i })).toBeInTheDocument();
+    });
+
+    // Switch back to Spanish from StatusBar shortcut -> opens General
+    fireEvent.click(screen.getByRole("button", { name: /^EN$/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /^General$/i })).toBeInTheDocument(),
+    );
+    fireEvent.change(screen.getByLabelText(/Idioma \/ Language/i), { target: { value: "es" } });
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("settings.set", { locale: "es" });
+      expect(screen.getByRole("button", { name: /^ES$/i })).toBeInTheDocument();
+    });
+  });
+
+  it("supports Cmd/Ctrl+E shortcut to toggle IDE <-> Agents cleanly", async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} initialLocale="en" />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
+
+    expect(screen.getByRole("tab", { name: /^IDE$/i })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /^Agents$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+    expect(screen.getByText(/^Repositories \(0\)$/i)).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "e", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /^IDE$/i })).toHaveAttribute("aria-selected", "true"),
+    );
   });
 
   it("registers repositories via native folder picker and inline path entry, and removes repositories", async () => {
@@ -103,19 +391,25 @@ describe("Gaolda Dual-Mode Shell", () => {
 
     const pickFolder = vi.fn(async () => "/tmp/native-repo");
     const { unmount } = render(
-      <App client={{ call, onEvent: () => () => {} }} pickFolder={pickFolder} />,
+      <App
+        client={{ call, onEvent: () => () => {} }}
+        pickFolder={pickFolder}
+        initialMode="app"
+        initialLocale="en"
+      />,
     );
 
-    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: /\+ Add Repository/i }));
     await waitFor(() => {
       expect(pickFolder).toHaveBeenCalledTimes(1);
       expect(call).toHaveBeenCalledWith("projects.register", { path: "/tmp/native-repo" });
-      expect(screen.getByText("/tmp/native-repo")).toBeInTheDocument();
+      expect(within(repoSidebar).getByText("/tmp/native-repo")).toBeInTheDocument();
     });
 
-    const removeButtons = screen.getAllByRole("button", { name: /^Remove$/i });
+    const removeButtons = within(repoSidebar).getAllByRole("button", { name: /^Remove$/i });
     const firstRemove = removeButtons[0];
     expect(firstRemove).toBeDefined();
     if (firstRemove) {
@@ -124,7 +418,7 @@ describe("Gaolda Dual-Mode Shell", () => {
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("projects.remove", { id: "abc1234567890def" });
-      expect(screen.queryByText("/tmp/demo")).not.toBeInTheDocument();
+      expect(within(repoSidebar).queryByText("/tmp/demo")).not.toBeInTheDocument();
     });
 
     unmount();
@@ -145,8 +439,16 @@ describe("Gaolda Dual-Mode Shell", () => {
       return {};
     });
 
-    render(<App client={{ call: callManual, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText(/Eco · 8 GB/i)).toBeInTheDocument());
+    render(
+      <App
+        client={{ call: callManual, onEvent: () => () => {} }}
+        initialMode="app"
+        initialLocale="en"
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /\+ Add Repository/i }));
     const pathInput = screen.getByLabelText(/Repository path/i);
@@ -155,50 +457,11 @@ describe("Gaolda Dual-Mode Shell", () => {
 
     await waitFor(() => {
       expect(callManual).toHaveBeenCalledWith("projects.register", { path: "/tmp/manual-repo" });
-      expect(screen.getByText("/tmp/manual-repo")).toBeInTheDocument();
+      expect(screen.getAllByText("/tmp/manual-repo").length).toBeGreaterThanOrEqual(1);
     });
   });
 
-  it("displays Hardware Profiler in Model Hub and switches profiles via hardware.setProfile", async () => {
-    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === "hardware.snapshot") return makeEcoHardware(16384);
-      if (method === "projects.list") return [];
-      if (method === "ide.status") return { state: "hibernated", url: null };
-      if (method === "hardware.setProfile") {
-        expect(params).toEqual({ profile: "balanced" });
-        return {
-          totalRamMb: 16384,
-          freeRamMb: 8500,
-          cpuCores: 8,
-          gpuBackend: "metal",
-          recommendedProfile: "balanced",
-          activeProfile: "balanced",
-          ramCapsMb: {
-            appTarget: 220,
-            appHardMax: 320,
-            ideTarget: 650,
-            ideHardMax: 900,
-          },
-        };
-      }
-      return {};
-    });
-
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText(/Eco · 16 GB/i)).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole("tab", { name: /^Model Hub$/i }));
-    await waitFor(() => expect(screen.getByText(/Hardware Profiler/i)).toBeInTheDocument());
-    expect(screen.getByText(/metal/i)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Use Balanced/i }));
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("hardware.setProfile", { profile: "balanced" });
-      expect(screen.getByText(/Balanced · 16 GB/i)).toBeInTheDocument();
-    });
-  });
-
-  it("hibernates running IDE via ide.hibernate, unmounts iframe, and reacts to ide.status events", async () => {
+  it("hibernates running IDE via ide.hibernate (both IDE view and StatusBar), unmounts iframe, and reacts to ide.status events", async () => {
     const bus: { listener: ((event: DaemonEvent) => void) | null } = { listener: null };
 
     const call = vi.fn(async (method: string) => {
@@ -232,20 +495,32 @@ describe("Gaolda Dual-Mode Shell", () => {
             };
           },
         }}
+        initialMode="app"
+        initialLocale="en"
       />,
     );
 
-    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
 
-    // Open in IDE from Modo App card
-    fireEvent.click(screen.getByRole("button", { name: /Open in IDE/i }));
+    // Open in IDE from Agents view
+    const openButtons = within(repoSidebar).getAllByRole("button", { name: /Open in IDE/i });
+    const firstOpen = openButtons[0];
+    expect(firstOpen).toBeDefined();
+    if (firstOpen) fireEvent.click(firstOpen);
+
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" });
       expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument();
     });
 
+    // StatusBar shows quick Hibernate button when running
+    const statusBar = screen.getByRole("contentinfo", { name: /Status Bar/i });
+    expect(within(statusBar).getByText(/IDE: Ready/i)).toBeInTheDocument();
+    expect(within(statusBar).getByRole("button", { name: /^Hibernate$/i })).toBeInTheDocument();
+
     // Click Hibernate IDE inside IDE view
-    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("ide.hibernate", {});
       expect(screen.queryByTitle(/Gaolda IDE Workspace/i)).not.toBeInTheDocument();
@@ -265,27 +540,14 @@ describe("Gaolda Dual-Mode Shell", () => {
       });
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeInTheDocument(),
     );
-  });
 
-  it("toggles between gaolda-dark and gaolda-light themes", async () => {
-    const call = vi.fn(async (method: string) => {
-      if (method === "hardware.snapshot") return makeEcoHardware();
-      if (method === "projects.list") return [];
-      if (method === "ide.status") return { state: "hibernated", url: null };
-      return {};
-    });
-
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText(/Eco · 8 GB/i)).toBeInTheDocument());
-    expect(document.documentElement.dataset.theme).toBe("gaolda-dark");
-
-    fireEvent.click(screen.getByRole("button", { name: /Switch theme/i }));
-    expect(document.documentElement.dataset.theme).toBe("gaolda-light");
-
-    fireEvent.click(screen.getByRole("button", { name: /Switch theme/i }));
-    expect(document.documentElement.dataset.theme).toBe("gaolda-dark");
+    // Quick Hibernate in StatusBar works too
+    fireEvent.click(within(statusBar).getByRole("button", { name: /^Hibernate$/i }));
+    await waitFor(() =>
+      expect(within(statusBar).getByText(/IDE: Hibernated/i)).toBeInTheDocument(),
+    );
   });
 
   it("retargets IDE host when switching active repository while in IDE mode", async () => {
@@ -317,8 +579,9 @@ describe("Gaolda Dual-Mode Shell", () => {
       return {};
     });
 
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText("/tmp/alpha")).toBeInTheDocument());
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/alpha")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -363,8 +626,9 @@ describe("Gaolda Dual-Mode Shell", () => {
       return Promise.resolve({});
     });
 
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -374,7 +638,7 @@ describe("Gaolda Dual-Mode Shell", () => {
     expect(screen.getByText(/Hydrating Eclipse Theia for demo/i)).toBeInTheDocument();
     expect(screen.queryByText(/Eclipse Theia Hibernated/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Wake IDE/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeDisabled();
 
     await act(async () => {
       resolveEnsure({
@@ -391,7 +655,7 @@ describe("Gaolda Dual-Mode Shell", () => {
         "http://127.0.0.1:49200",
       );
     });
-    expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeEnabled();
   });
 
   it("hides stale iframe while retargeting and surfaces bootError when retarget ide.ensure rejects", async () => {
@@ -426,8 +690,9 @@ describe("Gaolda Dual-Mode Shell", () => {
       return {};
     });
 
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText("/tmp/alpha")).toBeInTheDocument());
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/alpha")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -444,7 +709,6 @@ describe("Gaolda Dual-Mode Shell", () => {
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "2222222222222222" }),
     );
-    // Must not show alpha's stale iframe while beta is booting
     expect(screen.queryByTitle(/Gaolda IDE Workspace/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Hydrating Eclipse Theia for beta/i)).toBeInTheDocument();
 
@@ -494,8 +758,9 @@ describe("Gaolda Dual-Mode Shell", () => {
       return {};
     });
 
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText("/tmp/alpha")).toBeInTheDocument());
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/alpha")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
@@ -505,10 +770,9 @@ describe("Gaolda Dual-Mode Shell", () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
     await waitFor(() => expect(screen.getByText(/Eclipse Theia Hibernated/i)).toBeInTheDocument());
 
-    // Switch to beta and let it boot
     fireEvent.change(screen.getByLabelText(/Active repository/i), {
       target: { value: "2222222222222222" },
     });
@@ -519,7 +783,6 @@ describe("Gaolda Dual-Mode Shell", () => {
       ),
     );
 
-    // Switch back to alpha: must NOT show stale "Eclipse Theia Hibernated" for alpha while beta was active
     fireEvent.change(screen.getByLabelText(/Active repository/i), {
       target: { value: "1111111111111111" },
     });
@@ -575,19 +838,21 @@ describe("Gaolda Dual-Mode Shell", () => {
             };
           },
         }}
+        initialMode="app"
+        initialLocale="en"
       />,
     );
-    await waitFor(() => expect(screen.getByText("/tmp/alpha")).toBeInTheDocument());
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/alpha")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() => expect(screen.getByText(/IDE Host Failed to Start/i)).toBeInTheDocument());
 
-    // Retry Boot enters hydrating state and disables Hibernate IDE while in-flight
     fireEvent.click(screen.getByRole("button", { name: /Retry Boot/i }));
     await waitFor(() =>
       expect(screen.getByText(/Hydrating Eclipse Theia for alpha/i)).toBeInTheDocument(),
     );
-    expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeDisabled();
 
     await act(async () => {
       resolveRetry({
@@ -605,9 +870,8 @@ describe("Gaolda Dual-Mode Shell", () => {
       ),
     );
 
-    // Clicking Hibernate IDE disables button while in-flight
-    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
-    expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
+    expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeDisabled();
 
     await act(async () => {
       resolveHibernate({ state: "hibernated", url: null, workspacePath: null, pid: null });
@@ -615,7 +879,6 @@ describe("Gaolda Dual-Mode Shell", () => {
     await waitFor(() => expect(screen.getByText(/Eclipse Theia Hibernated/i)).toBeInTheDocument());
     expect(screen.getByRole("button", { name: /Wake IDE/i })).toBeEnabled();
 
-    // Non-hibernated status event clears hibernatedForProjectId and mounts iframe
     act(() => {
       bus.listener?.({
         method: "ide.status",
@@ -682,8 +945,11 @@ describe("Gaolda Dual-Mode Shell", () => {
       return {};
     });
 
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText("C:/Users/José/Proyecto")).toBeInTheDocument());
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() =>
+      expect(within(repoSidebar).getByText("C:/Users/José/Proyecto")).toBeInTheDocument(),
+    );
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() => {
@@ -726,13 +992,14 @@ describe("Gaolda Dual-Mode Shell", () => {
       return {};
     });
 
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() => expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(
         /Failed to terminate Theia host \(EPERM\)/i,
@@ -754,8 +1021,16 @@ describe("Gaolda Dual-Mode Shell", () => {
       return {};
     });
 
-    const { unmount } = render(<App client={{ call: callManualFail, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText(/Eco · 8 GB/i)).toBeInTheDocument());
+    const { unmount } = render(
+      <App
+        client={{ call: callManualFail, onEvent: () => () => {} }}
+        initialMode="app"
+        initialLocale="en"
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /\+ Add Repository/i }));
     const pathInput = screen.getByLabelText(/Repository path/i) as HTMLInputElement;
@@ -787,9 +1062,13 @@ describe("Gaolda Dual-Mode Shell", () => {
       <App
         client={{ call: callPicker, onEvent: () => () => {} }}
         pickFolder={rejectingPickFolder}
+        initialMode="app"
+        initialLocale="en"
       />,
     );
-    await waitFor(() => expect(screen.getByText(/Eco · 8 GB/i)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /\+ Add Repository/i }));
     await waitFor(() => {
@@ -818,22 +1097,26 @@ describe("Gaolda Dual-Mode Shell", () => {
       return Promise.resolve({});
     });
 
-    render(<App client={{ call, onEvent: () => () => {} }} />);
-    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="app" initialLocale="en" />);
+    const repoSidebar = await screen.findByRole("complementary", { name: /Repository List/i });
+    await waitFor(() => expect(within(repoSidebar).getByText("/tmp/demo")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" }),
     );
 
-    // Switch back to Agents mid-boot: must show "Booting", not stale "Hibernated"
+    // Switch back to Agents mid-boot: must show Booting, not stale Hibernated
     fireEvent.click(screen.getByRole("tab", { name: /^Agents$/i }));
-    expect(screen.getByText("Booting")).toBeInTheDocument();
-    expect(screen.queryByText("Hibernated")).not.toBeInTheDocument();
+    const statusBar = screen.getByRole("contentinfo", { name: /Status Bar/i });
+    expect(within(statusBar).getByText(/IDE: Booting/i)).toBeInTheDocument();
+    expect(within(statusBar).queryByText(/IDE: Hibernated/i)).not.toBeInTheDocument();
 
     // Hibernate while slow ide.ensure is still pending
-    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
-    await waitFor(() => expect(screen.getByText("Hibernated")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
+    await waitFor(() =>
+      expect(within(statusBar).getByText(/IDE: Hibernated/i)).toBeInTheDocument(),
+    );
 
     // Now stale ide.ensure resolves out-of-order with "ready": must NOT overwrite "Hibernated"
     await act(async () => {
@@ -845,7 +1128,7 @@ describe("Gaolda Dual-Mode Shell", () => {
       });
     });
 
-    expect(screen.getByText("Hibernated")).toBeInTheDocument();
-    expect(screen.queryByText("Ready")).not.toBeInTheDocument();
+    expect(within(statusBar).getByText(/IDE: Hibernated/i)).toBeInTheDocument();
+    expect(within(statusBar).queryByText(/IDE: Ready/i)).not.toBeInTheDocument();
   });
 });

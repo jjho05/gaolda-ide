@@ -1,9 +1,12 @@
-import type { IdeMode } from "@gaolda/contracts";
+import type { Locale, StartupMode, ThemeId, UiPreferencesPatch } from "@gaolda/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { HardwareHubView } from "./components/HardwareHubView.js";
+import { ActivityBar } from "./components/ActivityBar.js";
 import { LazyIdeFrame } from "./components/LazyIdeFrame.js";
 import { ModeAppView } from "./components/ModeAppView.js";
-import { type GaoldaTheme, TopBar } from "./components/TopBar.js";
+import { type SettingsSection, SettingsView } from "./components/SettingsView.js";
+import { StatusBar } from "./components/StatusBar.js";
+import { TopBar, type WorkbenchMode } from "./components/TopBar.js";
+import { getMessages } from "./i18n/messages.js";
 import {
   type DaemonClient,
   type HardwareSnapshot,
@@ -18,7 +21,9 @@ import {
 export interface AppProps {
   client?: DaemonClient;
   pickFolder?: () => Promise<string | null>;
-  initialTheme?: GaoldaTheme;
+  initialTheme?: ThemeId;
+  initialMode?: WorkbenchMode;
+  initialLocale?: Locale;
 }
 
 const HIBERNATED_STATUS: IdeHostStatus = {
@@ -64,10 +69,33 @@ function isProjectList(raw: unknown): raw is Project[] {
   return Array.isArray(raw) && raw.every(isProject);
 }
 
+function parsePartialUiPreferences(raw: unknown): UiPreferencesPatch {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const obj = raw as Record<string, unknown>;
+  const patch: UiPreferencesPatch = {};
+  if (obj.locale === "es" || obj.locale === "en") {
+    patch.locale = obj.locale;
+  }
+  if (obj.theme === "gaolda-dark" || obj.theme === "gaolda-light") {
+    patch.theme = obj.theme;
+  }
+  if (obj.startupMode === "ide" || obj.startupMode === "app") {
+    patch.startupMode = obj.startupMode;
+  }
+  if (typeof obj.offlineMode === "boolean") {
+    patch.offlineMode = obj.offlineMode;
+  }
+  return patch;
+}
+
 export function App({
   client: injectedClient,
   pickFolder,
-  initialTheme = "gaolda-dark",
+  initialTheme,
+  initialMode,
+  initialLocale,
 }: AppProps) {
   const client = useMemo(() => injectedClient ?? createDaemonClient(), [injectedClient]);
   const effectivePickFolder = useMemo(() => {
@@ -77,34 +105,94 @@ export function App({
     return isTauriRuntime() ? pickNativeFolder : undefined;
   }, [pickFolder]);
 
-  const [mode, setMode] = useState<IdeMode>("app");
-  const [theme, setTheme] = useState<GaoldaTheme>(initialTheme);
+  const [locale, setLocale] = useState<Locale>(initialLocale ?? "es");
+  const [theme, setTheme] = useState<ThemeId>(initialTheme ?? "gaolda-dark");
+  const [startupMode, setStartupMode] = useState<StartupMode>(initialMode ?? "ide");
+  const [offlineMode, setOfflineMode] = useState<boolean>(false);
+
+  const [mode, setMode] = useState<WorkbenchMode>(initialMode ?? "ide");
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
+
   const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [ideStatus, setIdeStatus] = useState<IdeHostStatus>(HIBERNATED_STATUS);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
   const ideMutationSeqRef = useRef(0);
+  const settingsSeqRef = useRef(0);
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
+
+  const userModifiedPrefsRef = useRef({
+    locale: false,
+    theme: false,
+    startupMode: false,
+    offlineMode: false,
+    mode: false,
+  });
+
+  const pinnedPropsRef = useRef({
+    hasInitialLocale: initialLocale !== undefined,
+    hasInitialTheme: initialTheme !== undefined,
+    hasInitialMode: initialMode !== undefined,
+  });
+
+  const messages = useMemo(() => getMessages(locale), [locale]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
   useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  useEffect(() => {
     let active = true;
 
     async function hydrate(): Promise<void> {
       const hydrateSeq = ideMutationSeqRef.current;
-      const [hwRes, projRes, ideRes] = await Promise.allSettled([
+      const [hwRes, projRes, ideRes, settingsRes] = await Promise.allSettled([
         client.call("hardware.snapshot", {}),
         client.call("projects.list", {}),
         client.call("ide.status", {}),
+        client.call("settings.get", {}),
       ]);
 
       if (!active) return;
+
+      if (settingsRes.status === "fulfilled") {
+        const prefs = parsePartialUiPreferences(settingsRes.value);
+        if (
+          prefs.locale !== undefined &&
+          !pinnedPropsRef.current.hasInitialLocale &&
+          !userModifiedPrefsRef.current.locale
+        ) {
+          setLocale(prefs.locale);
+        }
+        if (
+          prefs.theme !== undefined &&
+          !pinnedPropsRef.current.hasInitialTheme &&
+          !userModifiedPrefsRef.current.theme
+        ) {
+          setTheme(prefs.theme);
+        }
+        if (prefs.startupMode !== undefined && !userModifiedPrefsRef.current.startupMode) {
+          if (!pinnedPropsRef.current.hasInitialMode) {
+            setStartupMode(prefs.startupMode);
+            if (!userModifiedPrefsRef.current.mode) {
+              setMode(prefs.startupMode);
+            }
+          }
+        }
+        if (prefs.offlineMode !== undefined && !userModifiedPrefsRef.current.offlineMode) {
+          setOfflineMode(prefs.offlineMode);
+        }
+      }
 
       if (hwRes.status === "fulfilled" && isHardwareSnapshot(hwRes.value)) {
         setHardware(hwRes.value);
@@ -149,9 +237,72 @@ export function App({
     };
   }, [client]);
 
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.defaultPrevented) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+
+      const key = event.key.toLowerCase();
+      if (!event.shiftKey && key === "e") {
+        event.preventDefault();
+        userModifiedPrefsRef.current.mode = true;
+        setSettingsOpen(false);
+        setMode((prev) => (prev === "ide" ? "app" : "ide"));
+        return;
+      }
+
+      if (event.shiftKey && key === "j") {
+        event.preventDefault();
+        setSettingsOpen((prev) => !prev);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
+
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null,
     [projects, activeProjectId],
+  );
+
+  const persistPreferences = useCallback(
+    async (patch: UiPreferencesPatch): Promise<void> => {
+      const seq = ++settingsSeqRef.current;
+      if (patch.locale !== undefined) {
+        userModifiedPrefsRef.current.locale = true;
+        setLocale(patch.locale);
+      }
+      if (patch.theme !== undefined) {
+        userModifiedPrefsRef.current.theme = true;
+        setTheme(patch.theme);
+      }
+      if (patch.startupMode !== undefined) {
+        userModifiedPrefsRef.current.startupMode = true;
+        setStartupMode(patch.startupMode);
+      }
+      if (patch.offlineMode !== undefined) {
+        userModifiedPrefsRef.current.offlineMode = true;
+        setOfflineMode(patch.offlineMode);
+      }
+
+      setErrorMessage(null);
+      try {
+        const result = await client.call("settings.set", patch);
+        if (seq === settingsSeqRef.current) {
+          const parsed = parsePartialUiPreferences(result);
+          if (parsed.locale !== undefined) setLocale(parsed.locale);
+          if (parsed.theme !== undefined) setTheme(parsed.theme);
+          if (parsed.startupMode !== undefined) setStartupMode(parsed.startupMode);
+          if (parsed.offlineMode !== undefined) setOfflineMode(parsed.offlineMode);
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [client],
   );
 
   const handleRegisterProject = useCallback(
@@ -165,7 +316,7 @@ export function App({
         }
         const registered = await client.call("projects.register", params);
         if (!isProject(registered)) {
-          setErrorMessage("Daemon returned an invalid project payload.");
+          setErrorMessage(getMessages(locale).errors.invalidProjectPayload);
           return false;
         }
         setProjects((prev) => {
@@ -186,7 +337,7 @@ export function App({
         setBusy(false);
       }
     },
-    [client],
+    [client, locale],
   );
 
   const handleRemoveProject = useCallback(
@@ -299,67 +450,133 @@ export function App({
     }
   }, [client]);
 
+  const handleSelectMode = useCallback((nextMode: WorkbenchMode) => {
+    userModifiedPrefsRef.current.mode = true;
+    setSettingsOpen(false);
+    setMode(nextMode);
+  }, []);
+
   const handleOpenInIde = useCallback((projectId: string) => {
+    userModifiedPrefsRef.current.mode = true;
     setActiveProjectId(projectId);
+    setSettingsOpen(false);
     setMode("ide");
   }, []);
 
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === "gaolda-dark" ? "gaolda-light" : "gaolda-dark"));
+  const handleOpenSettings = useCallback((section?: SettingsSection) => {
+    if (section !== undefined) {
+      setSettingsSection(section);
+    }
+    setSettingsOpen(true);
+  }, []);
+
+  const handleToggleSettings = useCallback(() => {
+    setSettingsOpen((prev) => !prev);
+  }, []);
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarVisible((prev) => !prev);
   }, []);
 
   return (
     <div className="gaolda-shell">
       <TopBar
         activeMode={mode}
-        onSelectMode={setMode}
+        settingsOpen={settingsOpen}
+        onSelectMode={handleSelectMode}
         projects={projects}
         activeProjectId={activeProject?.id ?? null}
         onSelectProject={setActiveProjectId}
-        hardware={hardware}
+        sidebarVisible={sidebarVisible}
+        onToggleSidebar={handleToggleSidebar}
+        onToggleSettings={handleToggleSettings}
         theme={theme}
-        onToggleTheme={handleToggleTheme}
+        messages={messages}
       />
 
-      <main className="gaolda-main">
-        {mode === "app" && (
-          <ModeAppView
-            projects={projects}
-            activeProjectId={activeProject?.id ?? null}
-            ideStatus={ideStatus}
-            hardware={hardware}
-            busy={busy}
-            errorMessage={errorMessage}
-            onSelectProject={setActiveProjectId}
-            onOpenInIde={handleOpenInIde}
-            onRegisterProject={handleRegisterProject}
-            onRemoveProject={handleRemoveProject}
-            onHibernateIde={handleHibernateIde}
-            onOpenModelHub={() => setMode("model-hub")}
-            pickFolder={effectivePickFolder}
-          />
-        )}
+      <div className="gaolda-workbench">
+        <ActivityBar
+          activeMode={mode}
+          settingsOpen={settingsOpen}
+          settingsSection={settingsSection}
+          onSelectMode={handleSelectMode}
+          onOpenSettings={handleOpenSettings}
+          messages={messages}
+        />
 
-        {mode === "model-hub" && (
-          <HardwareHubView
-            hardware={hardware}
-            busy={busy}
-            errorMessage={errorMessage}
-            onSelectProfile={handleSetProfile}
-            onRefreshHardware={handleRefreshHardware}
-          />
-        )}
+        <main className="gaolda-main">
+          {settingsOpen ? (
+            <SettingsView
+              activeSection={settingsSection}
+              onSelectSection={setSettingsSection}
+              onClose={() => setSettingsOpen(false)}
+              locale={locale}
+              theme={theme}
+              startupMode={startupMode}
+              offlineMode={offlineMode}
+              onChangeLocale={(nextLocale) => persistPreferences({ locale: nextLocale })}
+              onChangeTheme={(nextTheme) => persistPreferences({ theme: nextTheme })}
+              onChangeStartupMode={(nextStartup) =>
+                persistPreferences({ startupMode: nextStartup })
+              }
+              onChangeOfflineMode={(nextOffline) =>
+                persistPreferences({ offlineMode: nextOffline })
+              }
+              hardware={hardware}
+              busy={busy}
+              errorMessage={errorMessage}
+              onSelectProfile={handleSetProfile}
+              onRefreshHardware={handleRefreshHardware}
+              messages={messages}
+            />
+          ) : mode === "app" ? (
+            <ModeAppView
+              projects={projects}
+              activeProjectId={activeProject?.id ?? null}
+              ideStatus={ideStatus}
+              hardware={hardware}
+              offlineMode={offlineMode}
+              sidebarVisible={sidebarVisible}
+              busy={busy}
+              errorMessage={errorMessage}
+              onSelectProject={setActiveProjectId}
+              onOpenInIde={handleOpenInIde}
+              onRegisterProject={handleRegisterProject}
+              onRemoveProject={handleRemoveProject}
+              onHibernateIde={handleHibernateIde}
+              onOpenSettings={handleOpenSettings}
+              pickFolder={effectivePickFolder}
+              messages={messages}
+            />
+          ) : (
+            <LazyIdeFrame
+              activeProject={activeProject}
+              ideStatus={ideStatus}
+              theme={theme}
+              sidebarVisible={sidebarVisible}
+              busy={busy}
+              errorMessage={errorMessage}
+              onEnsureIde={handleEnsureIde}
+              onHibernateIde={handleHibernateIde}
+              onRegisterProject={handleRegisterProject}
+              onGoToAgents={() => handleSelectMode("app")}
+              onOpenSettings={handleOpenSettings}
+              pickFolder={effectivePickFolder}
+              messages={messages}
+            />
+          )}
+        </main>
+      </div>
 
-        {mode === "ide" && (
-          <LazyIdeFrame
-            activeProject={activeProject}
-            ideStatus={ideStatus}
-            onEnsureIde={handleEnsureIde}
-            onHibernateIde={handleHibernateIde}
-            onGoToAgents={() => setMode("app")}
-          />
-        )}
-      </main>
+      <StatusBar
+        ideStatus={ideStatus}
+        hardware={hardware}
+        offlineMode={offlineMode}
+        busy={busy}
+        onHibernateIde={handleHibernateIde}
+        onOpenSettings={handleOpenSettings}
+        messages={messages}
+      />
     </div>
   );
 }

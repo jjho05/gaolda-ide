@@ -1,5 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDaemonClient } from "../src/services/daemonClient.js";
+import { type DaemonEvent, createDaemonClient } from "../src/services/daemonClient.js";
+
+function makeDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function jsonRpcOkResponse(id: number, result: unknown): Response {
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id, result }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
 
 describe("daemonClient", () => {
   it("resolves connection via IPC invoke and sends Authorization Bearer header on POST /rpc without exposing token in URL", async () => {
@@ -20,14 +37,9 @@ describe("daemonClient", () => {
       const headers = new Headers(init?.headers);
       expect(headers.get("authorization")).toBe(`Bearer ${token}`);
       expect(headers.get("content-type")).toBe("application/json");
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          result: [{ id: "abc1234567890def", name: "demo", path: "/tmp/demo", lastOpenedAt: null }],
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      return jsonRpcOkResponse(1, [
+        { id: "abc1234567890def", name: "demo", path: "/tmp/demo", lastOpenedAt: null },
+      ]);
     });
 
     const client = createDaemonClient({ invokeImpl, fetchImpl });
@@ -50,5 +62,199 @@ describe("daemonClient", () => {
     const client = createDaemonClient({ invokeImpl, fetchImpl });
     await expect(client.call("daemon.status")).rejects.toThrow(/loopback/i);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("emits background external ide.status changes from ensurePollLoop even after explicit ide.status calls", async () => {
+    vi.useFakeTimers();
+    try {
+      const token = "c".repeat(64);
+      let currentStatus: Record<string, unknown> = {
+        state: "hibernated",
+        url: null,
+        workspacePath: null,
+        pid: null,
+      };
+
+      const invokeImpl = vi.fn(async () => ({
+        pid: 4242,
+        host: "127.0.0.1",
+        port: 49123,
+        token,
+      }));
+      const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+        expect(body.method).toBe("ide.status");
+        return jsonRpcOkResponse(body.id, currentStatus);
+      });
+
+      const client = createDaemonClient({
+        invokeImpl,
+        fetchImpl,
+        pollIntervalMs: 50,
+        enablePolling: true,
+      });
+
+      // Explicit initial ide.status call must NOT suppress subsequent poll emission
+      const initial = await client.call("ide.status", {});
+      expect(initial).toEqual(currentStatus);
+
+      const events: DaemonEvent[] = [];
+      const unsubscribe = client.onEvent((evt) => {
+        events.push(evt);
+      });
+
+      // External daemon status change happens before first poll tick
+      currentStatus = {
+        state: "ready",
+        url: "http://127.0.0.1:49222",
+        workspacePath: "/tmp/demo",
+        pid: 9001,
+      };
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(events).toEqual([
+        {
+          method: "ide.status",
+          params: {
+            state: "ready",
+            url: "http://127.0.0.1:49222",
+            workspacePath: "/tmp/demo",
+            pid: 9001,
+          },
+        },
+      ]);
+
+      // Identical subsequent poll should not emit duplicates
+      await vi.advanceTimersByTimeAsync(50);
+      expect(events).toHaveLength(1);
+
+      // External hibernation should emit again
+      currentStatus = {
+        state: "hibernated",
+        url: null,
+        workspacePath: null,
+        pid: null,
+      };
+      await vi.advanceTimersByTimeAsync(50);
+      expect(events).toHaveLength(2);
+      expect(events[1]).toEqual({
+        method: "ide.status",
+        params: {
+          state: "hibernated",
+          url: null,
+          workspacePath: null,
+          pid: null,
+        },
+      });
+
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores stale in-flight poll responses that resolve after ide.ensure or ide.hibernate", async () => {
+    vi.useFakeTimers();
+    try {
+      const token = "d".repeat(64);
+      const stalePoll1 = makeDeferred<Response>();
+      const stalePoll2 = makeDeferred<Response>();
+      let statusPollCount = 0;
+
+      const invokeImpl = vi.fn(async () => ({
+        pid: 4242,
+        host: "127.0.0.1",
+        port: 49123,
+        token,
+      }));
+      const fetchImpl = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+        if (body.method === "ide.status") {
+          statusPollCount++;
+          return statusPollCount === 1 ? stalePoll1.promise : stalePoll2.promise;
+        }
+        if (body.method === "ide.ensure") {
+          return Promise.resolve(
+            jsonRpcOkResponse(body.id, {
+              state: "ready",
+              url: "http://127.0.0.1:49333",
+              workspacePath: "/tmp/demo",
+              pid: 9333,
+            }),
+          );
+        }
+        if (body.method === "ide.hibernate") {
+          return Promise.resolve(
+            jsonRpcOkResponse(body.id, {
+              state: "hibernated",
+              url: null,
+              workspacePath: null,
+              pid: null,
+            }),
+          );
+        }
+        return Promise.resolve(jsonRpcOkResponse(body.id, {}));
+      });
+
+      const client = createDaemonClient({
+        invokeImpl,
+        fetchImpl,
+        pollIntervalMs: 50,
+        enablePolling: true,
+      });
+
+      const events: DaemonEvent[] = [];
+      const unsubscribe = client.onEvent((evt) => {
+        events.push(evt);
+      });
+
+      // Trigger poll #1 which hangs in-flight
+      await vi.advanceTimersByTimeAsync(50);
+      expect(statusPollCount).toBe(1);
+
+      // Mutate via ide.ensure before poll #1 settles
+      await client.call("ide.ensure", { projectId: "demo" });
+      expect(events).toHaveLength(1);
+      expect(events[0]?.params).toMatchObject({ state: "ready", pid: 9333 });
+
+      // Now stale poll #1 resolves with old "hibernated" state -> MUST be dropped
+      stalePoll1.resolve(
+        jsonRpcOkResponse(1, {
+          state: "hibernated",
+          url: null,
+          workspacePath: null,
+          pid: null,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(events).toHaveLength(1);
+
+      // Trigger poll #2 which hangs in-flight while IDE was ready
+      await vi.advanceTimersByTimeAsync(50);
+      expect(statusPollCount).toBe(2);
+
+      // Mutate via ide.hibernate before poll #2 settles
+      await client.call("ide.hibernate", {});
+      expect(events).toHaveLength(2);
+      expect(events[1]?.params).toMatchObject({ state: "hibernated" });
+
+      // Now stale poll #2 resolves with old "ready" state -> MUST be dropped
+      stalePoll2.resolve(
+        jsonRpcOkResponse(3, {
+          state: "ready",
+          url: "http://127.0.0.1:49333",
+          workspacePath: "/tmp/demo",
+          pid: 9333,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(events).toHaveLength(2);
+
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

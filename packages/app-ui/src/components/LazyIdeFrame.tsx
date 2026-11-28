@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { ThemeId } from "@gaolda/contracts";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import type { Messages } from "../i18n/messages.js";
 import type { IdeHostStatus, Project } from "../services/daemonClient.js";
+import { CamaraAbiertaMark } from "./CamaraAbiertaMark.js";
+import type { SettingsSection } from "./SettingsView.js";
 
 function collapseDotSegments(segments: readonly string[], allowLeadingParent: boolean): string[] {
   const stack: string[] = [];
@@ -57,17 +61,33 @@ function normalizeComparablePath(rawPath: string): string {
 export interface LazyIdeFrameProps {
   activeProject: Project | null;
   ideStatus: IdeHostStatus;
+  theme: ThemeId;
+  sidebarVisible: boolean;
+  busy: boolean;
+  errorMessage: string | null;
   onEnsureIde: (projectId: string) => Promise<void>;
   onHibernateIde: () => Promise<void>;
+  onRegisterProject: (path: string, name?: string) => Promise<boolean>;
   onGoToAgents: () => void;
+  onOpenSettings: (section?: SettingsSection) => void;
+  pickFolder?: () => Promise<string | null>;
+  messages: Messages;
 }
 
 export function LazyIdeFrame({
   activeProject,
   ideStatus,
+  theme,
+  sidebarVisible,
+  busy,
+  errorMessage,
   onEnsureIde,
   onHibernateIde,
+  onRegisterProject,
   onGoToAgents,
+  onOpenSettings,
+  pickFolder,
+  messages,
 }: LazyIdeFrameProps) {
   const [hibernatedForProjectId, setHibernatedForProjectId] = useState<string | null>(null);
   const [ensuringProjectId, setEnsuringProjectId] = useState<string | null>(null);
@@ -81,6 +101,11 @@ export function LazyIdeFrame({
     projectId: string;
     message: string;
   } | null>(null);
+
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [manualPath, setManualPath] = useState("");
+  const [manualName, setManualName] = useState("");
+  const [localError, setLocalError] = useState<string | null>(null);
 
   const lastRequestedProjectIdRef = useRef<string | null>(null);
   const prevProjectIdRef = useRef<string | null>(activeProject?.id ?? null);
@@ -247,18 +272,167 @@ export function LazyIdeFrame({
     startEnsure(activeProject.id);
   }
 
+  const t = messages.ide;
+
+  async function handleOpenFolderClick(): Promise<void> {
+    setLocalError(null);
+    if (pickFolder) {
+      try {
+        const selected = await pickFolder();
+        if (selected && selected.trim().length > 0) {
+          await onRegisterProject(selected.trim());
+        }
+      } catch (err) {
+        setLocalError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    setShowManualForm((prev) => !prev);
+  }
+
+  async function handleManualSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    const trimmedPath = manualPath.trim();
+    if (!trimmedPath) {
+      setLocalError(t.invalidPathError);
+      return;
+    }
+    setLocalError(null);
+    const trimmedName = manualName.trim();
+    try {
+      const ok = await onRegisterProject(
+        trimmedPath,
+        trimmedName.length > 0 ? trimmedName : undefined,
+      );
+      if (ok) {
+        setManualPath("");
+        setManualName("");
+        setShowManualForm(false);
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   if (!activeProject) {
     return (
-      <section className="gaolda-ide-placeholder" aria-label="IDE empty state">
-        <div className="gaolda-ide-placeholder-card">
-          <h2 className="gaolda-card-title">No Repository Selected</h2>
-          <p className="gaolda-subtitle" style={{ margin: 0 }}>
-            Register or select a repository in Modo App before launching Eclipse Theia.
-          </p>
-          <div className="gaolda-actions">
-            <button type="button" className="gaolda-btn gaolda-btn--primary" onClick={onGoToAgents}>
-              Go to Agents
-            </button>
+      <section
+        className={`gaolda-ide-empty-layout ${sidebarVisible ? "" : "gaolda-ide-empty-layout--collapsed"}`}
+        aria-label={t.emptyCanvasLabel}
+      >
+        {sidebarVisible && (
+          <aside className="gaolda-explorer-sidebar" aria-label={t.explorerRegionLabel}>
+            <div className="gaolda-sidebar-head">
+              <span className="gaolda-pane-heading">{t.explorerHeading}</span>
+            </div>
+
+            <div className="gaolda-explorer-body">
+              <p className="gaolda-setting-desc">{t.noFolderOpened}</p>
+              <div className="gaolda-actions">
+                <button
+                  type="button"
+                  className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                  onClick={() => void handleOpenFolderClick()}
+                  disabled={busy}
+                >
+                  {t.openFolder}
+                </button>
+                {pickFolder && (
+                  <button
+                    type="button"
+                    className="gaolda-btn-ghost"
+                    onClick={() => setShowManualForm((prev) => !prev)}
+                    disabled={busy}
+                  >
+                    {t.enterPath}
+                  </button>
+                )}
+              </div>
+
+              {showManualForm && (
+                <form className="gaolda-inline-form" onSubmit={(e) => void handleManualSubmit(e)}>
+                  <div className="gaolda-field">
+                    <label htmlFor="gaolda-ide-repo-path">{t.repoPathLabel}</label>
+                    <input
+                      id="gaolda-ide-repo-path"
+                      className="gaolda-input"
+                      type="text"
+                      placeholder={t.repoPathPlaceholder}
+                      value={manualPath}
+                      onChange={(e) => setManualPath(e.target.value)}
+                    />
+                  </div>
+                  <div className="gaolda-field">
+                    <label htmlFor="gaolda-ide-repo-name">{t.displayNameLabel}</label>
+                    <input
+                      id="gaolda-ide-repo-name"
+                      className="gaolda-input"
+                      type="text"
+                      placeholder={t.displayNamePlaceholder}
+                      value={manualName}
+                      onChange={(e) => setManualName(e.target.value)}
+                    />
+                  </div>
+                  <div className="gaolda-actions">
+                    <button
+                      type="submit"
+                      className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                      disabled={busy}
+                    >
+                      {t.registerButton}
+                    </button>
+                    <button
+                      type="button"
+                      className="gaolda-btn gaolda-btn--compact"
+                      onClick={() => {
+                        setShowManualForm(false);
+                        setLocalError(null);
+                      }}
+                      disabled={busy}
+                    >
+                      {t.cancelButton}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {(localError || errorMessage) && (
+                <div className="gaolda-banner-error" role="alert">
+                  {localError ?? errorMessage}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+
+        <div className="gaolda-empty-canvas">
+          <div className="gaolda-empty-hero">
+            <CamaraAbiertaMark theme={theme} size={48} />
+            <h1 className="gaolda-empty-brand">Gaolda IDE</h1>
+            <p className="gaolda-empty-subtitle">{t.emptySubtitle}</p>
+
+            <div className="gaolda-shortcut-list">
+              <button type="button" className="gaolda-shortcut-row" onClick={onGoToAgents}>
+                <span>{t.shortcutAgents}</span>
+                <kbd className="gaolda-kbd">⌘E</kbd>
+              </button>
+              <button
+                type="button"
+                className="gaolda-shortcut-row"
+                onClick={() => onOpenSettings("general")}
+              >
+                <span>{t.shortcutSettings}</span>
+                <kbd className="gaolda-kbd">⇧⌘J</kbd>
+              </button>
+              <button
+                type="button"
+                className="gaolda-shortcut-row"
+                onClick={() => void handleOpenFolderClick()}
+              >
+                <span>{t.shortcutOpenFolder}</span>
+                <kbd className="gaolda-kbd">⌘O</kbd>
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -273,12 +447,12 @@ export function LazyIdeFrame({
 
   if (hibernatedManually || externallyHibernatedAfterEnsure) {
     return (
-      <section className="gaolda-ide-placeholder" aria-label="IDE hibernated state">
-        <div className="gaolda-ide-placeholder-card">
-          <h2 className="gaolda-card-title">Eclipse Theia Hibernated</h2>
-          <p className="gaolda-subtitle" style={{ margin: 0 }}>
-            The Extension Host is stopped (0 MiB IDE RAM) for{" "}
-            <span className="gaolda-mono">{activeProject.path}</span>.
+      <section className="gaolda-ide-state-surface" aria-label={t.hibernatedLabel}>
+        <div className="gaolda-ide-state-panel">
+          <h2 className="gaolda-section-heading">{t.hibernatedTitle}</h2>
+          <p className="gaolda-setting-desc">
+            {t.hibernatedBodyPrefix}{" "}
+            <span className="gaolda-mono-inline">{activeProject.path}</span>.
           </p>
           <div className="gaolda-actions">
             <button
@@ -287,10 +461,10 @@ export function LazyIdeFrame({
               disabled={isBusy}
               onClick={handleWakeClick}
             >
-              Wake IDE
+              {t.wakeIde}
             </button>
             <button type="button" className="gaolda-btn" onClick={onGoToAgents}>
-              Back to Agents
+              {t.backToAgents}
             </button>
           </div>
         </div>
@@ -300,31 +474,33 @@ export function LazyIdeFrame({
 
   if (isReadyForActiveProject && ideStatus.url) {
     return (
-      <section className="gaolda-ide-shell" aria-label="Modo IDE Workspace">
+      <section className="gaolda-ide-shell" aria-label={t.workspaceLabel}>
         <div className="gaolda-ide-toolbar">
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
+          <div className="gaolda-ide-toolbar-meta">
             <span className="gaolda-dot gaolda-dot--ready" aria-hidden="true" />
-            <strong style={{ fontSize: "13px" }}>{activeProject.name}</strong>
-            <span className="gaolda-mono">{ideStatus.workspacePath ?? activeProject.path}</span>
-            {ideStatus.pid && <span className="gaolda-mono">PID {ideStatus.pid}</span>}
+            <strong>{activeProject.name}</strong>
+            <span className="gaolda-mono-inline">
+              {ideStatus.workspacePath ?? activeProject.path}
+            </span>
+            {ideStatus.pid && <span className="gaolda-mono-inline">PID {ideStatus.pid}</span>}
           </div>
           <div className="gaolda-actions">
             <button
               type="button"
-              className="gaolda-btn gaolda-btn--danger"
+              className="gaolda-btn gaolda-btn--compact gaolda-btn--danger"
               disabled={isBusy}
               onClick={() => void handleHibernateClick()}
             >
-              Hibernate IDE
+              {t.hibernateIde}
             </button>
           </div>
         </div>
         {hibernateError && (
-          <div className="gaolda-banner-error" role="alert">
+          <div className="gaolda-banner-error gaolda-banner-error--inset" role="alert">
             {hibernateError}
           </div>
         )}
-        <iframe src={ideStatus.url} title="Gaolda IDE Workspace" className="gaolda-ide-frame" />
+        <iframe src={ideStatus.url} title={t.iframeTitle} className="gaolda-ide-frame" />
       </section>
     );
   }
@@ -332,22 +508,20 @@ export function LazyIdeFrame({
   const displayError = bootError ?? hibernateError;
 
   return (
-    <section className="gaolda-ide-placeholder" aria-label="IDE hydration status">
-      <div className="gaolda-ide-placeholder-card">
-        <h2 className="gaolda-card-title">
+    <section className="gaolda-ide-state-surface" aria-label={t.hydrationLabel}>
+      <div className="gaolda-ide-state-panel">
+        <h2 className="gaolda-section-heading">
           {bootError && ensuringProjectId === null
-            ? "IDE Host Failed to Start"
-            : `Hydrating Eclipse Theia for ${activeProject.name}…`}
+            ? t.bootFailedTitle
+            : `${t.hydratingPrefix} ${activeProject.name}…`}
         </h2>
-        <span className="gaolda-mono">{activeProject.path}</span>
+        <span className="gaolda-mono-inline">{activeProject.path}</span>
         {displayError && ensuringProjectId === null ? (
           <div className="gaolda-banner-error" role="alert">
             {displayError}
           </div>
         ) : (
-          <p className="gaolda-subtitle" style={{ margin: 0 }}>
-            Starting lazy Ring 3 Theia backend and Open VSX host on localhost…
-          </p>
+          <p className="gaolda-setting-desc">{t.startingBackend}</p>
         )}
         <div className="gaolda-actions">
           {bootError && ensuringProjectId === null && (
@@ -357,7 +531,7 @@ export function LazyIdeFrame({
               disabled={isBusy}
               onClick={handleWakeClick}
             >
-              Retry Boot
+              {t.retryBoot}
             </button>
           )}
           <button
@@ -366,7 +540,7 @@ export function LazyIdeFrame({
             disabled={isBusy}
             onClick={() => void handleHibernateClick()}
           >
-            Hibernate IDE
+            {t.hibernateIde}
           </button>
         </div>
       </div>

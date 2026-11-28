@@ -1,11 +1,15 @@
 import { type FormEvent, useState } from "react";
+import type { Messages } from "../i18n/messages.js";
 import type { HardwareSnapshot, IdeHostStatus, Project } from "../services/daemonClient.js";
+import type { SettingsSection } from "./SettingsView.js";
 
 export interface ModeAppViewProps {
   projects: Project[];
   activeProjectId: string | null;
   ideStatus: IdeHostStatus;
   hardware: HardwareSnapshot | null;
+  offlineMode: boolean;
+  sidebarVisible: boolean;
   busy: boolean;
   errorMessage: string | null;
   onSelectProject: (projectId: string) => void;
@@ -13,21 +17,9 @@ export interface ModeAppViewProps {
   onRegisterProject: (path: string, name?: string) => Promise<boolean>;
   onRemoveProject: (projectId: string) => Promise<void>;
   onHibernateIde: () => Promise<void>;
-  onOpenModelHub: () => void;
+  onOpenSettings: (section: SettingsSection) => void;
   pickFolder?: () => Promise<string | null>;
-}
-
-function formatIdeStateLabel(state: IdeHostStatus["state"]): string {
-  switch (state) {
-    case "ready":
-      return "Ready";
-    case "booting":
-      return "Booting";
-    case "stopping":
-      return "Stopping";
-    default:
-      return "Hibernated";
-  }
+  messages: Messages;
 }
 
 export function ModeAppView({
@@ -35,6 +27,8 @@ export function ModeAppView({
   activeProjectId,
   ideStatus,
   hardware,
+  offlineMode,
+  sidebarVisible,
   busy,
   errorMessage,
   onSelectProject,
@@ -42,13 +36,19 @@ export function ModeAppView({
   onRegisterProject,
   onRemoveProject,
   onHibernateIde,
-  onOpenModelHub,
+  onOpenSettings,
   pickFolder,
+  messages,
 }: ModeAppViewProps) {
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const [promptText, setPromptText] = useState("");
+  const [submittedDrafts, setSubmittedDrafts] = useState<string[]>([]);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+
+  const t = messages.agents;
 
   async function handleAddClick(): Promise<void> {
     setLocalError(null);
@@ -70,7 +70,7 @@ export function ModeAppView({
     event.preventDefault();
     const trimmedPath = manualPath.trim();
     if (!trimmedPath) {
-      setLocalError("Enter a valid repository directory path.");
+      setLocalError(t.invalidPathError);
       return;
     }
     setLocalError(null);
@@ -90,140 +90,140 @@ export function ModeAppView({
     }
   }
 
+  function handleComposerSubmit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const trimmed = promptText.trim();
+    if (!trimmed) return;
+    setSubmittedDrafts((prev) => [...prev, trimmed]);
+    setPromptText("");
+  }
+
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
   const ideRunning = ideStatus.state === "ready" || ideStatus.state === "booting";
+  const ideStateText = `${messages.statusBar.idePrefix}: ${messages.statusBar.states[ideStatus.state]}`;
+
+  const modelChipLabel = hardware
+    ? `${t.modelChipPrefix}: ${t.profiles[hardware.activeProfile]} · ${Math.max(1, Math.round(hardware.totalRamMb / 1024))} GB`
+    : `${t.modelChipPrefix}: ${t.probingLabel}`;
 
   return (
-    <section className="gaolda-view" aria-label="Modo App Workspace Registry">
-      <div className="gaolda-header-row">
-        <div>
-          <h1 className="gaolda-title">Multi-Repo Workspace Registry</h1>
-          <p className="gaolda-subtitle">
-            Modo App keeps Eclipse Theia hibernated until you explicitly open a repository in Modo
-            IDE.
-          </p>
-        </div>
-        <div className="gaolda-actions">
-          {pickFolder && (
-            <button
-              type="button"
-              className="gaolda-btn"
-              onClick={() => setShowManualForm((prev) => !prev)}
-              disabled={busy}
-            >
-              Enter Path
-            </button>
+    <section
+      className={`gaolda-agents-layout ${sidebarVisible ? "" : "gaolda-agents-layout--collapsed"}`}
+      aria-label={t.regionLabel}
+    >
+      {sidebarVisible && (
+        <aside className="gaolda-agents-sidebar" aria-label={t.sidebarLabel}>
+          <div className="gaolda-sidebar-head">
+            <span className="gaolda-pane-heading">
+              {t.repositoriesHeading} ({projects.length})
+            </span>
+            <div className="gaolda-sidebar-head-actions">
+              {pickFolder && (
+                <button
+                  type="button"
+                  className="gaolda-btn-ghost"
+                  onClick={() => setShowManualForm((prev) => !prev)}
+                  disabled={busy}
+                >
+                  {t.enterPath}
+                </button>
+              )}
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                onClick={() => void handleAddClick()}
+                disabled={busy}
+              >
+                {t.addRepository}
+              </button>
+            </div>
+          </div>
+
+          {showManualForm && (
+            <form className="gaolda-inline-form" onSubmit={(e) => void handleManualSubmit(e)}>
+              <div className="gaolda-field">
+                <label htmlFor="gaolda-repo-path">{t.repoPathLabel}</label>
+                <input
+                  id="gaolda-repo-path"
+                  className="gaolda-input"
+                  type="text"
+                  placeholder={t.repoPathPlaceholder}
+                  value={manualPath}
+                  onChange={(e) => setManualPath(e.target.value)}
+                />
+              </div>
+              <div className="gaolda-field">
+                <label htmlFor="gaolda-repo-name">{t.displayNameLabel}</label>
+                <input
+                  id="gaolda-repo-name"
+                  className="gaolda-input"
+                  type="text"
+                  placeholder={t.displayNamePlaceholder}
+                  value={manualName}
+                  onChange={(e) => setManualName(e.target.value)}
+                />
+              </div>
+              <div className="gaolda-actions">
+                <button
+                  type="submit"
+                  className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                  disabled={busy}
+                >
+                  {t.registerButton}
+                </button>
+                <button
+                  type="button"
+                  className="gaolda-btn gaolda-btn--compact"
+                  onClick={() => {
+                    setShowManualForm(false);
+                    setLocalError(null);
+                  }}
+                  disabled={busy}
+                >
+                  {t.cancelButton}
+                </button>
+              </div>
+            </form>
           )}
-          <button
-            type="button"
-            className="gaolda-btn gaolda-btn--primary"
-            onClick={() => void handleAddClick()}
-            disabled={busy}
-          >
-            + Add Repository
-          </button>
-        </div>
-      </div>
-
-      {(errorMessage || localError) && (
-        <div className="gaolda-banner-error" role="alert">
-          {localError ?? errorMessage}
-        </div>
-      )}
-
-      {showManualForm && (
-        <form className="gaolda-form" onSubmit={(e) => void handleManualSubmit(e)}>
-          <div className="gaolda-field">
-            <label htmlFor="gaolda-repo-path">Repository path</label>
-            <input
-              id="gaolda-repo-path"
-              className="gaolda-input"
-              type="text"
-              placeholder="/path/to/repository"
-              value={manualPath}
-              onChange={(e) => setManualPath(e.target.value)}
-            />
-          </div>
-          <div className="gaolda-field">
-            <label htmlFor="gaolda-repo-name">Display name (optional)</label>
-            <input
-              id="gaolda-repo-name"
-              className="gaolda-input"
-              type="text"
-              placeholder="my-project"
-              value={manualName}
-              onChange={(e) => setManualName(e.target.value)}
-            />
-          </div>
-          <div className="gaolda-actions" style={{ alignSelf: "flex-end" }}>
-            <button type="submit" className="gaolda-btn gaolda-btn--primary" disabled={busy}>
-              Register
-            </button>
-            <button
-              type="button"
-              className="gaolda-btn"
-              onClick={() => {
-                setShowManualForm(false);
-                setLocalError(null);
-              }}
-              disabled={busy}
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      )}
-
-      <div className="gaolda-grid-two">
-        <div className="gaolda-card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h2 className="gaolda-card-title">Registered Repositories ({projects.length})</h2>
-          </div>
 
           {projects.length === 0 ? (
-            <div className="gaolda-empty">
-              No repositories registered yet. Click <strong>+ Add Repository</strong> to register a
-              local workspace.
-            </div>
+            <div className="gaolda-sidebar-empty">{t.emptyRepositories}</div>
           ) : (
-            <ul className="gaolda-repo-list">
+            <ul className="gaolda-dense-repo-list">
               {projects.map((project) => {
                 const isSelected = project.id === activeProject?.id;
                 return (
                   <li
                     key={project.id}
-                    className={`gaolda-repo-item ${isSelected ? "gaolda-repo-item--selected" : ""}`}
+                    className={`gaolda-dense-repo-row ${isSelected ? "gaolda-dense-repo-row--active" : ""}`}
                   >
-                    <div className="gaolda-repo-meta">
-                      <span className="gaolda-repo-name">{project.name}</span>
-                      <span className="gaolda-mono">{project.path}</span>
-                    </div>
-                    <div className="gaolda-actions">
-                      {!isSelected && (
-                        <button
-                          type="button"
-                          className="gaolda-btn"
-                          onClick={() => onSelectProject(project.id)}
-                          disabled={busy}
-                        >
-                          Select
-                        </button>
-                      )}
+                    <button
+                      type="button"
+                      className="gaolda-dense-repo-select"
+                      title={project.path}
+                      aria-pressed={isSelected}
+                      onClick={() => onSelectProject(project.id)}
+                      disabled={busy}
+                    >
+                      <span className="gaolda-dense-repo-name">{project.name}</span>
+                      <span className="gaolda-dense-repo-path">{project.path}</span>
+                    </button>
+                    <div className="gaolda-dense-repo-actions">
                       <button
                         type="button"
-                        className="gaolda-btn gaolda-btn--primary"
+                        className="gaolda-btn-ghost"
                         onClick={() => onOpenInIde(project.id)}
                         disabled={busy}
                       >
-                        Open in IDE
+                        {t.openInIde}
                       </button>
                       <button
                         type="button"
-                        className="gaolda-btn gaolda-btn--danger"
+                        className="gaolda-btn-ghost gaolda-btn-ghost--danger"
                         onClick={() => void onRemoveProject(project.id)}
                         disabled={busy}
                       >
-                        Remove
+                        {t.removeRepo}
                       </button>
                     </div>
                   </li>
@@ -231,44 +231,38 @@ export function ModeAppView({
               })}
             </ul>
           )}
-        </div>
+        </aside>
+      )}
 
-        <aside className="gaolda-card" aria-label="Daemon and IDE host status">
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <span
-              className={`gaolda-dot ${
-                ideStatus.state === "ready"
-                  ? "gaolda-dot--ready"
-                  : ideStatus.state === "booting"
-                    ? "gaolda-dot--booting"
-                    : "gaolda-dot--hibernated"
-              }`}
-              aria-hidden="true"
-            />
-            <h2 className="gaolda-card-title">Daemon &amp; IDE Host</h2>
+      <div className="gaolda-agents-main">
+        <header className="gaolda-agents-subheader">
+          <div className="gaolda-agents-subheader-meta">
+            <span className="gaolda-agents-active-name">
+              {activeProject ? activeProject.name : t.noActiveWorkspace}
+            </span>
+            {activeProject && (
+              <span className="gaolda-mono-inline" title={t.worktreeLabel}>
+                {activeProject.path}
+              </span>
+            )}
+            <span className="gaolda-badge">{ideStateText}</span>
           </div>
 
-          <dl className="gaolda-kv-list">
-            <dt>IDE Host</dt>
-            <dd>{formatIdeStateLabel(ideStatus.state)}</dd>
-            <dt>Active Profile</dt>
-            <dd>{hardware ? hardware.activeProfile : "probing"}</dd>
-            <dt>App Budget</dt>
-            <dd>{hardware ? `${hardware.ramCapsMb.appTarget} MiB` : "—"}</dd>
-            <dt>IDE Budget</dt>
-            <dd>{hardware ? `${hardware.ramCapsMb.ideTarget} MiB` : "—"}</dd>
-            <dt>Workspace</dt>
-            <dd>{ideStatus.workspacePath ?? "None"}</dd>
-          </dl>
-
-          <div className="gaolda-actions" style={{ justifyContent: "flex-end" }}>
-            <button type="button" className="gaolda-btn" onClick={onOpenModelHub} disabled={busy}>
-              Configure Profile
-            </button>
-            {ideRunning ? (
+          <div className="gaolda-actions">
+            {activeProject && (
               <button
                 type="button"
-                className="gaolda-btn gaolda-btn--danger"
+                className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                onClick={() => onOpenInIde(activeProject.id)}
+                disabled={busy}
+              >
+                {t.openInIde}
+              </button>
+            )}
+            {ideRunning && (
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact gaolda-btn--danger"
                 onClick={() => {
                   void onHibernateIde().catch(() => {
                     // App.tsx surfaces errorMessage banner on hibernate failure
@@ -276,22 +270,119 @@ export function ModeAppView({
                 }}
                 disabled={busy}
               >
-                Hibernate IDE
+                {t.hibernateIde}
               </button>
-            ) : (
-              activeProject && (
-                <button
-                  type="button"
-                  className="gaolda-btn gaolda-btn--primary"
-                  onClick={() => onOpenInIde(activeProject.id)}
-                  disabled={busy}
-                >
-                  Launch IDE
-                </button>
-              )
             )}
           </div>
-        </aside>
+        </header>
+
+        {(errorMessage || localError) && (
+          <div className="gaolda-banner-error gaolda-banner-error--inset" role="alert">
+            {localError ?? errorMessage}
+          </div>
+        )}
+
+        <div className="gaolda-chat-stream">
+          <div className="gaolda-stream-block">
+            <h2 className="gaolda-section-heading">{t.streamHeading}</h2>
+            <p className="gaolda-setting-desc">{t.streamSummary}</p>
+
+            <dl className="gaolda-kv-table">
+              <dt>{t.streamWorkspaceLabel}</dt>
+              <dd>{activeProject ? activeProject.path : t.noActiveWorkspace}</dd>
+              <dt>{t.streamIdeLabel}</dt>
+              <dd>{ideStateText}</dd>
+              <dt>{t.streamHardwareLabel}</dt>
+              <dd>
+                {hardware
+                  ? `${t.profiles[hardware.activeProfile]} · App ${hardware.ramCapsMb.appTarget} MiB / IDE ${hardware.ramCapsMb.ideTarget} MiB`
+                  : t.probingLabel}
+              </dd>
+            </dl>
+
+            <p className="gaolda-stream-note">{t.streamNote}</p>
+          </div>
+
+          {submittedDrafts.map((draft, idx) => (
+            <div key={`${draft}-${String(idx)}`} className="gaolda-stream-draft">
+              <div className="gaolda-stream-draft-title">
+                {t.streamPromptQueuedPrefix} <span className="gaolda-mono-inline">{draft}</span>
+              </div>
+              <div className="gaolda-stream-note">{t.streamPromptMilestoneNote}</div>
+            </div>
+          ))}
+        </div>
+
+        <form className="gaolda-composer-dock" onSubmit={handleComposerSubmit}>
+          <div className="gaolda-composer-box">
+            <label htmlFor="gaolda-agent-prompt" className="gaolda-sr-only">
+              {t.composerLabel}
+            </label>
+            <textarea
+              id="gaolda-agent-prompt"
+              className="gaolda-composer-input"
+              rows={2}
+              placeholder={t.composerPlaceholder}
+              value={promptText}
+              onChange={(e) => setPromptText(e.target.value)}
+            />
+
+            <div className="gaolda-composer-footer">
+              <div className="gaolda-model-chip-wrap">
+                <button
+                  type="button"
+                  className="gaolda-model-chip"
+                  aria-expanded={modelMenuOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => setModelMenuOpen((prev) => !prev)}
+                >
+                  <span>{modelChipLabel}</span>
+                  <span aria-hidden="true">▾</span>
+                </button>
+
+                {modelMenuOpen && (
+                  <dialog open className="gaolda-model-popover" aria-label={t.modelPopoverLabel}>
+                    <div className="gaolda-model-popover-meta">
+                      <div>
+                        <span className="gaolda-setting-desc">{t.modelPopoverProfileLabel}: </span>
+                        <strong>
+                          {hardware ? t.profiles[hardware.activeProfile] : t.probingLabel}
+                        </strong>
+                      </div>
+                      {hardware && (
+                        <div className="gaolda-mono-inline">
+                          {t.modelPopoverMemoryLabel}: {hardware.ramCapsMb.appTarget} /{" "}
+                          {hardware.ramCapsMb.ideTarget} MiB ({hardware.gpuBackend})
+                        </div>
+                      )}
+                      {offlineMode && (
+                        <div className="gaolda-status-warn">{t.modelPopoverOfflineActive}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                      onClick={() => {
+                        setModelMenuOpen(false);
+                        onOpenSettings("modelos");
+                      }}
+                    >
+                      {t.manageModelsAction}
+                    </button>
+                  </dialog>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                disabled={busy || promptText.trim().length === 0}
+              >
+                {t.sendButton}
+              </button>
+            </div>
+          </div>
+        </form>
       </div>
     </section>
   );
