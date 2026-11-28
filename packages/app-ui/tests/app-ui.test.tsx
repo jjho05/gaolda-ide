@@ -344,4 +344,295 @@ describe("Gaolda Dual-Mode Shell", () => {
       );
     });
   });
+
+  it("shows hydrating screen instead of hibernated during pending initial ide.ensure and disables Hibernate IDE while in-flight", async () => {
+    let resolveEnsure!: (val: unknown) => void;
+    const ensurePromise = new Promise((resolve) => {
+      resolveEnsure = resolve;
+    });
+
+    const call = vi.fn((method: string) => {
+      if (method === "hardware.snapshot") return Promise.resolve(makeEcoHardware());
+      if (method === "projects.list") {
+        return Promise.resolve([
+          { id: "abc1234567890def", name: "demo", path: "/tmp/demo", lastOpenedAt: null },
+        ]);
+      }
+      if (method === "ide.status") return Promise.resolve({ state: "hibernated", url: null });
+      if (method === "ide.ensure") return ensurePromise;
+      return Promise.resolve({});
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" }),
+    );
+
+    expect(screen.getByText(/Hydrating Eclipse Theia for demo/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Eclipse Theia Hibernated/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Wake IDE/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeDisabled();
+
+    await act(async () => {
+      resolveEnsure({
+        state: "ready",
+        url: "http://127.0.0.1:49200",
+        workspacePath: "/tmp/demo",
+        pid: 7001,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49200",
+      );
+    });
+    expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeEnabled();
+  });
+
+  it("hides stale iframe while retargeting and surfaces bootError when retarget ide.ensure rejects", async () => {
+    let rejectBeta!: (err: Error) => void;
+    const betaEnsurePromise = new Promise((_, reject) => {
+      rejectBeta = reject;
+    });
+    let currentStatus: Record<string, unknown> = { state: "hibernated", url: null };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") {
+        return [
+          { id: "1111111111111111", name: "alpha", path: "/tmp/alpha", lastOpenedAt: null },
+          { id: "2222222222222222", name: "beta", path: "/tmp/beta", lastOpenedAt: null },
+        ];
+      }
+      if (method === "ide.status") return currentStatus;
+      if (method === "ide.ensure") {
+        if (params?.projectId === "1111111111111111") {
+          currentStatus = {
+            state: "ready",
+            url: "http://127.0.0.1:49301",
+            workspacePath: "/tmp/alpha",
+            pid: 9001,
+          };
+          return currentStatus;
+        }
+        currentStatus = { state: "hibernated", url: null, workspacePath: null, pid: null };
+        return betaEnsurePromise;
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+    await waitFor(() => expect(screen.getByText("/tmp/alpha")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    await waitFor(() =>
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49301",
+      ),
+    );
+
+    fireEvent.change(screen.getByLabelText(/Active repository/i), {
+      target: { value: "2222222222222222" },
+    });
+
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "2222222222222222" }),
+    );
+    // Must not show alpha's stale iframe while beta is booting
+    expect(screen.queryByTitle(/Gaolda IDE Workspace/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Hydrating Eclipse Theia for beta/i)).toBeInTheDocument();
+
+    await act(async () => {
+      rejectBeta(new Error("Theia port bind failed"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/IDE Host Failed to Start/i)).toBeInTheDocument();
+      expect(screen.getByText(/Theia port bind failed/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Retry Boot/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByTitle(/Gaolda IDE Workspace/i)).not.toBeInTheDocument();
+  });
+
+  it("clears hibernatedForProjectId when switching A -> Hibernate -> B -> A so returning to A retargets instead of showing stale Hibernated", async () => {
+    let alphaCalls = 0;
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") {
+        return [
+          { id: "1111111111111111", name: "alpha", path: "/tmp/alpha", lastOpenedAt: null },
+          { id: "2222222222222222", name: "beta", path: "/tmp/beta", lastOpenedAt: null },
+        ];
+      }
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "ide.hibernate") {
+        return { state: "hibernated", url: null, workspacePath: null, pid: null };
+      }
+      if (method === "ide.ensure") {
+        if (params?.projectId === "1111111111111111") {
+          alphaCalls++;
+          return {
+            state: "ready",
+            url: `http://127.0.0.1:${49300 + alphaCalls}`,
+            workspacePath: "/tmp/alpha",
+            pid: 9000 + alphaCalls,
+          };
+        }
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49400",
+          workspacePath: "/tmp/beta",
+          pid: 9400,
+        };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+    await waitFor(() => expect(screen.getByText("/tmp/alpha")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    await waitFor(() =>
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49301",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
+    await waitFor(() => expect(screen.getByText(/Eclipse Theia Hibernated/i)).toBeInTheDocument());
+
+    // Switch to beta and let it boot
+    fireEvent.change(screen.getByLabelText(/Active repository/i), {
+      target: { value: "2222222222222222" },
+    });
+    await waitFor(() =>
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49400",
+      ),
+    );
+
+    // Switch back to alpha: must NOT show stale "Eclipse Theia Hibernated" for alpha while beta was active
+    fireEvent.change(screen.getByLabelText(/Active repository/i), {
+      target: { value: "1111111111111111" },
+    });
+    await waitFor(() => expect(alphaCalls).toBe(2));
+    await waitFor(() =>
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49302",
+      ),
+    );
+    expect(screen.queryByText(/Eclipse Theia Hibernated/i)).not.toBeInTheDocument();
+  });
+
+  it("disables Hibernate IDE / Wake IDE during in-flight operations, retries boot cleanly, and clears hibernated state on non-hibernated status event", async () => {
+    const bus: { listener: ((event: DaemonEvent) => void) | null } = { listener: null };
+    let attempt = 0;
+    let resolveRetry!: (val: unknown) => void;
+    let resolveHibernate!: (val: unknown) => void;
+
+    const call = vi.fn((method: string) => {
+      if (method === "hardware.snapshot") return Promise.resolve(makeEcoHardware());
+      if (method === "projects.list") {
+        return Promise.resolve([
+          { id: "1111111111111111", name: "alpha", path: "/tmp/alpha", lastOpenedAt: null },
+        ]);
+      }
+      if (method === "ide.status") return Promise.resolve({ state: "hibernated", url: null });
+      if (method === "ide.ensure") {
+        attempt++;
+        if (attempt === 1) {
+          return Promise.reject(new Error("Initial boot failure"));
+        }
+        return new Promise((resolve) => {
+          resolveRetry = resolve;
+        });
+      }
+      if (method === "ide.hibernate") {
+        return new Promise((resolve) => {
+          resolveHibernate = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    render(
+      <App
+        client={{
+          call,
+          onEvent: (cb) => {
+            bus.listener = cb;
+            return () => {
+              bus.listener = null;
+            };
+          },
+        }}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("/tmp/alpha")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    await waitFor(() => expect(screen.getByText(/IDE Host Failed to Start/i)).toBeInTheDocument());
+
+    // Retry Boot enters hydrating state and disables Hibernate IDE while in-flight
+    fireEvent.click(screen.getByRole("button", { name: /Retry Boot/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/Hydrating Eclipse Theia for alpha/i)).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeDisabled();
+
+    await act(async () => {
+      resolveRetry({
+        state: "ready",
+        url: "http://127.0.0.1:49601",
+        workspacePath: "/tmp/alpha",
+        pid: 9601,
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49601",
+      ),
+    );
+
+    // Clicking Hibernate IDE disables button while in-flight
+    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
+    expect(screen.getByRole("button", { name: /Hibernate IDE/i })).toBeDisabled();
+
+    await act(async () => {
+      resolveHibernate({ state: "hibernated", url: null, workspacePath: null, pid: null });
+    });
+    await waitFor(() => expect(screen.getByText(/Eclipse Theia Hibernated/i)).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: /Wake IDE/i })).toBeEnabled();
+
+    // Non-hibernated status event clears hibernatedForProjectId and mounts iframe
+    act(() => {
+      bus.listener?.({
+        method: "ide.status",
+        params: {
+          state: "ready",
+          url: "http://127.0.0.1:49602",
+          workspacePath: "/tmp/alpha",
+          pid: 9602,
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49602",
+      ),
+    );
+  });
 });

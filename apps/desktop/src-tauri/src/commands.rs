@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri_plugin_dialog::DialogExt;
 
@@ -187,7 +187,22 @@ fn resolve_daemon_command(run_dir: &Path) -> (String, Vec<String>) {
     )
 }
 
-pub fn ensure_daemon_connection_in(run_dir: &Path) -> Result<DaemonConnection, String> {
+fn daemon_ensure_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub fn ensure_daemon_connection_with<F>(
+    run_dir: &Path,
+    spawn_fn: F,
+) -> Result<DaemonConnection, String>
+where
+    F: FnOnce(&Path) -> Result<Option<std::process::Child>, String>,
+{
+    let _guard = daemon_ensure_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     if let Some(existing) = read_valid_discovery_in(run_dir) {
         return Ok(existing);
     }
@@ -195,23 +210,7 @@ pub fn ensure_daemon_connection_in(run_dir: &Path) -> Result<DaemonConnection, S
     fs::create_dir_all(run_dir)
         .map_err(|err| format!("Failed to prepare run dir {}: {err}", run_dir.display()))?;
 
-    let (program, args) = resolve_daemon_command(run_dir);
-    let mut cmd = Command::new(&program);
-    cmd.args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| format!("Failed to spawn gaolda-daemon ({program}): {err}"))?;
+    let mut maybe_child = spawn_fn(run_dir)?;
 
     let deadline = Instant::now() + Duration::from_millis(DAEMON_POLL_TIMEOUT_MS);
     loop {
@@ -219,18 +218,20 @@ pub fn ensure_daemon_connection_in(run_dir: &Path) -> Result<DaemonConnection, S
             return Ok(conn);
         }
 
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if let Some(conn) = read_valid_discovery_in(run_dir) {
-                    return Ok(conn);
+        if let Some(ref mut child) = maybe_child {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if let Some(conn) = read_valid_discovery_in(run_dir) {
+                        return Ok(conn);
+                    }
+                    return Err(format!(
+                        "gaolda-daemon exited before publishing daemon.json (status: {status})"
+                    ));
                 }
-                return Err(format!(
-                    "gaolda-daemon exited before publishing daemon.json (status: {status})"
-                ));
-            }
-            Ok(None) => {}
-            Err(err) => {
-                return Err(format!("Failed polling gaolda-daemon process: {err}"));
+                Ok(None) => {}
+                Err(err) => {
+                    return Err(format!("Failed polling gaolda-daemon process: {err}"));
+                }
             }
         }
 
@@ -244,6 +245,28 @@ pub fn ensure_daemon_connection_in(run_dir: &Path) -> Result<DaemonConnection, S
 
         std::thread::sleep(Duration::from_millis(DAEMON_POLL_INTERVAL_MS));
     }
+}
+
+pub fn ensure_daemon_connection_in(run_dir: &Path) -> Result<DaemonConnection, String> {
+    ensure_daemon_connection_with(run_dir, |dir| {
+        let (program, args) = resolve_daemon_command(dir);
+        let mut cmd = Command::new(&program);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        cmd.spawn()
+            .map(Some)
+            .map_err(|err| format!("Failed to spawn gaolda-daemon ({program}): {err}"))
+    })
 }
 
 pub fn build_http_rpc_request(
@@ -293,41 +316,54 @@ pub fn build_http_rpc_request(
     ))
 }
 
-fn decode_chunked_body(raw: &str) -> Result<String, String> {
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn decode_chunked_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
     let mut cursor = raw;
-    let mut out = String::new();
+    let mut out = Vec::new();
 
     loop {
-        let Some((size_line, rest)) = cursor.split_once("\r\n") else {
+        let Some(line_end) = find_bytes(cursor, b"\r\n") else {
             return Err("Malformed chunked HTTP response: missing chunk size line".to_string());
         };
+        let size_line = std::str::from_utf8(&cursor[..line_end])
+            .map_err(|err| format!("Invalid UTF-8 in HTTP chunk size line: {err}"))?;
         let hex_part = size_line.split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(hex_part, 16)
             .map_err(|err| format!("Invalid HTTP chunk size \"{hex_part}\": {err}"))?;
+        let rest = &cursor[line_end + 2..];
         if chunk_len == 0 {
             return Ok(out);
         }
-        if rest.len() < chunk_len + 2 {
+        let needed = chunk_len
+            .checked_add(2)
+            .ok_or_else(|| "Malformed chunked HTTP response: chunk size overflow".to_string())?;
+        if rest.len() < needed {
             return Err("Truncated chunked HTTP response body".to_string());
         }
-        let (chunk_data, after_chunk) = rest.split_at(chunk_len);
-        out.push_str(chunk_data);
-        if !after_chunk.starts_with("\r\n") {
+        out.extend_from_slice(&rest[..chunk_len]);
+        if &rest[chunk_len..chunk_len + 2] != b"\r\n" {
             return Err("Malformed chunked HTTP response: missing CRLF terminator".to_string());
         }
-        cursor = &after_chunk[2..];
+        cursor = &rest[chunk_len + 2..];
     }
 }
 
-pub fn parse_http_json_rpc_response(raw_response: &str) -> Result<serde_json::Value, String> {
-    let (head, raw_body) = if let Some(parts) = raw_response.split_once("\r\n\r\n") {
-        parts
-    } else if let Some(parts) = raw_response.split_once("\n\n") {
-        parts
+pub fn parse_http_json_rpc_response_bytes(raw_response: &[u8]) -> Result<serde_json::Value, String> {
+    let (head_bytes, raw_body_bytes) = if let Some(idx) = find_bytes(raw_response, b"\r\n\r\n") {
+        (&raw_response[..idx], &raw_response[idx + 4..])
+    } else if let Some(idx) = find_bytes(raw_response, b"\n\n") {
+        (&raw_response[..idx], &raw_response[idx + 2..])
     } else {
         return Err("Malformed HTTP response from gaolda-daemon: missing header separator".to_string());
     };
 
+    let head = String::from_utf8_lossy(head_bytes);
     let mut lines = head.lines();
     let status_line = lines
         .next()
@@ -347,11 +383,13 @@ pub fn parse_http_json_rpc_response(raw_response: &str) -> Result<serde_json::Va
         }
     });
 
-    let body = if is_chunked {
-        decode_chunked_body(raw_body)?
+    let body_bytes = if is_chunked {
+        decode_chunked_bytes(raw_body_bytes)?
     } else {
-        raw_body.to_string()
+        raw_body_bytes.to_vec()
     };
+    let body = String::from_utf8(body_bytes)
+        .map_err(|err| format!("Daemon returned invalid UTF-8 response body: {err}"))?;
 
     if status_code != 200 {
         return Err(format!(
@@ -375,6 +413,10 @@ pub fn parse_http_json_rpc_response(raw_response: &str) -> Result<serde_json::Va
         .get("result")
         .cloned()
         .ok_or_else(|| "Malformed JSON-RPC 2.0 response: missing result".to_string())
+}
+
+pub fn parse_http_json_rpc_response(raw_response: &str) -> Result<serde_json::Value, String> {
+    parse_http_json_rpc_response_bytes(raw_response.as_bytes())
 }
 
 pub fn call_daemon_rpc_with_timeout(
@@ -406,12 +448,12 @@ pub fn call_daemon_rpc_with_timeout(
         .flush()
         .map_err(|err| format!("Failed flushing RPC request: {err}"))?;
 
-    let mut raw_response = String::new();
+    let mut raw_bytes = Vec::new();
     stream
-        .read_to_string(&mut raw_response)
+        .read_to_end(&mut raw_bytes)
         .map_err(|err| format!("Failed reading RPC response from gaolda-daemon: {err}"))?;
 
-    parse_http_json_rpc_response(&raw_response)
+    parse_http_json_rpc_response_bytes(&raw_bytes)
 }
 
 #[tauri::command]
@@ -708,5 +750,113 @@ mod tests {
         assert!(read_valid_discovery_in(&dir).is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_ensure_daemon_connection_spawns_at_most_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let dir = std::env::temp_dir().join(format!("gaolda-tauri-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp race dir");
+
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+
+        let run_one = |dir: PathBuf, count: Arc<AtomicUsize>, bar: Arc<Barrier>| {
+            thread::spawn(move || {
+                bar.wait();
+                ensure_daemon_connection_with(&dir, |d| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let target = d.to_path_buf();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(120));
+                        let token = "e".repeat(64);
+                        let payload = format!(
+                            r#"{{
+                                "pid": {},
+                                "host": "127.0.0.1",
+                                "port": 49555,
+                                "token": "{token}",
+                                "startedAt": "2026-11-27T00:00:00.000Z",
+                                "protocolVersion": "1.0"
+                            }}"#,
+                            std::process::id()
+                        );
+                        let _ = fs::write(target.join("daemon.json"), payload);
+                    });
+                    Ok(None)
+                })
+            })
+        };
+
+        let t1 = run_one(dir.clone(), Arc::clone(&spawn_count), Arc::clone(&barrier));
+        let t2 = run_one(dir.clone(), Arc::clone(&spawn_count), Arc::clone(&barrier));
+
+        let r1 = t1.join().expect("thread 1 joins").expect("thread 1 succeeds");
+        let r2 = t2.join().expect("thread 2 joins").expect("thread 2 succeeds");
+
+        assert_eq!(r1, r2);
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decodes_chunked_utf8_character_split_across_chunks_without_failing_or_panicking() {
+        let token = "f".repeat(64);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback port");
+        let port = listener.local_addr().expect("read bound port").port();
+
+        let json_body = "{\"jsonrpc\":\"2.0\",\"id\":\"tauri-ipc\",\"result\":{\"state\":\"ready\",\"workspacePath\":\"C:/Users/José/Mi Proyecto\"}}";
+        let bytes = json_body.as_bytes();
+        let e_acute_start = bytes
+            .windows(2)
+            .position(|w| w == [0xC3, 0xA9])
+            .expect("UTF-8 é should be present in test payload");
+        let split_at = e_acute_start + 1;
+        let chunk1 = &bytes[..split_at];
+        let chunk2 = &bytes[split_at..];
+
+        let server_thread = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept client");
+            let mut req_buf = [0u8; 4096];
+            let _ = socket.read(&mut req_buf).expect("read request");
+
+            let headers = b"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            socket.write_all(headers).expect("write headers");
+            socket
+                .write_all(format!("{:x}\r\n", chunk1.len()).as_bytes())
+                .expect("write chunk1 len");
+            socket.write_all(chunk1).expect("write chunk1 bytes");
+            socket.write_all(b"\r\n").expect("write chunk1 crlf");
+            socket
+                .write_all(format!("{:x}\r\n", chunk2.len()).as_bytes())
+                .expect("write chunk2 len");
+            socket.write_all(chunk2).expect("write chunk2 bytes");
+            socket.write_all(b"\r\n0\r\n\r\n").expect("write final chunk");
+            socket.flush().expect("flush reply");
+        });
+
+        let conn = DaemonConnection {
+            pid: std::process::id(),
+            host: "127.0.0.1".to_string(),
+            port,
+            token,
+            started_at: "2026-11-27T00:00:00.000Z".to_string(),
+            protocol_version: "1.0".to_string(),
+        };
+
+        let result = call_daemon_rpc_with_timeout(
+            &conn,
+            "ide.status",
+            serde_json::json!({}),
+            Duration::from_secs(3),
+        )
+        .expect("split UTF-8 chunked RPC call should decode cleanly");
+
+        assert_eq!(result["workspacePath"], "C:/Users/José/Mi Proyecto");
+        server_thread.join().expect("server thread joins cleanly");
     }
 }

@@ -242,8 +242,18 @@ export function App({
   const handleEnsureIde = useCallback(
     async (projectId: string) => {
       setErrorMessage(null);
-      const nextStatus = await client.call("ide.ensure", { projectId });
-      setIdeStatus(normalizeIdeStatus(nextStatus));
+      try {
+        const nextStatus = await client.call("ide.ensure", { projectId });
+        setIdeStatus(normalizeIdeStatus(nextStatus));
+      } catch (err) {
+        try {
+          const refreshed = await client.call("ide.status", {});
+          setIdeStatus(normalizeIdeStatus(refreshed));
+        } catch {
+          setIdeStatus(HIBERNATED_STATUS);
+        }
+        throw err;
+      }
     },
     [client],
   );
