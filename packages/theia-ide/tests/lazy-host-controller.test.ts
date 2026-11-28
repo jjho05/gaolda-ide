@@ -451,4 +451,148 @@ server.listen(port, "127.0.0.1");
     expect(elapsedMs).toBeLessThan(800);
     expect(ctrlBadExec.status().state).toBe("hibernated");
   });
+
+  it("forwards optional locale to spawnHost and sets GAOLDA_LOCALE without passing unsupported --locale CLI flag", async () => {
+    const spawnFn = vi.fn(
+      (_ws: string, _opts?: { locale?: "es" | "en" }): IdeHostProcess => ({
+        pid: 9400,
+        port: 49800,
+        ready: Promise.resolve(),
+        kill: vi.fn(),
+      }),
+    );
+
+    const customCtrl = new LazyIdeHostController({ spawnHost: spawnFn });
+    await customCtrl.ensureRunning("/tmp/repo-en", { locale: "en" });
+    expect(spawnFn).toHaveBeenCalledWith("/tmp/repo-en", { locale: "en" });
+
+    await customCtrl.retargetWorkspace("/tmp/repo-es", { locale: "es" });
+    expect(spawnFn).toHaveBeenCalledWith("/tmp/repo-es", { locale: "es" });
+
+    const dir = makeTempDir("gaolda-spawn-locale-");
+    const workspaceDir = makeTempDir("gaolda-ws-locale-");
+    const envDumpPath = path.join(dir, "child-env.json");
+    const backendScript = path.join(dir, "locale-theia.mjs");
+
+    fs.writeFileSync(
+      backendScript,
+      `
+import http from "node:http";
+import fs from "node:fs";
+
+const portArg = process.argv.find((a) => a.startsWith("--port="));
+const port = Number(portArg.slice("--port=".length));
+fs.writeFileSync(
+  ${JSON.stringify(envDumpPath)},
+  JSON.stringify({
+    locale: process.env.GAOLDA_LOCALE ?? null,
+    theme: process.env.GAOLDA_THEME ?? null,
+    argv: process.argv.slice(2),
+  }),
+);
+
+const server = http.createServer((_req, res) => {
+  res.writeHead(200);
+  res.end("ok");
+});
+server.listen(port, "127.0.0.1");
+`,
+    );
+
+    const ctrl = new LazyIdeHostController({
+      backendEntrypoint: backendScript,
+      bootTimeoutMs: 5_000,
+    });
+
+    try {
+      await ctrl.ensureRunning(workspaceDir, { locale: "en" });
+      const dumpEn = JSON.parse(await waitForFileContent(envDumpPath)) as {
+        locale: string | null;
+        theme: string | null;
+        argv: string[];
+      };
+      expect(dumpEn.locale).toBe("en");
+      expect(dumpEn.theme).toBe("Gaolda Dark");
+      expect(dumpEn.argv.some((a) => a.startsWith("--locale"))).toBe(false);
+
+      await ctrl.hibernate();
+      fs.rmSync(envDumpPath, { force: true });
+
+      await ctrl.ensureRunning(workspaceDir);
+      const dumpDefault = JSON.parse(await waitForFileContent(envDumpPath)) as {
+        locale: string | null;
+        argv: string[];
+      };
+      expect(dumpDefault.locale).toBe("es");
+      expect(dumpDefault.argv.some((a) => a.startsWith("--locale"))).toBe(false);
+    } finally {
+      await ctrl.hibernate();
+    }
+  });
+});
+
+describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1)", () => {
+  it("configures flat Gaolda Dark defaultTheme, @theia/preferences, @theia/keymaps, and disabled telemetry/trust", () => {
+    const pkgPath = path.resolve(import.meta.dirname, "..", "package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+      dependencies: Record<string, string>;
+      theia: {
+        frontend: {
+          config: {
+            defaultTheme: unknown;
+            preferences: Record<string, unknown>;
+          };
+        };
+      };
+    };
+
+    expect(pkg.dependencies["@theia/preferences"]).toBe("1.77.0");
+    expect(pkg.dependencies["@theia/keymaps"]).toBe("1.77.0");
+    expect(pkg.theia.frontend.config.defaultTheme).toBe("Gaolda Dark");
+    expect(pkg.theia.frontend.config.preferences["telemetry.telemetryLevel"]).toBe("off");
+    expect(pkg.theia.frontend.config.preferences["workbench.colorTheme"]).toBe("Gaolda Dark");
+    expect(pkg.theia.frontend.config.preferences["security.workspace.trust.enabled"]).toBe(false);
+  });
+
+  it("uses P2 Grafito Puro + Azul Hielo palette in gaolda-dark-color-theme.json with zero legacy green chrome", () => {
+    const themePath = path.resolve(
+      import.meta.dirname,
+      "..",
+      "src",
+      "gaolda-theme",
+      "gaolda-dark-color-theme.json",
+    );
+    const raw = fs.readFileSync(themePath, "utf8");
+    const theme = JSON.parse(raw) as {
+      name: string;
+      type: string;
+      colors: Record<string, string>;
+      tokenColors: Array<{ scope: string[]; settings: { foreground?: string } }>;
+    };
+
+    expect(theme.name).toBe("Gaolda Dark");
+    expect(theme.type).toBe("dark");
+    expect(theme.colors["editor.background"]).toBe("#0E1014");
+    expect(theme.colors["titleBar.activeBackground"]).toBe("#14171D");
+    expect(theme.colors["activityBar.background"]).toBe("#14171D");
+    expect(theme.colors["sideBar.background"]).toBe("#14171D");
+    expect(theme.colors["panel.background"]).toBe("#14171D");
+    expect(theme.colors["statusBar.background"]).toBe("#14171D");
+    expect(theme.colors["tab.inactiveBackground"]).toBe("#14171D");
+    expect(theme.colors["input.background"]).toBe("#111318");
+    expect(theme.colors["dropdown.background"]).toBe("#111318");
+    expect(theme.colors.focusBorder).toBe("#38BDF8");
+    expect(theme.colors["tab.activeBorderTop"]).toBe("#38BDF8");
+    expect(theme.colors["activityBar.activeBorder"]).toBe("#38BDF8");
+    expect(theme.colors["button.background"]).toBe("#0284C7");
+    expect(theme.colors["button.foreground"]).toBe("#FFFFFF");
+    expect(theme.colors["badge.background"]).toBe("#0284C7");
+    expect(theme.colors["badge.foreground"]).toBe("#FFFFFF");
+    expect(theme.colors.foreground).toBe("#ECEEF2");
+    expect(theme.colors.descriptionForeground).toBe("#939AA8");
+
+    for (const legacyGreen of ["#091212", "#0f1a1a", "#152524", "#1f3332", "#0f766e", "#10b981"]) {
+      expect(raw.toLowerCase()).not.toContain(legacyGreen);
+    }
+  });
 });

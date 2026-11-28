@@ -7,6 +7,7 @@ import {
   HardwareSnapshotSchema,
   JSON_RPC_ERROR_CODES,
   ProjectSchema,
+  UiPreferencesSchema,
 } from "@gaolda/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -949,7 +950,7 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
 
     const ensuredByProject = await callDaemonRpc(info, "ide.ensure", { projectId: project.id });
     expect(ensuredByProject.status).toBe(200);
-    expect(ensureRunning).toHaveBeenCalledWith(project.path);
+    expect(ensureRunning).toHaveBeenCalledWith(project.path, { locale: "es" });
     expect(ensuredByProject.body.result).toEqual({
       state: "ready",
       url: "http://127.0.0.1:49888",
@@ -989,7 +990,7 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
 
     // 5. ide.ensure with direct workspacePath works, and server.stop() hibernates IDE
     await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/direct-ws" });
-    expect(ensureRunning).toHaveBeenCalledWith("/tmp/direct-ws");
+    expect(ensureRunning).toHaveBeenCalledWith("/tmp/direct-ws", { locale: "es" });
 
     await srv.stop();
     activeServer = null;
@@ -1063,7 +1064,7 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
       });
       expect(ensureWin.status).toBe(200);
       expect(ensureWin.body.error).toBeUndefined();
-      expect(ensureRunning).toHaveBeenLastCalledWith("C:/Users/José/Mi Proyecto");
+      expect(ensureRunning).toHaveBeenLastCalledWith("C:/Users/José/Mi Proyecto", { locale: "es" });
 
       const posixReg = await callDaemonRpc<{ id: string; path: string }>(
         info,
@@ -1077,7 +1078,7 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
         workspacePath: "/tmp/repo-norm/",
       });
       expect(ensurePosixTrailing.body.error).toBeUndefined();
-      expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/repo-norm");
+      expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/repo-norm", { locale: "es" });
 
       const conflict = await callDaemonRpc(info, "ide.ensure", {
         projectId: posixProject.id,
@@ -1089,7 +1090,7 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
         workspacePath: "/tmp/direct-norm/",
       });
       expect(directTrailing.body.error).toBeUndefined();
-      expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/direct-norm");
+      expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/direct-norm", { locale: "es" });
 
       await callDaemonRpc(info, "ide.hibernate", {});
 
@@ -1391,5 +1392,151 @@ describe("daemon WebView CORS preflight & Tauri origin handling (Task 7)", () =>
       expect(badPost.status).toBe(403);
       expect(badPost.headers.get("access-control-allow-origin")).toBeNull();
     }
+  });
+});
+
+describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
+  it("returns default UiPreferences on settings.get, supports partial merges on settings.set, persists across restarts, and recovers from corrupt JSON", async () => {
+    const runDir = makeTempDir("gaolda-srv-settings-");
+    const dbPath = path.join(runDir, "gaolda.sqlite");
+
+    const srv1 = createDaemonServer({ runDir, dbPath });
+    activeServer = srv1;
+    const info1 = await srv1.start();
+
+    const initial = await callDaemonRpc(info1, "settings.get", {});
+    expect(initial.status).toBe(200);
+    expect(UiPreferencesSchema.parse(initial.body.result)).toEqual({
+      locale: "es",
+      theme: "gaolda-dark",
+      startupMode: "ide",
+      offlineMode: false,
+    });
+
+    const patch1 = await callDaemonRpc(info1, "settings.set", { locale: "en" });
+    expect(patch1.status).toBe(200);
+    expect(patch1.body.result).toEqual({
+      locale: "en",
+      theme: "gaolda-dark",
+      startupMode: "ide",
+      offlineMode: false,
+    });
+
+    const patch2 = await callDaemonRpc(info1, "settings.set", {
+      theme: "gaolda-light",
+      startupMode: "app",
+      offlineMode: true,
+    });
+    expect(patch2.status).toBe(200);
+    expect(patch2.body.result).toEqual({
+      locale: "en",
+      theme: "gaolda-light",
+      startupMode: "app",
+      offlineMode: true,
+    });
+
+    // Invalid params -> -32602 INVALID_PARAMS and does not overwrite valid settings
+    for (const invalidParams of [
+      { locale: "fr" },
+      { theme: "monokai" },
+      { startupMode: "model-hub" },
+      { offlineMode: "yes" },
+      { unknownSetting: true },
+    ]) {
+      const badRes = await callDaemonRpc(info1, "settings.set", invalidParams);
+      expect(badRes.status).toBe(200);
+      expect(badRes.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+    }
+
+    const afterInvalid = await callDaemonRpc(info1, "settings.get", {});
+    expect(afterInvalid.body.result).toEqual({
+      locale: "en",
+      theme: "gaolda-light",
+      startupMode: "app",
+      offlineMode: true,
+    });
+
+    // Restart daemon against same SQLite DB and verify persistence
+    await srv1.stop();
+    activeServer = null;
+
+    const srv2 = createDaemonServer({ runDir, dbPath });
+    activeServer = srv2;
+    const info2 = await srv2.start();
+
+    const persisted = await callDaemonRpc(info2, "settings.get", {});
+    expect(persisted.body.result).toEqual({
+      locale: "en",
+      theme: "gaolda-light",
+      startupMode: "app",
+      offlineMode: true,
+    });
+
+    // Corrupt JSON stored in SQLite settings table falls back cleanly to defaults
+    await srv2.stop();
+    activeServer = null;
+
+    const corruptDb = openGaoldaDb(dbPath);
+    corruptDb.setSetting("ui_preferences", "{not-valid-json");
+    corruptDb.close();
+
+    const srv3 = createDaemonServer({ runDir, dbPath });
+    activeServer = srv3;
+    const info3 = await srv3.start();
+
+    const recovered = await callDaemonRpc(info3, "settings.get", {});
+    expect(recovered.body.result).toEqual({
+      locale: "es",
+      theme: "gaolda-dark",
+      startupMode: "ide",
+      offlineMode: false,
+    });
+  });
+
+  it("forwards persisted locale from ui_preferences into ideController.ensureRunning on ide.ensure", async () => {
+    const runDir = makeTempDir("gaolda-srv-ide-locale-");
+    let currentState = {
+      state: "hibernated" as "hibernated" | "booting" | "ready" | "stopping",
+      url: null as string | null,
+      workspacePath: null as string | null,
+      pid: null as number | null,
+    };
+
+    const ensureRunning = vi.fn(async (workspacePath: string, _opts?: { locale?: string }) => {
+      currentState = {
+        state: "ready",
+        url: "http://127.0.0.1:49950",
+        workspacePath,
+        pid: 43434,
+      };
+      return { ...currentState };
+    });
+    const hibernate = vi.fn(async () => {
+      currentState = {
+        state: "hibernated",
+        url: null,
+        workspacePath: null,
+        pid: null,
+      };
+    });
+
+    const srv = createDaemonServer({
+      runDir,
+      ideController: {
+        ensureRunning,
+        hibernate,
+        retargetWorkspace: ensureRunning,
+        status: () => ({ ...currentState }),
+      },
+    });
+    activeServer = srv;
+    const info = await srv.start();
+
+    await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/ws-default-locale" });
+    expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/ws-default-locale", { locale: "es" });
+
+    await callDaemonRpc(info, "settings.set", { locale: "en" });
+    await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/ws-en-locale" });
+    expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/ws-en-locale", { locale: "en" });
   });
 });

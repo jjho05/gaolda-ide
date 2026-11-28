@@ -3,7 +3,12 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type IdeHostStatus, IdeHostStatusSchema, normalizeRepoPath } from "@gaolda/contracts";
+import {
+  type IdeHostStatus,
+  IdeHostStatusSchema,
+  type Locale,
+  normalizeRepoPath,
+} from "@gaolda/contracts";
 
 const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
 const DEFAULT_PROBE_INTERVAL_MS = 75;
@@ -29,12 +34,19 @@ export interface IdeHostProcess {
 }
 
 /**
+ * Optional runtime parameters forwarded when launching or retargeting the IDE host.
+ */
+export interface EnsureIdeHostOptions {
+  locale?: Locale;
+}
+
+/**
  * Contract consumed by `@gaolda/daemon` to manage the Ring 3 Eclipse Theia host lazily.
  */
 export interface IdeHostController {
-  ensureRunning(workspacePath: string): Promise<IdeHostStatus>;
+  ensureRunning(workspacePath: string, opts?: EnsureIdeHostOptions): Promise<IdeHostStatus>;
   hibernate(): Promise<void>;
-  retargetWorkspace(workspacePath: string): Promise<IdeHostStatus>;
+  retargetWorkspace(workspacePath: string, opts?: EnsureIdeHostOptions): Promise<IdeHostStatus>;
   status(): IdeHostStatus;
 }
 
@@ -42,7 +54,10 @@ export interface IdeHostController {
  * Configuration options for `LazyIdeHostController`.
  */
 export interface LazyIdeHostControllerOptions {
-  spawnHost?: (workspacePath: string) => IdeHostProcess | Promise<IdeHostProcess>;
+  spawnHost?: (
+    workspacePath: string,
+    opts?: EnsureIdeHostOptions,
+  ) => IdeHostProcess | Promise<IdeHostProcess>;
   backendMainPath?: string;
   backendEntrypoint?: string;
   nodeExecutable?: string;
@@ -50,6 +65,7 @@ export interface LazyIdeHostControllerOptions {
   bootTimeoutMs?: number;
   stopGraceMs?: number;
   theme?: string;
+  locale?: Locale;
 }
 
 interface ManagedProcess {
@@ -188,7 +204,7 @@ function signalPosixProcessTree(child: ChildProcess, signal: NodeJS.Signals | nu
 
 function createDefaultSpawnHost(
   opts: LazyIdeHostControllerOptions,
-): (workspacePath: string) => Promise<IdeHostProcess> {
+): (workspacePath: string, runOpts?: EnsureIdeHostOptions) => Promise<IdeHostProcess> {
   const packageRoot = resolvePackageRoot();
   const backendMainPath =
     opts.backendEntrypoint ??
@@ -202,8 +218,9 @@ function createDefaultSpawnHost(
   const bootTimeoutMs = opts.bootTimeoutMs ?? DEFAULT_BOOT_TIMEOUT_MS;
   const stopGraceMs = opts.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
   const defaultTheme = opts.theme ?? process.env.GAOLDA_THEME ?? "Gaolda Dark";
+  const defaultLocale = opts.locale ?? process.env.GAOLDA_LOCALE ?? "es";
 
-  return async (workspacePath: string): Promise<IdeHostProcess> => {
+  return async (workspacePath: string, runOpts?: EnsureIdeHostOptions): Promise<IdeHostProcess> => {
     if (!fs.existsSync(backendMainPath)) {
       throw new Error(
         `Eclipse Theia backend bundle not found at "${backendMainPath}". Run "pnpm --filter @gaolda/theia-ide build" first.`,
@@ -222,6 +239,7 @@ function createDefaultSpawnHost(
         ? [`--ovsx-router-config=${ovsxRouterConfigPath}`]
         : []),
     ];
+    const effectiveLocale = runOpts?.locale ?? defaultLocale;
 
     const isWindows = process.platform === "win32";
     const child = spawn(nodeExecutable, args, {
@@ -233,6 +251,7 @@ function createDefaultSpawnHost(
         ...process.env,
         GAOLDA_THEME: defaultTheme,
         THEIA_DEFAULT_THEME: process.env.THEIA_DEFAULT_THEME ?? defaultTheme,
+        GAOLDA_LOCALE: effectiveLocale,
         VSX_REGISTRY_URL: process.env.VSX_REGISTRY_URL ?? "https://open-vsx.org",
         THEIA_MINI_BROWSER_HOST_PATTERN: "{{hostname}}",
       },
@@ -281,60 +300,6 @@ function createDefaultSpawnHost(
         listener(code, signal);
       }
     });
-
-    const ready = (async () => {
-      const deadline = Date.now() + bootTimeoutMs;
-      const probeUrl = `http://127.0.0.1:${port}/`;
-
-      while (!probeAbort.signal.aborted && Date.now() <= deadline) {
-        if (procState.spawnError) {
-          throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
-            cause: procState.spawnError,
-          });
-        }
-        if (procState.exited) {
-          const tail = stderrChunks.join("").trim();
-          throw new Error(
-            `Theia backend exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
-          );
-        }
-
-        try {
-          const res = await fetch(probeUrl, {
-            method: "GET",
-            signal: AbortSignal.any([probeAbort.signal, AbortSignal.timeout(500)]),
-          });
-          if (res.ok || (res.status >= 200 && res.status < 400)) {
-            await res.body?.cancel().catch(() => undefined);
-            return;
-          }
-          await res.body?.cancel().catch(() => undefined);
-        } catch {
-          // Backend listener is not up yet; keep polling until deadline or abort
-        }
-
-        await delay(DEFAULT_PROBE_INTERVAL_MS);
-      }
-
-      if (probeAbort.signal.aborted) {
-        if (procState.spawnError) {
-          throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
-            cause: procState.spawnError,
-          });
-        }
-        if (procState.exited) {
-          const tail = stderrChunks.join("").trim();
-          throw new Error(
-            `Theia backend exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
-          );
-        }
-        throw new Error("Theia backend boot aborted");
-      }
-
-      throw new Error(
-        `Timed out waiting for Theia backend on port ${port} after ${bootTimeoutMs}ms`,
-      );
-    })();
 
     const kill = async (signal: NodeJS.Signals | number = "SIGTERM"): Promise<void> => {
       probeAbort.abort();
@@ -431,6 +396,61 @@ function createDefaultSpawnHost(
       throw new Error("Failed to obtain child PID for spawned Theia backend");
     }
 
+    const ready = (async () => {
+      const deadline = Date.now() + bootTimeoutMs;
+      const probeUrl = `http://127.0.0.1:${port}/`;
+
+      while (!probeAbort.signal.aborted && Date.now() <= deadline) {
+        if (procState.spawnError) {
+          throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
+            cause: procState.spawnError,
+          });
+        }
+        if (procState.exited) {
+          const tail = stderrChunks.join("").trim();
+          throw new Error(
+            `Theia backend exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
+          );
+        }
+
+        try {
+          const res = await fetch(probeUrl, {
+            method: "GET",
+            signal: AbortSignal.any([probeAbort.signal, AbortSignal.timeout(500)]),
+          });
+          if (res.ok || (res.status >= 200 && res.status < 400)) {
+            await res.body?.cancel().catch(() => undefined);
+            return;
+          }
+          await res.body?.cancel().catch(() => undefined);
+        } catch {
+          // Backend listener is not up yet; keep polling until deadline or abort
+        }
+
+        await delay(DEFAULT_PROBE_INTERVAL_MS);
+      }
+
+      if (probeAbort.signal.aborted) {
+        if (procState.spawnError) {
+          throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
+            cause: procState.spawnError,
+          });
+        }
+        if (procState.exited) {
+          const tail = stderrChunks.join("").trim();
+          throw new Error(
+            `Theia backend exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
+          );
+        }
+        throw new Error("Theia backend boot aborted");
+      }
+
+      throw new Error(
+        `Timed out waiting for Theia backend on port ${port} after ${bootTimeoutMs}ms`,
+      );
+    })();
+    ready.catch(() => undefined);
+
     return {
       pid,
       port,
@@ -451,7 +471,10 @@ function createDefaultSpawnHost(
  * Guarantees concurrent boot deduplication, clean workspace retargeting, and zero-zombie teardown.
  */
 export class LazyIdeHostController implements IdeHostController {
-  private readonly spawnHost: (workspacePath: string) => IdeHostProcess | Promise<IdeHostProcess>;
+  private readonly spawnHost: (
+    workspacePath: string,
+    opts?: EnsureIdeHostOptions,
+  ) => IdeHostProcess | Promise<IdeHostProcess>;
   private state: IdeHostState = "hibernated";
   private currentUrl: string | null = null;
   private currentWorkspacePath: string | null = null;
@@ -483,7 +506,7 @@ export class LazyIdeHostController implements IdeHostController {
    * Ensures the Eclipse Theia host is running for `workspacePath`, deduplicating concurrent
    * calls for the same workspace and retargeting cleanly if a different workspace is active.
    */
-  ensureRunning(workspacePath: string): Promise<IdeHostStatus> {
+  ensureRunning(workspacePath: string, opts?: EnsureIdeHostOptions): Promise<IdeHostStatus> {
     let targetWorkspace: string;
     try {
       targetWorkspace = this.validateWorkspacePath(workspacePath);
@@ -510,10 +533,10 @@ export class LazyIdeHostController implements IdeHostController {
       this.activeBoot === null
     ) {
       const intent = ++this.intentSeq;
-      return this.startBoot(targetWorkspace, intent);
+      return this.startBoot(targetWorkspace, intent, opts);
     }
 
-    return this.retargetWorkspace(targetWorkspace);
+    return this.retargetWorkspace(targetWorkspace, opts);
   }
 
   /**
@@ -529,7 +552,7 @@ export class LazyIdeHostController implements IdeHostController {
   /**
    * Cleanly hibernates any active/booting IDE host and starts a fresh host for `workspacePath`.
    */
-  retargetWorkspace(workspacePath: string): Promise<IdeHostStatus> {
+  retargetWorkspace(workspacePath: string, opts?: EnsureIdeHostOptions): Promise<IdeHostStatus> {
     let targetWorkspace: string;
     try {
       targetWorkspace = this.validateWorkspacePath(workspacePath);
@@ -568,7 +591,7 @@ export class LazyIdeHostController implements IdeHostController {
         if (this.intentSeq !== myIntent) {
           return makeHibernatedStatus();
         }
-        return await this.startBoot(targetWorkspace, myIntent);
+        return await this.startBoot(targetWorkspace, myIntent, opts);
       } finally {
         if (this.pendingRetarget?.promise === task) {
           this.pendingRetarget = null;
@@ -668,7 +691,11 @@ export class LazyIdeHostController implements IdeHostController {
     return myStop;
   }
 
-  private startBoot(workspacePath: string, expectedIntent: number): Promise<IdeHostStatus> {
+  private startBoot(
+    workspacePath: string,
+    expectedIntent: number,
+    opts?: EnsureIdeHostOptions,
+  ): Promise<IdeHostStatus> {
     const bootEpoch = ++this.epoch;
     this.state = "booting";
     this.currentUrl = null;
@@ -715,7 +742,8 @@ export class LazyIdeHostController implements IdeHostController {
 
     const bootPromise = (async (): Promise<IdeHostStatus> => {
       try {
-        const spawnResult = this.spawnHost(workspacePath);
+        const spawnResult =
+          opts !== undefined ? this.spawnHost(workspacePath, opts) : this.spawnHost(workspacePath);
         let proc: IdeHostProcess;
         if (isPromiseLike(spawnResult)) {
           managed.spawnPromise = spawnResult;

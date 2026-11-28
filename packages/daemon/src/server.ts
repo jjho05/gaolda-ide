@@ -17,6 +17,9 @@ import {
   type ResourceProfile,
   ResourceProfileSchema,
   type RpcMethod,
+  type UiPreferences,
+  UiPreferencesPatchSchema,
+  UiPreferencesSchema,
 } from "@gaolda/contracts";
 import {
   type IdeHostController,
@@ -43,6 +46,7 @@ const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const PROTOCOL_VERSION = "1.0";
 const DAEMON_HOST = "127.0.0.1";
 const SETTING_ACTIVE_PROFILE = "activeProfile";
+const SETTING_UI_PREFERENCES = "ui_preferences";
 const DEFAULT_SERVER_ALLOWED_ORIGINS = [
   ...DEFAULT_ALLOWED_ORIGINS,
   "http://tauri.localhost",
@@ -355,6 +359,23 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     }
     const parsed = ResourceProfileSchema.safeParse(raw);
     return parsed.success ? parsed.data : undefined;
+  }
+
+  function getPersistedUiPreferences(): UiPreferences {
+    if (!db || !db.isOpen) {
+      return UiPreferencesSchema.parse({});
+    }
+    const raw = db.getSetting(SETTING_UI_PREFERENCES);
+    if (!raw) {
+      return UiPreferencesSchema.parse({});
+    }
+    try {
+      const decoded: unknown = JSON.parse(raw);
+      const parsed = UiPreferencesSchema.safeParse(decoded);
+      return parsed.success ? parsed.data : UiPreferencesSchema.parse({});
+    } catch {
+      return UiPreferencesSchema.parse({});
+    }
   }
 
   async function buildHardwareSnapshot(
@@ -748,6 +769,23 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return { removed: requireRegistry().remove(parsed.data.id) };
   });
 
+  handlers.set("settings.get", () => getPersistedUiPreferences());
+
+  handlers.set("settings.set", (params) => {
+    const parsed = UiPreferencesPatchSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcParamsError("Invalid params for settings.set", parsed.error.flatten());
+    }
+    const patchEntries = Object.entries(parsed.data).filter(([, value]) => value !== undefined);
+    const current = getPersistedUiPreferences();
+    const next = UiPreferencesSchema.parse({
+      ...current,
+      ...Object.fromEntries(patchEntries),
+    });
+    requireDb().setSetting(SETTING_UI_PREFERENCES, JSON.stringify(next));
+    return next;
+  });
+
   handlers.set("ide.status", () => IdeHostStatusSchema.parse(ideController.status()));
 
   handlers.set("ide.ensure", async (params) => {
@@ -793,7 +831,8 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new Error("Daemon is shutting down");
     }
 
-    const ensurePromise = ideController.ensureRunning(workspacePath);
+    const { locale } = getPersistedUiPreferences();
+    const ensurePromise = ideController.ensureRunning(workspacePath, { locale });
     const initiatedStatus = IdeHostStatusSchema.parse(ideController.status());
     broadcastEvent({
       method: "ide.status",

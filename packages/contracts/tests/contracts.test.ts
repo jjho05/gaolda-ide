@@ -9,9 +9,14 @@ import {
   JsonRpcErrorSchema,
   JsonRpcRequestSchema,
   JsonRpcSuccessSchema,
+  LocaleSchema,
   ProjectSchema,
   ResourceProfileSchema,
   RpcMethodSchema,
+  StartupModeSchema,
+  ThemeSchema,
+  UiPreferencesPatchSchema,
+  UiPreferencesSchema,
   deriveProjectId,
   normalizeRepoPath,
 } from "../src/index.js";
@@ -193,6 +198,8 @@ describe("contracts: hardware & JSON-RPC 2.0", () => {
       "ide.status",
       "ide.ensure",
       "ide.hibernate",
+      "settings.get",
+      "settings.set",
     ] as const;
 
     for (const method of methods) {
@@ -228,5 +235,58 @@ describe("contracts: hardware & JSON-RPC 2.0", () => {
       error: { code: -32601, message: "Method not found" },
     });
     expect(err.error.code).toBe(-32601);
+  });
+});
+
+describe("contracts: UI preferences, locale, theme & startupMode (Paso 0.1)", () => {
+  it("applies default UI preferences when parsed from an empty object", () => {
+    expect(UiPreferencesSchema.parse({})).toEqual({
+      locale: "es",
+      theme: "gaolda-dark",
+      startupMode: "ide",
+      offlineMode: false,
+    });
+  });
+
+  it("validates LocaleSchema, ThemeSchema, StartupModeSchema, and partial patches", () => {
+    expect(LocaleSchema.parse("es")).toBe("es");
+    expect(LocaleSchema.parse("en")).toBe("en");
+    expect(ThemeSchema.parse("gaolda-dark")).toBe("gaolda-dark");
+    expect(ThemeSchema.parse("gaolda-light")).toBe("gaolda-light");
+    expect(StartupModeSchema.parse("ide")).toBe("ide");
+    expect(StartupModeSchema.parse("app")).toBe("app");
+
+    expect(
+      UiPreferencesSchema.parse({
+        locale: "en",
+        theme: "gaolda-light",
+        startupMode: "app",
+        offlineMode: true,
+      }),
+    ).toEqual({
+      locale: "en",
+      theme: "gaolda-light",
+      startupMode: "app",
+      offlineMode: true,
+    });
+
+    expect(UiPreferencesPatchSchema.parse({ locale: "en" })).toEqual({ locale: "en" });
+    expect(UiPreferencesPatchSchema.parse({ theme: "gaolda-light", offlineMode: true })).toEqual({
+      theme: "gaolda-light",
+      offlineMode: true,
+    });
+    expect(UiPreferencesPatchSchema.parse({})).toEqual({});
+  });
+
+  it("rejects invalid locale, theme, startupMode, types, and unknown keys", () => {
+    expect(LocaleSchema.safeParse("fr").success).toBe(false);
+    expect(ThemeSchema.safeParse("monokai").success).toBe(false);
+    expect(StartupModeSchema.safeParse("model-hub").success).toBe(false);
+    expect(UiPreferencesSchema.safeParse({ locale: "de" }).success).toBe(false);
+    expect(UiPreferencesSchema.safeParse({ theme: "dark" }).success).toBe(false);
+    expect(UiPreferencesPatchSchema.safeParse({ locale: "pt" }).success).toBe(false);
+    expect(UiPreferencesPatchSchema.safeParse({ theme: "Gaolda Dark" }).success).toBe(false);
+    expect(UiPreferencesPatchSchema.safeParse({ offlineMode: "true" }).success).toBe(false);
+    expect(UiPreferencesPatchSchema.safeParse({ unknownKey: "x" }).success).toBe(false);
   });
 });

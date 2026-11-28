@@ -7,6 +7,7 @@ import {
   JsonRpcResponseSchema,
   type Project,
   type RpcMethod,
+  type UiPreferences,
 } from "@gaolda/contracts";
 
 const DEFAULT_RPC_TIMEOUT_MS = 5000;
@@ -25,6 +26,8 @@ export interface RpcMethodResultMap {
   "ide.status": unknown;
   "ide.ensure": unknown;
   "ide.hibernate": unknown;
+  "settings.get": UiPreferences;
+  "settings.set": UiPreferences;
 }
 
 /**
