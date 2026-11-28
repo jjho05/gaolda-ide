@@ -1,0 +1,224 @@
+import {
+  type DaemonDiscovery,
+  DaemonDiscoverySchema,
+  type DaemonStatus,
+  type HardwareSnapshot,
+  JsonRpcErrorSchema,
+  JsonRpcResponseSchema,
+  type Project,
+  type RpcMethod,
+} from "@gaolda/contracts";
+
+const DEFAULT_RPC_TIMEOUT_MS = 5000;
+
+/**
+ * Typed return value mapping for Ring 2 JSON-RPC 2.0 methods.
+ */
+export interface RpcMethodResultMap {
+  "daemon.status": DaemonStatus;
+  "daemon.shutdown": { ok: boolean };
+  "hardware.snapshot": HardwareSnapshot;
+  "hardware.setProfile": HardwareSnapshot;
+  "projects.list": Project[];
+  "projects.register": Project;
+  "projects.remove": { removed: boolean };
+  "ide.status": unknown;
+  "ide.ensure": unknown;
+  "ide.hibernate": unknown;
+}
+
+/**
+ * Options for constructing a `GaoldaRpcClient`.
+ */
+export interface GaoldaRpcErrorOptions {
+  code?: number;
+  httpStatus?: number;
+  data?: unknown;
+  cause?: unknown;
+}
+
+/**
+ * Error thrown by `GaoldaRpcClient` on HTTP transport, protocol, or JSON-RPC errors.
+ */
+export class GaoldaRpcError extends Error {
+  readonly code: number | undefined;
+  readonly httpStatus: number | undefined;
+  readonly data: unknown;
+
+  constructor(message: string, opts: GaoldaRpcErrorOptions = {}) {
+    super(message, opts.cause !== undefined ? { cause: opts.cause } : undefined);
+    this.name = "GaoldaRpcError";
+    this.code = opts.code;
+    this.httpStatus = opts.httpStatus;
+    this.data = opts.data;
+  }
+}
+
+/**
+ * Options for `GaoldaRpcClient`.
+ */
+export interface GaoldaRpcClientOptions {
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+async function readHttpErrorDetail(res: Response): Promise<string> {
+  try {
+    const text = await res.text();
+    if (!text) {
+      return res.statusText || "Request failed";
+    }
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "error" in parsed &&
+        typeof (parsed as { error: unknown }).error === "string"
+      ) {
+        return (parsed as { error: string }).error;
+      }
+    } catch {
+      // Fall back to plain response text
+    }
+    return text;
+  } catch {
+    return res.statusText || "Request failed";
+  }
+}
+
+/**
+ * Authenticated HTTP JSON-RPC 2.0 client targeting a live loopback `gaolda-daemon`.
+ */
+export class GaoldaRpcClient {
+  private readonly discovery: DaemonDiscovery;
+  private readonly timeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly activeControllers = new Set<AbortController>();
+  private nextId = 1;
+  private closed = false;
+
+  constructor(discovery: DaemonDiscovery, opts: GaoldaRpcClientOptions = {}) {
+    this.discovery = DaemonDiscoverySchema.parse(discovery);
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+    this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  }
+
+  /**
+   * Invokes a Ring 2 JSON-RPC 2.0 method against the daemon and returns its typed result.
+   */
+  async call<M extends RpcMethod>(
+    method: M,
+    params: Record<string, unknown> = {},
+  ): Promise<RpcMethodResultMap[M]> {
+    if (this.closed) {
+      throw new GaoldaRpcError("RPC client is closed");
+    }
+
+    const controller = new AbortController();
+    this.activeControllers.add(controller);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+
+    const url = `http://${this.discovery.host}:${this.discovery.port}/rpc`;
+    const requestId = this.nextId++;
+
+    try {
+      const response = await this.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.discovery.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: requestId,
+          method,
+          params,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const detail = await readHttpErrorDetail(response);
+        throw new GaoldaRpcError(`RPC HTTP error ${response.status}: ${detail}`, {
+          httpStatus: response.status,
+        });
+      }
+
+      let rawBody: unknown;
+      try {
+        rawBody = await response.json();
+      } catch (err) {
+        throw new GaoldaRpcError("Daemon returned invalid JSON response", { cause: err });
+      }
+
+      if (typeof rawBody === "object" && rawBody !== null && "error" in rawBody) {
+        const errParsed = JsonRpcErrorSchema.safeParse(rawBody);
+        if (!errParsed.success) {
+          throw new GaoldaRpcError("Daemon returned malformed JSON-RPC 2.0 error response", {
+            data: errParsed.error.flatten(),
+          });
+        }
+        throw new GaoldaRpcError(errParsed.data.error.message, {
+          code: errParsed.data.error.code,
+          data: errParsed.data.error.data,
+        });
+      }
+
+      const parsed = JsonRpcResponseSchema.safeParse(rawBody);
+      if (
+        !parsed.success ||
+        typeof rawBody !== "object" ||
+        rawBody === null ||
+        !("result" in rawBody)
+      ) {
+        throw new GaoldaRpcError("Daemon returned malformed JSON-RPC 2.0 response", {
+          data: parsed.success ? undefined : parsed.error.flatten(),
+        });
+      }
+
+      if ("error" in parsed.data) {
+        throw new GaoldaRpcError(parsed.data.error.message, {
+          code: parsed.data.error.code,
+          data: parsed.data.error.data,
+        });
+      }
+
+      return parsed.data.result as RpcMethodResultMap[M];
+    } catch (err) {
+      if (err instanceof GaoldaRpcError) {
+        throw err;
+      }
+      if (timedOut) {
+        throw new GaoldaRpcError(`RPC request timed out after ${this.timeoutMs}ms (${method})`, {
+          cause: err,
+        });
+      }
+      if (this.closed || controller.signal.aborted) {
+        throw new GaoldaRpcError(`RPC request aborted (${method})`, { cause: err });
+      }
+      throw new GaoldaRpcError(
+        `Failed to communicate with gaolda-daemon: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
+      );
+    } finally {
+      clearTimeout(timer);
+      this.activeControllers.delete(controller);
+    }
+  }
+
+  /**
+   * Aborts any in-flight RPC requests and marks the client as closed.
+   */
+  close(): void {
+    this.closed = true;
+    for (const controller of this.activeControllers) {
+      controller.abort();
+    }
+    this.activeControllers.clear();
+  }
+}
