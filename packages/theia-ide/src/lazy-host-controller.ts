@@ -1,13 +1,14 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type IdeHostStatus, IdeHostStatusSchema } from "@gaolda/contracts";
+import { type IdeHostStatus, IdeHostStatusSchema, normalizeRepoPath } from "@gaolda/contracts";
 
 const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
 const DEFAULT_PROBE_INTERVAL_MS = 75;
 const DEFAULT_STOP_GRACE_MS = 1_500;
+const POST_SIGKILL_FAILSAFE_MS = 1_000;
 
 /**
  * Explicit finite state machine states for the lazy-started Eclipse Theia IDE host.
@@ -43,8 +44,11 @@ export interface IdeHostController {
 export interface LazyIdeHostControllerOptions {
   spawnHost?: (workspacePath: string) => IdeHostProcess | Promise<IdeHostProcess>;
   backendMainPath?: string;
+  backendEntrypoint?: string;
+  nodeExecutable?: string;
   pluginsDir?: string;
   bootTimeoutMs?: number;
+  stopGraceMs?: number;
   theme?: string;
 }
 
@@ -63,6 +67,26 @@ interface ActiveBoot {
   promise: Promise<IdeHostStatus>;
   aborted: boolean;
   resolveAborted: () => void;
+}
+
+function isWindowsDriveOrUncPath(value: string): boolean {
+  return /^[A-Za-z]:/.test(value) || value.startsWith("\\\\") || /^\/\/[^/]/.test(value);
+}
+
+/**
+ * Normalizes a workspace path across POSIX, Windows drive/UNC, trailing-slash,
+ * Unicode NFC, and relative inputs while keeping Windows paths intact on POSIX hosts.
+ */
+export function normalizeWorkspacePath(rawPath: string): string {
+  if (typeof rawPath !== "string" || rawPath.trim().length === 0) {
+    throw new Error("workspacePath must be a non-empty string");
+  }
+  const trimmed = rawPath.trim();
+  if (isWindowsDriveOrUncPath(trimmed)) {
+    return normalizeRepoPath(trimmed);
+  }
+  const resolved = path.isAbsolute(trimmed) ? trimmed : path.resolve(trimmed);
+  return normalizeRepoPath(resolved);
 }
 
 function makeHibernatedStatus(): IdeHostStatus {
@@ -117,17 +141,66 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+function terminateWindowsProcessTree(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
+    timer.unref?.();
+
+    try {
+      const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.once("exit", finish);
+      killer.once("error", finish);
+    } catch {
+      finish();
+    }
+  });
+}
+
+function signalPosixProcessTree(child: ChildProcess, signal: NodeJS.Signals | number): void {
+  const pid = child.pid;
+  if (!pid || pid <= 0) {
+    return;
+  }
+  try {
+    // Negative PID signals the entire process group created with detached: true
+    process.kill(-pid, signal);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") {
+      try {
+        child.kill(signal);
+      } catch {
+        // Process already exited
+      }
+    }
+  }
+}
+
 function createDefaultSpawnHost(
   opts: LazyIdeHostControllerOptions,
 ): (workspacePath: string) => Promise<IdeHostProcess> {
   const packageRoot = resolvePackageRoot();
   const backendMainPath =
-    opts.backendMainPath ?? path.join(packageRoot, "lib", "backend", "main.js");
+    opts.backendEntrypoint ??
+    opts.backendMainPath ??
+    path.join(packageRoot, "lib", "backend", "main.js");
+  const nodeExecutable = opts.nodeExecutable ?? process.execPath;
   const builtPluginsDir = path.join(packageRoot, "lib", "plugins");
   const pluginsDir =
     opts.pluginsDir ??
     (fs.existsSync(builtPluginsDir) ? builtPluginsDir : path.join(packageRoot, "src"));
   const bootTimeoutMs = opts.bootTimeoutMs ?? DEFAULT_BOOT_TIMEOUT_MS;
+  const stopGraceMs = opts.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
   const defaultTheme = opts.theme ?? process.env.GAOLDA_THEME ?? "Gaolda Dark";
 
   return async (workspacePath: string): Promise<IdeHostProcess> => {
@@ -150,8 +223,10 @@ function createDefaultSpawnHost(
         : []),
     ];
 
-    const child = spawn(process.execPath, args, {
+    const isWindows = process.platform === "win32";
+    const child = spawn(nodeExecutable, args, {
       cwd: packageRoot,
+      detached: !isWindows,
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
       env: {
@@ -187,8 +262,15 @@ function createDefaultSpawnHost(
 
     const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>();
 
+    let resolveSpawnError!: () => void;
+    const spawnErrorSeen = new Promise<void>((resolve) => {
+      resolveSpawnError = resolve;
+    });
+
     child.once("error", (err) => {
       procState.spawnError = err;
+      probeAbort.abort();
+      resolveSpawnError();
     });
     child.once("exit", (code, signal) => {
       procState.exited = true;
@@ -256,36 +338,81 @@ function createDefaultSpawnHost(
 
     const kill = async (signal: NodeJS.Signals | number = "SIGTERM"): Promise<void> => {
       probeAbort.abort();
-      if (procState.exited || child.killed) {
+      const pid = child.pid;
+      if (procState.exited || !pid || pid <= 0 || procState.spawnError !== null) {
+        return;
+      }
+
+      if (isWindows) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(failsafeTimer);
+            child.off("exit", finish);
+            child.off("error", finish);
+            resolve();
+          };
+          const failsafeTimer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
+          failsafeTimer.unref?.();
+          child.once("exit", finish);
+          child.once("error", finish);
+          void terminateWindowsProcessTree(pid).then(() => {
+            if (procState.exited) {
+              finish();
+            }
+          });
+        });
         return;
       }
 
       await new Promise<void>((resolve) => {
         let settled = false;
+        let graceTimer: ReturnType<typeof setTimeout> | null = null;
+        let failsafeTimer: ReturnType<typeof setTimeout> | null = null;
+
         const finish = () => {
           if (settled) return;
           settled = true;
-          clearTimeout(forceTimer);
+          if (graceTimer !== null) clearTimeout(graceTimer);
+          if (failsafeTimer !== null) clearTimeout(failsafeTimer);
           child.off("exit", finish);
+          child.off("error", finish);
           resolve();
         };
 
-        const forceTimer = setTimeout(() => {
-          try {
-            if (!procState.exited) {
-              child.kill("SIGKILL");
-            }
-          } catch {
-            // Process may have exited concurrently
-          }
-          finish();
-        }, DEFAULT_STOP_GRACE_MS);
-        forceTimer.unref?.();
+        const armFailsafe = () => {
+          if (failsafeTimer !== null) return;
+          failsafeTimer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
+          failsafeTimer.unref?.();
+        };
 
         child.once("exit", finish);
-        try {
-          child.kill(signal);
-        } catch {
+        child.once("error", finish);
+
+        if (signal === "SIGKILL") {
+          armFailsafe();
+          signalPosixProcessTree(child, "SIGKILL");
+          if (procState.exited) {
+            finish();
+          }
+          return;
+        }
+
+        graceTimer = setTimeout(() => {
+          graceTimer = null;
+          if (procState.exited) {
+            finish();
+            return;
+          }
+          armFailsafe();
+          signalPosixProcessTree(child, "SIGKILL");
+        }, stopGraceMs);
+        graceTimer.unref?.();
+
+        signalPosixProcessTree(child, signal);
+        if (procState.exited) {
           finish();
         }
       });
@@ -293,7 +420,14 @@ function createDefaultSpawnHost(
 
     const pid = child.pid ?? 0;
     if (pid <= 0) {
+      probeAbort.abort();
+      await Promise.race([spawnErrorSeen, delay(50)]);
       await kill("SIGKILL");
+      if (procState.spawnError) {
+        throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
+          cause: procState.spawnError,
+        });
+      }
       throw new Error("Failed to obtain child PID for spawned Theia backend");
     }
 
@@ -447,10 +581,7 @@ export class LazyIdeHostController implements IdeHostController {
   }
 
   private validateWorkspacePath(workspacePath: string): string {
-    if (typeof workspacePath !== "string" || workspacePath.trim().length === 0) {
-      throw new Error("workspacePath must be a non-empty string");
-    }
-    return workspacePath.trim();
+    return normalizeWorkspacePath(workspacePath);
   }
 
   private async killManagedProcess(managed: ManagedProcess): Promise<void> {

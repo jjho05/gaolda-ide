@@ -995,4 +995,229 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
     activeServer = null;
     expect(hibernate).toHaveBeenCalledTimes(2);
   });
+
+  it("broadcasts WS ide.status events and normalizes projectId/workspacePath comparisons without false conflicts", async () => {
+    const runDir = makeTempDir("gaolda-srv-ide-norm-");
+    let currentState = {
+      state: "hibernated" as "hibernated" | "booting" | "ready" | "stopping",
+      url: null as string | null,
+      workspacePath: null as string | null,
+      pid: null as number | null,
+    };
+
+    const ensureRunning = vi.fn(async (workspacePath: string) => {
+      currentState = {
+        state: "ready",
+        url: "http://127.0.0.1:49889",
+        workspacePath,
+        pid: 42425,
+      };
+      return { ...currentState };
+    });
+    const hibernate = vi.fn(async () => {
+      currentState = {
+        state: "hibernated",
+        url: null,
+        workspacePath: null,
+        pid: null,
+      };
+    });
+
+    const srv = createDaemonServer({
+      runDir,
+      ideController: {
+        ensureRunning,
+        hibernate,
+        retargetWorkspace: ensureRunning,
+        status: () => ({ ...currentState }),
+      },
+    });
+    activeServer = srv;
+    const info = await srv.start();
+
+    const events: Array<{ method?: string; params?: Record<string, unknown> }> = [];
+    const ws = await new Promise<WebSocket>((resolve, reject) => {
+      const socket = new WebSocket(`ws://${info.host}:${info.port}/ws`, {
+        headers: { Authorization: `Bearer ${info.token}` },
+      });
+      socket.on("open", () => resolve(socket));
+      socket.on("error", reject);
+    });
+    ws.on("message", (buf) => {
+      events.push(
+        JSON.parse(buf.toString()) as { method?: string; params?: Record<string, unknown> },
+      );
+    });
+
+    try {
+      const winReg = await callDaemonRpc<{ id: string; path: string }>(info, "projects.register", {
+        path: "C:\\Users\\José\\Mi Proyecto\\",
+        name: "Win Proj",
+      });
+      const winProject = ProjectSchema.parse(winReg.body.result);
+      expect(winProject.path).toBe("C:/Users/José/Mi Proyecto");
+
+      const ensureWin = await callDaemonRpc(info, "ide.ensure", {
+        projectId: winProject.id,
+        workspacePath: "C:\\Users\\José\\Mi Proyecto\\",
+      });
+      expect(ensureWin.status).toBe(200);
+      expect(ensureWin.body.error).toBeUndefined();
+      expect(ensureRunning).toHaveBeenLastCalledWith("C:/Users/José/Mi Proyecto");
+
+      const posixReg = await callDaemonRpc<{ id: string; path: string }>(
+        info,
+        "projects.register",
+        { path: "/tmp/repo-norm" },
+      );
+      const posixProject = ProjectSchema.parse(posixReg.body.result);
+
+      const ensurePosixTrailing = await callDaemonRpc(info, "ide.ensure", {
+        projectId: posixProject.id,
+        workspacePath: "/tmp/repo-norm/",
+      });
+      expect(ensurePosixTrailing.body.error).toBeUndefined();
+      expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/repo-norm");
+
+      const conflict = await callDaemonRpc(info, "ide.ensure", {
+        projectId: posixProject.id,
+        workspacePath: "/tmp/other-repo",
+      });
+      expect(conflict.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+
+      const directTrailing = await callDaemonRpc(info, "ide.ensure", {
+        workspacePath: "/tmp/direct-norm/",
+      });
+      expect(directTrailing.body.error).toBeUndefined();
+      expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/direct-norm");
+
+      await callDaemonRpc(info, "ide.hibernate", {});
+
+      await new Promise((r) => setTimeout(r, 40));
+      const ideEvents = events.filter((e) => e.method === "ide.status");
+      expect(ideEvents.length).toBeGreaterThanOrEqual(2);
+      expect(ideEvents.some((e) => e.params?.state === "ready")).toBe(true);
+      expect(ideEvents.at(-1)?.params?.state).toBe("hibernated");
+    } finally {
+      ws.close();
+    }
+  });
+
+  it("rejects ide.ensure racing with server.stop() and closes transports before hibernate() so no orphan IDE host survives", async () => {
+    const runDir = makeTempDir("gaolda-srv-ide-stop-race-");
+    const timeline: string[] = [];
+    let currentState = {
+      state: "hibernated" as "hibernated" | "booting" | "ready" | "stopping",
+      url: null as string | null,
+      workspacePath: null as string | null,
+      pid: null as number | null,
+    };
+
+    const ensureRunning = vi.fn(async (workspacePath: string) => {
+      timeline.push(`ensure:${workspacePath}`);
+      currentState = {
+        state: "ready",
+        url: "http://127.0.0.1:49890",
+        workspacePath,
+        pid: 42426,
+      };
+      return { ...currentState };
+    });
+
+    const hibernate = vi.fn(async () => {
+      timeline.push("hibernate:start");
+      await new Promise((r) => setTimeout(r, 60));
+      currentState = {
+        state: "hibernated",
+        url: null,
+        workspacePath: null,
+        pid: null,
+      };
+      timeline.push("hibernate:end");
+    });
+
+    const srv = createDaemonServer({
+      runDir,
+      ideController: {
+        ensureRunning,
+        hibernate,
+        retargetWorkspace: ensureRunning,
+        status: () => ({ ...currentState }),
+      },
+    });
+    activeServer = srv;
+    const info = await srv.start();
+
+    const ws = await new Promise<WebSocket>((resolve, reject) => {
+      const socket = new WebSocket(`ws://${info.host}:${info.port}/ws`, {
+        headers: { Authorization: `Bearer ${info.token}` },
+      });
+      socket.on("open", () => resolve(socket));
+      socket.on("error", reject);
+    });
+
+    const stopP = srv.stop();
+
+    const wsRace = new Promise<{
+      error?: { code: number; message: string };
+      result?: unknown;
+    } | null>((resolve) => {
+      ws.on("message", (buf) => {
+        resolve(
+          JSON.parse(buf.toString()) as {
+            error?: { code: number; message: string };
+            result?: unknown;
+          },
+        );
+      });
+      ws.on("close", () => resolve(null));
+      ws.on("error", () => resolve(null));
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: "race-1",
+            method: "ide.ensure",
+            params: { workspacePath: "/tmp/orphan-ws" },
+          }),
+        );
+      }
+    });
+
+    const httpRace = fetch(`http://${info.host}:${info.port}/rpc`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${info.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "race-2",
+        method: "ide.ensure",
+        params: { workspacePath: "/tmp/orphan-http" },
+      }),
+    }).catch(() => null);
+
+    const [wsOutcome, httpOutcome] = await Promise.all([wsRace, httpRace, stopP]);
+    activeServer = null;
+
+    expect(ensureRunning).not.toHaveBeenCalled();
+    expect(currentState.state).toBe("hibernated");
+    if (wsOutcome !== null) {
+      expect(wsOutcome.result).toBeUndefined();
+      expect(wsOutcome.error?.code).toBe(JSON_RPC_ERROR_CODES.INTERNAL_ERROR);
+    }
+    if (httpOutcome !== null) {
+      expect([200, 503]).toContain(httpOutcome.status);
+      if (httpOutcome.status === 200) {
+        const body = (await httpOutcome.json()) as {
+          error?: { code: number };
+          result?: unknown;
+        };
+        expect(body.result).toBeUndefined();
+        expect(body.error?.code).toBe(JSON_RPC_ERROR_CODES.INTERNAL_ERROR);
+      }
+    }
+    expect(timeline).toEqual(["hibernate:start", "hibernate:end"]);
+  });
 });

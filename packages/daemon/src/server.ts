@@ -18,7 +18,11 @@ import {
   ResourceProfileSchema,
   type RpcMethod,
 } from "@gaolda/contracts";
-import { type IdeHostController, LazyIdeHostController } from "@gaolda/theia-ide";
+import {
+  type IdeHostController,
+  LazyIdeHostController,
+  normalizeWorkspacePath,
+} from "@gaolda/theia-ide";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import {
@@ -304,6 +308,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   let startedAtMs = 0;
   let startedAtIso = "";
   let generation = 0;
+  let stopping = false;
   let startPromise: Promise<DaemonDiscovery> | null = null;
   let stopPromise: Promise<void> | null = null;
   let shutdownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -409,6 +414,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       return makeRpcError(id, JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND, `Method not found: ${method}`);
     }
 
+    if (stopping) {
+      return makeRpcError(id, JSON_RPC_ERROR_CODES.INTERNAL_ERROR, "Daemon is shutting down");
+    }
+
     try {
       const result = await handler(params);
       return makeRpcSuccess(id, result);
@@ -446,6 +455,11 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
+    if (stopping) {
+      writeHttpJson(res, 503, { error: "Service Unavailable" });
+      return;
+    }
+
     const authResult = isAuthorizedRequest(req);
     if (!authResult.ok) {
       if (authResult.extraHeader) {
@@ -521,6 +535,11 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   }
 
   httpServer.on("upgrade", (req, socket, head) => {
+    if (stopping) {
+      writeUpgradeRejection(socket, 503, "Service Unavailable");
+      return;
+    }
+
     const authResult = isAuthorizedRequest(req);
     if (!authResult.ok) {
       writeUpgradeRejection(socket, authResult.status, authResult.reason, authResult.extraHeader);
@@ -593,6 +612,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     if (stopPromise && !startPromise) {
       return stopPromise;
     }
+    stopping = true;
     generation++;
     const inFlightStart = startPromise;
     startPromise = null;
@@ -622,10 +642,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
         if (tokenToMatch !== undefined) {
           await removeDiscoveryFile(runDir, tokenToMatch);
         }
+        await closeTransports();
         await ideController.hibernate().catch(() => {
           // Ensure daemon teardown completes even if IDE host teardown throws
         });
-        await closeTransports();
         registry = null;
         if (db !== null) {
           db.close();
@@ -704,30 +724,56 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   handlers.set("ide.status", () => IdeHostStatusSchema.parse(ideController.status()));
 
   handlers.set("ide.ensure", async (params) => {
+    if (stopping) {
+      throw new Error("Daemon is shutting down");
+    }
+
     const parsed = IdeEnsureParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw new RpcParamsError("Invalid params for ide.ensure", parsed.error.flatten());
     }
 
-    let workspacePath = parsed.data.workspacePath;
+    let workspacePath: string | undefined;
+    if (parsed.data.workspacePath !== undefined) {
+      try {
+        workspacePath = normalizeWorkspacePath(parsed.data.workspacePath);
+      } catch (err) {
+        throw new RpcParamsError(
+          err instanceof Error ? err.message : "Invalid workspacePath for ide.ensure",
+        );
+      }
+    }
+
     if (parsed.data.projectId !== undefined) {
       const project = requireRegistry().getById(parsed.data.projectId);
       if (!project) {
         throw new RpcParamsError(`Unknown projectId: ${parsed.data.projectId}`);
       }
-      if (workspacePath !== undefined && workspacePath !== project.path) {
+      const normalizedProjectPath = normalizeWorkspacePath(project.path);
+      if (workspacePath !== undefined && workspacePath !== normalizedProjectPath) {
         throw new RpcParamsError(
           `Conflicting workspacePath for projectId ${parsed.data.projectId}`,
         );
       }
-      workspacePath = project.path;
+      workspacePath = normalizedProjectPath;
     }
 
     if (!workspacePath) {
       throw new RpcParamsError("ide.ensure requires either projectId or workspacePath");
     }
 
+    if (stopping) {
+      throw new Error("Daemon is shutting down");
+    }
+
     const nextStatus = IdeHostStatusSchema.parse(await ideController.ensureRunning(workspacePath));
+    if (stopping) {
+      if (ideController.status().state !== "hibernated") {
+        await ideController.hibernate().catch(() => undefined);
+      }
+      throw new Error("Daemon is shutting down");
+    }
+
     broadcastEvent({ method: "ide.status", params: nextStatus });
     return nextStatus;
   });
@@ -760,6 +806,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
             throw new DaemonStartupAbortedError();
           }
 
+          stopping = false;
           const token = generateBearerToken();
           activeToken = token;
           startedAtMs = Date.now();

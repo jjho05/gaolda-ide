@@ -1,6 +1,50 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { IdeHostStatusSchema } from "@gaolda/contracts";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type IdeHostProcess, LazyIdeHostController } from "../src/lazy-host-controller.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "EPERM";
+  }
+}
+
+async function waitForFileContent(filePath: string, timeoutMs = 3000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    if (fs.existsSync(filePath)) {
+      const content = fs.readFileSync(filePath, "utf8").trim();
+      if (content.length > 0) {
+        return content;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`Timed out waiting for file "${filePath}"`);
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
 describe("LazyIdeHostController (Review Focus #4)", () => {
   it("deduplicates concurrent ensureRunning calls and cleans up child if hibernated mid-boot", async () => {
@@ -240,5 +284,165 @@ describe("LazyIdeHostController (Review Focus #4)", () => {
     expect(res2.state).toBe("ready");
     expect(res2.workspacePath).toBe("/tmp/repo-b");
     expect(spawnFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("normalizes equivalent POSIX, Windows, and relative workspacePath inputs without duplicate spawns", async () => {
+    const spawnFn = vi.fn(
+      (): IdeHostProcess => ({
+        pid: 9300,
+        port: 49700,
+        ready: Promise.resolve(),
+        kill: vi.fn(),
+      }),
+    );
+
+    const ctrl = new LazyIdeHostController({ spawnHost: spawnFn });
+    const s1 = await ctrl.ensureRunning("/tmp/repo-norm/");
+    const s2 = await ctrl.ensureRunning("/tmp/repo-norm");
+    expect(s1.workspacePath).toBe("/tmp/repo-norm");
+    expect(s2).toEqual(s1);
+    expect(spawnFn).toHaveBeenCalledTimes(1);
+
+    const w1 = await ctrl.ensureRunning("C:\\Users\\José\\Repo\\");
+    const w2 = await ctrl.ensureRunning("C:/Users/José/Repo");
+    expect(w1.workspacePath).toBe("C:/Users/José/Repo");
+    expect(w2).toEqual(w1);
+    expect(spawnFn).toHaveBeenCalledTimes(2);
+
+    const rel = await ctrl.ensureRunning("./relative-ws/");
+    expect(rel.workspacePath).toBe(path.resolve("./relative-ws").replaceAll("\\", "/"));
+    expect(spawnFn).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("LazyIdeHostController default spawnHost integration", () => {
+  it("allocates ephemeral port, probes HTTP readiness, and terminates parent + grandchild tree on hibernate()", async () => {
+    const dir = makeTempDir("gaolda-spawn-ok-");
+    const workspaceDir = makeTempDir("gaolda-ws-ok-");
+    const grandchildPidFile = path.join(dir, "grandchild.pid");
+    const backendScript = path.join(dir, "mock-theia.mjs");
+
+    fs.writeFileSync(
+      backendScript,
+      `
+import http from "node:http";
+import fs from "node:fs";
+import { spawn } from "node:child_process";
+
+const portArg = process.argv.find((a) => a.startsWith("--port="));
+const port = Number(portArg.slice("--port=".length));
+const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+fs.writeFileSync(${JSON.stringify(grandchildPidFile)}, String(child.pid));
+
+const server = http.createServer((_req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("ok");
+});
+server.listen(port, "127.0.0.1");
+`,
+    );
+
+    const ctrl = new LazyIdeHostController({
+      backendEntrypoint: backendScript,
+      bootTimeoutMs: 5_000,
+    });
+
+    try {
+      const status = await ctrl.ensureRunning(workspaceDir);
+      expect(status.state).toBe("ready");
+      expect(status.pid).toBeGreaterThan(0);
+      expect(status.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+      const res = await fetch(status.url ?? "");
+      expect(res.status).toBe(200);
+
+      const grandchildPid = Number(await waitForFileContent(grandchildPidFile));
+      expect(grandchildPid).toBeGreaterThan(0);
+      expect(isPidAlive(status.pid ?? 0)).toBe(true);
+      expect(isPidAlive(grandchildPid)).toBe(true);
+
+      await ctrl.hibernate();
+      expect(ctrl.status().state).toBe("hibernated");
+      expect(isPidAlive(status.pid ?? 0)).toBe(false);
+      expect(isPidAlive(grandchildPid)).toBe(false);
+    } finally {
+      await ctrl.hibernate();
+    }
+  });
+
+  it("escalates to SIGKILL and kills SIGTERM-ignoring parent + grandchild process tree cleanly", async () => {
+    const dir = makeTempDir("gaolda-spawn-sigkill-");
+    const workspaceDir = makeTempDir("gaolda-ws-sigkill-");
+    const grandchildPidFile = path.join(dir, "grandchild.pid");
+    const backendScript = path.join(dir, "stubborn-theia.mjs");
+
+    fs.writeFileSync(
+      backendScript,
+      `
+import http from "node:http";
+import fs from "node:fs";
+import { spawn } from "node:child_process";
+
+process.on("SIGTERM", () => {});
+const portArg = process.argv.find((a) => a.startsWith("--port="));
+const port = Number(portArg.slice("--port=".length));
+const child = spawn(
+  process.execPath,
+  ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
+  { stdio: "ignore" },
+);
+fs.writeFileSync(${JSON.stringify(grandchildPidFile)}, String(child.pid));
+
+const server = http.createServer((_req, res) => {
+  res.writeHead(200);
+  res.end("ok");
+});
+server.listen(port, "127.0.0.1");
+`,
+    );
+
+    const ctrl = new LazyIdeHostController({
+      backendEntrypoint: backendScript,
+      bootTimeoutMs: 5_000,
+      stopGraceMs: 120,
+    });
+
+    try {
+      const status = await ctrl.ensureRunning(workspaceDir);
+      const grandchildPid = Number(await waitForFileContent(grandchildPidFile));
+      expect(isPidAlive(status.pid ?? 0)).toBe(true);
+      expect(isPidAlive(grandchildPid)).toBe(true);
+
+      await ctrl.hibernate();
+      expect(ctrl.status().state).toBe("hibernated");
+      expect(isPidAlive(status.pid ?? 0)).toBe(false);
+      expect(isPidAlive(grandchildPid)).toBe(false);
+    } finally {
+      await ctrl.hibernate();
+    }
+  });
+
+  it("fails fast on missing backend bundle and on spawn error without 1500ms stall", async () => {
+    const dir = makeTempDir("gaolda-spawn-fail-");
+    const workspaceDir = makeTempDir("gaolda-ws-fail-");
+    const missingBundle = path.join(dir, "missing-main.js");
+
+    const ctrlMissing = new LazyIdeHostController({ backendEntrypoint: missingBundle });
+    await expect(ctrlMissing.ensureRunning(workspaceDir)).rejects.toThrow(/not found/i);
+    expect(ctrlMissing.status().state).toBe("hibernated");
+
+    const existingEntrypoint = path.join(dir, "dummy.js");
+    fs.writeFileSync(existingEntrypoint, "console.log('hi');\n");
+    const ctrlBadExec = new LazyIdeHostController({
+      backendEntrypoint: existingEntrypoint,
+      nodeExecutable: path.join(dir, "nonexistent-node-bin"),
+      stopGraceMs: 1_500,
+    });
+
+    const t0 = Date.now();
+    await expect(ctrlBadExec.ensureRunning(workspaceDir)).rejects.toThrow();
+    const elapsedMs = Date.now() - t0;
+    expect(elapsedMs).toBeLessThan(800);
+    expect(ctrlBadExec.status().state).toBe("hibernated");
   });
 });
