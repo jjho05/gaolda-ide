@@ -1,0 +1,202 @@
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+
+/**
+ * Applied schema migration record persisted in `schema_migrations`.
+ */
+export interface MigrationRecord {
+  version: number;
+  name: string;
+  appliedAt: string;
+}
+
+/**
+ * Result returned by write/mutation SQL statements.
+ */
+export interface SqlRunResult {
+  changes: number;
+  lastInsertRowid: number | bigint;
+}
+
+/**
+ * Typed SQLite handle wrapping `better-sqlite3` with WAL mode, migrations,
+ * parameterized query helpers, and settings key-value access.
+ */
+export interface GaoldaDb {
+  readonly path: string;
+  readonly isOpen: boolean;
+  getJournalMode(): string;
+  getAppliedMigrations(): MigrationRecord[];
+  getSetting(key: string): string | null;
+  setSetting(key: string, value: string): void;
+  deleteSetting(key: string): boolean;
+  queryAll<Result = unknown, Params extends unknown[] = unknown[]>(
+    sql: string,
+    ...params: Params
+  ): Result[];
+  queryOne<Result = unknown, Params extends unknown[] = unknown[]>(
+    sql: string,
+    ...params: Params
+  ): Result | null;
+  execute<Params extends unknown[] = unknown[]>(sql: string, ...params: Params): SqlRunResult;
+  transaction<T>(fn: () => T): T;
+  close(): void;
+}
+
+interface DbMigration {
+  readonly version: number;
+  readonly name: string;
+  readonly up: (sqlite: Database.Database) => void;
+}
+
+const MIGRATIONS: readonly DbMigration[] = [
+  {
+    version: 1,
+    name: "001_initial_projects_and_settings",
+    up: (sqlite) => {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          path TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL,
+          last_opened_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_projects_created_at
+          ON projects (created_at);
+
+        CREATE TABLE IF NOT EXISTS settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+    },
+  },
+];
+
+function runMigrations(sqlite: Database.Database): void {
+  const applyAll = sqlite.transaction(() => {
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+    `);
+
+    const appliedRows = sqlite
+      .prepare<[], { version: number }>("SELECT version FROM schema_migrations")
+      .all();
+    const applied = new Set(appliedRows.map((row) => row.version));
+
+    const insertMigration = sqlite.prepare<[number, string, string]>(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+    );
+
+    const sortedMigrations = [...MIGRATIONS].sort((a, b) => a.version - b.version);
+    for (const migration of sortedMigrations) {
+      if (!applied.has(migration.version)) {
+        migration.up(sqlite);
+        insertMigration.run(migration.version, migration.name, new Date().toISOString());
+      }
+    }
+  });
+
+  applyAll();
+}
+
+/**
+ * Opens the Gaolda SQLite database at `dbPath`, ensures its parent directory exists,
+ * enables `WAL` mode, and runs versioned idempotent migrations inside a transaction.
+ */
+export function openGaoldaDb(dbPath: string): GaoldaDb {
+  if (typeof dbPath !== "string" || dbPath.trim().length === 0) {
+    throw new Error("SQLite dbPath must be a non-empty string");
+  }
+
+  const targetPath = dbPath === ":memory:" ? ":memory:" : path.resolve(dbPath);
+  if (targetPath !== ":memory:") {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  }
+
+  const sqlite = new Database(targetPath);
+
+  try {
+    sqlite.pragma("journal_mode = WAL");
+    sqlite.pragma("foreign_keys = ON");
+    sqlite.pragma("busy_timeout = 5000");
+
+    runMigrations(sqlite);
+
+    const selectSettingStmt = sqlite.prepare<[string], { value: string }>(
+      "SELECT value FROM settings WHERE key = ?",
+    );
+    const upsertSettingStmt = sqlite.prepare<[string, string, string]>(
+      `INSERT INTO settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         updated_at = excluded.updated_at`,
+    );
+    const deleteSettingStmt = sqlite.prepare<[string]>("DELETE FROM settings WHERE key = ?");
+    const listMigrationsStmt = sqlite.prepare<[], MigrationRecord>(
+      "SELECT version, name, applied_at AS appliedAt FROM schema_migrations ORDER BY version ASC",
+    );
+
+    return {
+      path: targetPath,
+      get isOpen(): boolean {
+        return sqlite.open;
+      },
+      getJournalMode(): string {
+        return String(sqlite.pragma("journal_mode", { simple: true }));
+      },
+      getAppliedMigrations(): MigrationRecord[] {
+        return listMigrationsStmt.all();
+      },
+      getSetting(key: string): string | null {
+        const row = selectSettingStmt.get(key);
+        return row ? row.value : null;
+      },
+      setSetting(key: string, value: string): void {
+        upsertSettingStmt.run(key, value, new Date().toISOString());
+      },
+      deleteSetting(key: string): boolean {
+        return deleteSettingStmt.run(key).changes > 0;
+      },
+      queryAll<Result = unknown, Params extends unknown[] = unknown[]>(
+        sql: string,
+        ...params: Params
+      ): Result[] {
+        return sqlite.prepare<Params, Result>(sql).all(...params);
+      },
+      queryOne<Result = unknown, Params extends unknown[] = unknown[]>(
+        sql: string,
+        ...params: Params
+      ): Result | null {
+        const row = sqlite.prepare<Params, Result>(sql).get(...params);
+        return row ?? null;
+      },
+      execute<Params extends unknown[] = unknown[]>(sql: string, ...params: Params): SqlRunResult {
+        const res = sqlite.prepare<Params>(sql).run(...params);
+        return { changes: res.changes, lastInsertRowid: res.lastInsertRowid };
+      },
+      transaction<T>(fn: () => T): T {
+        return sqlite.transaction(fn)();
+      },
+      close(): void {
+        if (sqlite.open) {
+          sqlite.close();
+        }
+      },
+    };
+  } catch (err) {
+    if (sqlite.open) {
+      sqlite.close();
+    }
+    throw err;
+  }
+}

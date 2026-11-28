@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   type DaemonDiscovery,
   DaemonStatusSchema,
+  type HardwareSnapshot,
   JSON_RPC_ERROR_CODES,
   type JsonRpcError,
   JsonRpcErrorSchema,
@@ -12,9 +13,12 @@ import {
   JsonRpcRequestSchema,
   type JsonRpcResponse,
   JsonRpcSuccessSchema,
+  type ResourceProfile,
+  ResourceProfileSchema,
   type RpcMethod,
 } from "@gaolda/contracts";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
+import { z } from "zod";
 import {
   DEFAULT_ALLOWED_ORIGINS,
   extractBearerToken,
@@ -24,10 +28,37 @@ import {
   verifyBearerToken,
   writeDiscoveryFile,
 } from "./auth.js";
+import { type GaoldaDb, openGaoldaDb } from "./db.js";
+import { type HardwareProbeIO, probeHardware } from "./hardware-profiler.js";
+import { ProjectRegistry } from "./project-registry.js";
 
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const PROTOCOL_VERSION = "1.0";
 const DAEMON_HOST = "127.0.0.1";
+const SETTING_ACTIVE_PROFILE = "activeProfile";
+
+const SetProfileParamsSchema = z.object({
+  profile: ResourceProfileSchema,
+});
+
+const RegisterProjectParamsSchema = z.object({
+  path: z
+    .string()
+    .min(1)
+    .refine((value) => value.trim().length > 0, {
+      message: "Project path must not be blank",
+    }),
+  name: z.string().trim().min(1).optional(),
+});
+
+const RemoveProjectParamsSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .refine((value) => value.trim().length > 0, {
+      message: "Project id must not be blank",
+    }),
+});
 
 /**
  * Error raised when `start()` is aborted because `stop()` was called concurrently.
@@ -40,13 +71,27 @@ export class DaemonStartupAbortedError extends Error {
 }
 
 /**
+ * Typed RPC error mapped to JSON-RPC 2.0 `INVALID_PARAMS` (`-32602`).
+ */
+export class RpcParamsError extends Error {
+  readonly code = JSON_RPC_ERROR_CODES.INVALID_PARAMS;
+  readonly data?: unknown;
+
+  constructor(message: string, data?: unknown) {
+    super(message);
+    this.name = "RpcParamsError";
+    this.data = data;
+  }
+}
+
+/**
  * Configuration options accepted by `createDaemonServer`.
- * Includes `dbPath` for Task 4 compatibility without breaking signature changes.
  */
 export interface DaemonServerOptions {
   runDir?: string;
   dbPath?: string;
   allowedOrigins?: string[];
+  hardwareProbe?: Partial<HardwareProbeIO>;
 }
 
 /**
@@ -235,6 +280,7 @@ function writeUpgradeRejection(
  */
 export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer {
   const runDir = opts.runDir ? path.resolve(opts.runDir) : getDefaultRunDir();
+  const dbPath = opts.dbPath ? path.resolve(opts.dbPath) : path.join(runDir, "gaolda.sqlite");
   const allowedOrigins = [...(opts.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS)];
   const handlers = new Map<string, RpcMethodHandler>();
 
@@ -248,6 +294,45 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   let stopPromise: Promise<void> | null = null;
   let shutdownTimer: ReturnType<typeof setTimeout> | null = null;
   let wss: WebSocketServer | null = null;
+  let db: GaoldaDb | null = null;
+  let registry: ProjectRegistry | null = null;
+
+  function requireDb(): GaoldaDb {
+    if (!db || !db.isOpen) {
+      throw new Error("Daemon database is not initialized");
+    }
+    return db;
+  }
+
+  function requireRegistry(): ProjectRegistry {
+    if (!registry) {
+      throw new Error("Daemon project registry is not initialized");
+    }
+    return registry;
+  }
+
+  function getPersistedProfile(): ResourceProfile | undefined {
+    if (!db || !db.isOpen) {
+      return undefined;
+    }
+    const raw = db.getSetting(SETTING_ACTIVE_PROFILE);
+    if (!raw) {
+      return undefined;
+    }
+    const parsed = ResourceProfileSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  async function buildHardwareSnapshot(
+    overrideProfile?: ResourceProfile,
+  ): Promise<HardwareSnapshot> {
+    const persistedProfile = overrideProfile ?? getPersistedProfile();
+    const probeOpts: Partial<HardwareProbeIO> = {
+      ...opts.hardwareProbe,
+      ...(persistedProfile !== undefined ? { activeProfile: persistedProfile } : {}),
+    };
+    return probeHardware(probeOpts);
+  }
 
   async function dispatchJsonRpc(rawText: string): Promise<JsonRpcResponse> {
     let parsed: unknown;
@@ -302,6 +387,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       const result = await handler(params);
       return makeRpcSuccess(id, result);
     } catch (err) {
+      if (err instanceof RpcParamsError) {
+        return makeRpcError(id, err.code, err.message, err.data);
+      }
       const message = err instanceof Error ? err.message : "Internal error";
       return makeRpcError(id, JSON_RPC_ERROR_CODES.INTERNAL_ERROR, message);
     }
@@ -509,6 +597,11 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
           await removeDiscoveryFile(runDir, tokenToMatch);
         }
         await closeTransports();
+        registry = null;
+        if (db !== null) {
+          db.close();
+          db = null;
+        }
       } finally {
         if (stopPromise === myStop) {
           stopPromise = null;
@@ -520,8 +613,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return myStop;
   }
 
-  // Register built-in Ring 2 daemon lifecycle handlers
-  handlers.set("daemon.status", () => {
+  // Register built-in Ring 2 daemon lifecycle, hardware profiler, and project registry handlers
+  handlers.set("daemon.status", async () => {
+    const persistedProfile = getPersistedProfile();
+    const activeProfile = persistedProfile ?? (await buildHardwareSnapshot()).activeProfile;
     const status = {
       pid: process.pid,
       port: discovery?.port ?? boundPort,
@@ -530,7 +625,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       uptimeMs: startedAtMs > 0 ? Math.max(0, Date.now() - startedAtMs) : 0,
       protocolVersion: PROTOCOL_VERSION,
       mode: "app" as const,
-      activeProfile: "eco" as const,
+      activeProfile,
     };
     DaemonStatusSchema.parse(status);
     return status;
@@ -544,6 +639,35 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       }, 25);
     }
     return { ok: true };
+  });
+
+  handlers.set("hardware.snapshot", async () => buildHardwareSnapshot());
+
+  handlers.set("hardware.setProfile", async (params) => {
+    const parsed = SetProfileParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcParamsError("Invalid params for hardware.setProfile", parsed.error.flatten());
+    }
+    requireDb().setSetting(SETTING_ACTIVE_PROFILE, parsed.data.profile);
+    return buildHardwareSnapshot(parsed.data.profile);
+  });
+
+  handlers.set("projects.list", () => requireRegistry().list());
+
+  handlers.set("projects.register", (params) => {
+    const parsed = RegisterProjectParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcParamsError("Invalid params for projects.register", parsed.error.flatten());
+    }
+    return requireRegistry().register(parsed.data.path, parsed.data.name);
+  });
+
+  handlers.set("projects.remove", (params) => {
+    const parsed = RemoveProjectParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcParamsError("Invalid params for projects.remove", parsed.error.flatten());
+    }
+    return { removed: requireRegistry().remove(parsed.data.id) };
   });
 
   return {
@@ -614,6 +738,13 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
               throw new DaemonStartupAbortedError();
             }
 
+            db = openGaoldaDb(dbPath);
+            registry = new ProjectRegistry(db);
+
+            if (generation !== myGeneration) {
+              throw new DaemonStartupAbortedError();
+            }
+
             discovery = nextDiscovery;
             return nextDiscovery;
           } catch (err) {
@@ -624,6 +755,11 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
               await removeDiscoveryFile(runDir, token);
             }
             await closeTransports();
+            registry = null;
+            if (db !== null) {
+              db.close();
+              db = null;
+            }
             throw err;
           }
         } finally {

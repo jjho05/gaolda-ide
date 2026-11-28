@@ -2,7 +2,12 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { DaemonStatusSchema, JSON_RPC_ERROR_CODES } from "@gaolda/contracts";
+import {
+  DaemonStatusSchema,
+  HardwareSnapshotSchema,
+  JSON_RPC_ERROR_CODES,
+  ProjectSchema,
+} from "@gaolda/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { DaemonSecurityError, generateBearerToken, writeDiscoveryFile } from "../src/auth.js";
@@ -554,6 +559,10 @@ describe("daemon lifecycle & entrypoint isolation (Review Focus #1)", () => {
     const statusJson = (await statusRes.json()) as { result: { pid: number } };
     expect(statusJson.result.pid).toBe(discovery.pid);
 
+    const hwSnapRes = await callDaemonRpc(discovery, "hardware.snapshot");
+    expect(hwSnapRes.status).toBe(200);
+    expect(() => HardwareSnapshotSchema.parse(hwSnapRes.body.result)).not.toThrow();
+
     const stopped = await stopDaemon(runDir);
     expect(stopped).toBe(true);
     expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(false);
@@ -596,5 +605,185 @@ describe("daemon lifecycle & entrypoint isolation (Review Focus #1)", () => {
     // 4. Actual packages/daemon/src/lifecycle.ts invocation resolves src/index.ts even when dist exists
     const realInv = resolveSpawnInvocation(["--run-dir", "/tmp/x"]);
     expect(realInv.args.some((a) => a.endsWith(path.join("src", "index.ts")))).toBe(true);
+  });
+});
+
+async function callDaemonRpc<T = unknown>(
+  info: { host: string; port: number; token: string },
+  method: string,
+  params: Record<string, unknown> = {},
+): Promise<{ status: number; body: { result?: T; error?: { code: number; message: string } } }> {
+  const res = await fetch(`http://${info.host}:${info.port}/rpc`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${info.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: "rpc-1", method, params }),
+  });
+  const body = (await res.json()) as { result?: T; error?: { code: number; message: string } };
+  return { status: res.status, body };
+}
+
+describe("daemon hardware & project registry RPC wiring (Task 4)", () => {
+  it("re-exports Task 4 public APIs from @gaolda/daemon entrypoint", () => {
+    expect(typeof daemonEntrypoint.classifyProfile).toBe("function");
+    expect(typeof daemonEntrypoint.probeHardware).toBe("function");
+    expect(typeof daemonEntrypoint.openGaoldaDb).toBe("function");
+    expect(typeof daemonEntrypoint.ProjectRegistry).toBe("function");
+  });
+
+  it("persists hardware.setProfile and projects across daemon stop/start restarts and reflects activeProfile in daemon.status", async () => {
+    const runDir = makeTempDir("gaolda-srv-t4-");
+    const dbPath = path.join(runDir, "custom.sqlite");
+
+    const srv1 = createDaemonServer({
+      runDir,
+      dbPath,
+      hardwareProbe: {
+        totalRamMb: 8192,
+        freeRamMb: 4000,
+        cpuCores: 8,
+        gpuBackend: "cpu",
+      },
+    });
+    activeServer = srv1;
+    const info1 = await srv1.start();
+    expect(fs.existsSync(dbPath)).toBe(true);
+
+    // Initial snapshot and daemon.status should reflect eco tier
+    const snap1 = await callDaemonRpc(info1, "hardware.snapshot");
+    expect(snap1.status).toBe(200);
+    const parsedSnap1 = HardwareSnapshotSchema.parse(snap1.body.result);
+    expect(parsedSnap1.recommendedProfile).toBe("eco");
+    expect(parsedSnap1.activeProfile).toBe("eco");
+
+    const status1 = await callDaemonRpc(info1, "daemon.status");
+    expect(DaemonStatusSchema.parse(status1.body.result).activeProfile).toBe("eco");
+
+    // Override activeProfile via hardware.setProfile
+    const setRes = await callDaemonRpc(info1, "hardware.setProfile", { profile: "balanced" });
+    expect(setRes.status).toBe(200);
+    const parsedSet = HardwareSnapshotSchema.parse(setRes.body.result);
+    expect(parsedSet.recommendedProfile).toBe("eco");
+    expect(parsedSet.activeProfile).toBe("balanced");
+    expect(parsedSet.ramCapsMb).toEqual({
+      appTarget: 220,
+      appHardMax: 320,
+      ideTarget: 650,
+      ideHardMax: 900,
+    });
+
+    const statusAfterSet = await callDaemonRpc(info1, "daemon.status");
+    expect(DaemonStatusSchema.parse(statusAfterSet.body.result).activeProfile).toBe("balanced");
+
+    // Register multi-repo projects (including Windows/POSIX variants)
+    const regA = await callDaemonRpc(info1, "projects.register", {
+      path: "C:\\Users\\José\\Mi Proyecto\\",
+    });
+    expect(regA.status).toBe(200);
+    const projA = ProjectSchema.parse(regA.body.result);
+    expect(projA.path).toBe("C:/Users/José/Mi Proyecto");
+    expect(projA.name).toBe("Mi Proyecto");
+
+    const regADup = await callDaemonRpc(info1, "projects.register", {
+      path: "C:/Users/José/Mi Proyecto",
+    });
+    const projADup = ProjectSchema.parse(regADup.body.result);
+    expect(projADup.id).toBe(projA.id);
+
+    const regB = await callDaemonRpc(info1, "projects.register", {
+      path: "/tmp/repo-beta",
+      name: "Repo Beta",
+    });
+    const projB = ProjectSchema.parse(regB.body.result);
+    expect(projB.name).toBe("Repo Beta");
+
+    const list1 = await callDaemonRpc<unknown[]>(info1, "projects.list");
+    expect(list1.body.result).toHaveLength(2);
+
+    // Stop daemon cleanly (closes SQLite DB) and restart a fresh server pointing to same dbPath
+    await srv1.stop();
+    activeServer = null;
+
+    const srv2 = createDaemonServer({
+      runDir,
+      dbPath,
+      hardwareProbe: {
+        totalRamMb: 8192,
+        freeRamMb: 3500,
+        cpuCores: 8,
+        gpuBackend: "cpu",
+      },
+    });
+    activeServer = srv2;
+    const info2 = await srv2.start();
+
+    const snap2 = await callDaemonRpc(info2, "hardware.snapshot");
+    expect(HardwareSnapshotSchema.parse(snap2.body.result).activeProfile).toBe("balanced");
+    const status2 = await callDaemonRpc(info2, "daemon.status");
+    expect(DaemonStatusSchema.parse(status2.body.result).activeProfile).toBe("balanced");
+
+    const list2 = await callDaemonRpc<unknown[]>(info2, "projects.list");
+    expect(list2.body.result).toHaveLength(2);
+
+    // Also verify WebSocket /ws answers projects.list
+    const wsProjects = await new Promise<{ result?: unknown[] }>((resolve, reject) => {
+      const ws = new WebSocket(`ws://${info2.host}:${info2.port}/ws`, {
+        headers: { Authorization: `Bearer ${info2.token}` },
+      });
+      ws.on("open", () =>
+        ws.send(
+          JSON.stringify({ jsonrpc: "2.0", id: "ws-list", method: "projects.list", params: {} }),
+        ),
+      );
+      ws.on("message", (buf) => {
+        ws.close();
+        resolve(JSON.parse(buf.toString()) as { result?: unknown[] });
+      });
+      ws.on("error", reject);
+    });
+    expect(wsProjects.result).toHaveLength(2);
+
+    // Remove project A and verify across projects.list
+    const rmA = await callDaemonRpc<{ removed: boolean }>(info2, "projects.remove", {
+      id: projA.id,
+    });
+    expect(rmA.body.result).toEqual({ removed: true });
+    const rmAAgain = await callDaemonRpc<{ removed: boolean }>(info2, "projects.remove", {
+      id: projA.id,
+    });
+    expect(rmAAgain.body.result).toEqual({ removed: false });
+
+    const listAfterRm = await callDaemonRpc<unknown[]>(info2, "projects.list");
+    expect(listAfterRm.body.result).toHaveLength(1);
+    expect(ProjectSchema.parse(listAfterRm.body.result?.[0]).id).toBe(projB.id);
+  });
+
+  it("returns JSON-RPC INVALID_PARAMS (-32602) on malformed hardware/project RPC parameters", async () => {
+    const runDir = makeTempDir("gaolda-srv-badparams-");
+    activeServer = createDaemonServer({ runDir });
+    const info = await activeServer.start();
+
+    // Verify default dbPath created inside runDir
+    expect(fs.existsSync(path.join(runDir, "gaolda.sqlite"))).toBe(true);
+
+    const badProfile = await callDaemonRpc(info, "hardware.setProfile", { profile: "turbo" });
+    expect(badProfile.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+
+    const badRegEmpty = await callDaemonRpc(info, "projects.register", { path: "" });
+    expect(badRegEmpty.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+
+    const badRegBlank = await callDaemonRpc(info, "projects.register", { path: "   " });
+    expect(badRegBlank.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+
+    const badRegName = await callDaemonRpc(info, "projects.register", {
+      path: "/tmp/ok",
+      name: "",
+    });
+    expect(badRegName.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+
+    const badRemove = await callDaemonRpc(info, "projects.remove", { id: "" });
+    expect(badRemove.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
   });
 });
