@@ -1,4 +1,12 @@
-import type { Locale, StartupMode, ThemeId, UiPreferencesPatch } from "@gaolda/contracts";
+import type {
+  AgentHostStatus,
+  EditorSettings,
+  EditorSettingsPatch,
+  Locale,
+  StartupMode,
+  ThemeId,
+  UiPreferencesPatch,
+} from "@gaolda/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityBar } from "./components/ActivityBar.js";
 import { LazyIdeFrame } from "./components/LazyIdeFrame.js";
@@ -33,6 +41,34 @@ const HIBERNATED_STATUS: IdeHostStatus = {
   pid: null,
 };
 
+const HIBERNATED_AGENT_STATUS: AgentHostStatus = {
+  state: "hibernated",
+  url: null,
+  workspacePath: null,
+  pid: null,
+  engine: "deepseek-harness",
+};
+
+const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
+  "files.autoSave": "afterDelay",
+  "files.autoSaveDelay": 1000,
+  "editor.fontFamily": "'JetBrains Mono', monospace",
+  "editor.fontSize": 13,
+  "editor.fontLigatures": true,
+  "editor.tabSize": 2,
+  "editor.insertSpaces": true,
+  "editor.wordWrap": "on",
+  "editor.formatOnSave": true,
+  "editor.minimap.enabled": true,
+  "editor.lineNumbers": "on",
+  "editor.cursorStyle": "line",
+  "workbench.colorTheme": "Gaolda Dark",
+  "terminal.integrated.fontSize": 12,
+  "terminal.integrated.cursorBlinking": true,
+  "git.autofetch": false,
+  "git.confirmSync": true,
+};
+
 function normalizeIdeStatus(raw: unknown): IdeHostStatus {
   if (typeof raw !== "object" || raw === null) {
     return HIBERNATED_STATUS;
@@ -49,6 +85,102 @@ function normalizeIdeStatus(raw: unknown): IdeHostStatus {
   const workspacePath = typeof obj.workspacePath === "string" ? obj.workspacePath : null;
   const pid = typeof obj.pid === "number" ? obj.pid : null;
   return { state, url, workspacePath, pid };
+}
+
+function normalizeAgentStatus(raw: unknown): AgentHostStatus {
+  if (typeof raw !== "object" || raw === null) {
+    return HIBERNATED_AGENT_STATUS;
+  }
+  const obj = raw as Record<string, unknown>;
+  const state =
+    obj.state === "booting" ||
+    obj.state === "ready" ||
+    obj.state === "stopping" ||
+    obj.state === "hibernated"
+      ? obj.state
+      : "hibernated";
+  const url = typeof obj.url === "string" ? obj.url : null;
+  const workspacePath = typeof obj.workspacePath === "string" ? obj.workspacePath : null;
+  const pid = typeof obj.pid === "number" ? obj.pid : null;
+  return { state, url, workspacePath, pid, engine: "deepseek-harness" };
+}
+
+function mergeEditorSettings(base: EditorSettings, raw: unknown): EditorSettings {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return base;
+  }
+  const obj = raw as Record<string, unknown>;
+  const next: EditorSettings = { ...base };
+  if (
+    obj["files.autoSave"] === "off" ||
+    obj["files.autoSave"] === "afterDelay" ||
+    obj["files.autoSave"] === "onFocusChange" ||
+    obj["files.autoSave"] === "onWindowChange"
+  ) {
+    next["files.autoSave"] = obj["files.autoSave"];
+  }
+  if (typeof obj["files.autoSaveDelay"] === "number") {
+    next["files.autoSaveDelay"] = obj["files.autoSaveDelay"];
+  }
+  if (typeof obj["editor.fontFamily"] === "string" && obj["editor.fontFamily"].length > 0) {
+    next["editor.fontFamily"] = obj["editor.fontFamily"];
+  }
+  if (typeof obj["editor.fontSize"] === "number") {
+    next["editor.fontSize"] = obj["editor.fontSize"];
+  }
+  if (typeof obj["editor.fontLigatures"] === "boolean") {
+    next["editor.fontLigatures"] = obj["editor.fontLigatures"];
+  }
+  if (typeof obj["editor.tabSize"] === "number") {
+    next["editor.tabSize"] = obj["editor.tabSize"];
+  }
+  if (typeof obj["editor.insertSpaces"] === "boolean") {
+    next["editor.insertSpaces"] = obj["editor.insertSpaces"];
+  }
+  if (
+    obj["editor.wordWrap"] === "off" ||
+    obj["editor.wordWrap"] === "on" ||
+    obj["editor.wordWrap"] === "wordWrapColumn" ||
+    obj["editor.wordWrap"] === "bounded"
+  ) {
+    next["editor.wordWrap"] = obj["editor.wordWrap"];
+  }
+  if (typeof obj["editor.formatOnSave"] === "boolean") {
+    next["editor.formatOnSave"] = obj["editor.formatOnSave"];
+  }
+  if (typeof obj["editor.minimap.enabled"] === "boolean") {
+    next["editor.minimap.enabled"] = obj["editor.minimap.enabled"];
+  }
+  if (
+    obj["editor.lineNumbers"] === "on" ||
+    obj["editor.lineNumbers"] === "off" ||
+    obj["editor.lineNumbers"] === "relative"
+  ) {
+    next["editor.lineNumbers"] = obj["editor.lineNumbers"];
+  }
+  if (
+    obj["editor.cursorStyle"] === "line" ||
+    obj["editor.cursorStyle"] === "block" ||
+    obj["editor.cursorStyle"] === "underline"
+  ) {
+    next["editor.cursorStyle"] = obj["editor.cursorStyle"];
+  }
+  if (typeof obj["workbench.colorTheme"] === "string" && obj["workbench.colorTheme"].length > 0) {
+    next["workbench.colorTheme"] = obj["workbench.colorTheme"];
+  }
+  if (typeof obj["terminal.integrated.fontSize"] === "number") {
+    next["terminal.integrated.fontSize"] = obj["terminal.integrated.fontSize"];
+  }
+  if (typeof obj["terminal.integrated.cursorBlinking"] === "boolean") {
+    next["terminal.integrated.cursorBlinking"] = obj["terminal.integrated.cursorBlinking"];
+  }
+  if (typeof obj["git.autofetch"] === "boolean") {
+    next["git.autofetch"] = obj["git.autofetch"];
+  }
+  if (typeof obj["git.confirmSync"] === "boolean") {
+    next["git.confirmSync"] = obj["git.confirmSync"];
+  }
+  return next;
 }
 
 function isHardwareSnapshot(raw: unknown): raw is HardwareSnapshot {
@@ -109,6 +241,7 @@ export function App({
   const [theme, setTheme] = useState<ThemeId>(initialTheme ?? "gaolda-dark");
   const [startupMode, setStartupMode] = useState<StartupMode>(initialMode ?? "ide");
   const [offlineMode, setOfflineMode] = useState<boolean>(false);
+  const [editorSettings, setEditorSettings] = useState<EditorSettings>(DEFAULT_EDITOR_SETTINGS);
 
   const [mode, setMode] = useState<WorkbenchMode>(initialMode ?? "ide");
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
@@ -119,11 +252,14 @@ export function App({
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [ideStatus, setIdeStatus] = useState<IdeHostStatus>(HIBERNATED_STATUS);
+  const [agentStatus, setAgentStatus] = useState<AgentHostStatus>(HIBERNATED_AGENT_STATUS);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const ideMutationSeqRef = useRef(0);
+  const agentMutationSeqRef = useRef(0);
   const settingsSeqRef = useRef(0);
+  const editorSettingsSeqRef = useRef(0);
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
 
@@ -155,12 +291,16 @@ export function App({
     let active = true;
 
     async function hydrate(): Promise<void> {
-      const hydrateSeq = ideMutationSeqRef.current;
-      const [hwRes, projRes, ideRes, settingsRes] = await Promise.allSettled([
+      const hydrateIdeSeq = ideMutationSeqRef.current;
+      const hydrateAgentSeq = agentMutationSeqRef.current;
+      const hydrateEdSeq = editorSettingsSeqRef.current;
+      const [hwRes, projRes, ideRes, agentRes, settingsRes, editorRes] = await Promise.allSettled([
         client.call("hardware.snapshot", {}),
         client.call("projects.list", {}),
         client.call("ide.status", {}),
+        client.call("agent.status", {}),
         client.call("settings.get", {}),
+        client.call("editorSettings.get", {}),
       ]);
 
       if (!active) return;
@@ -194,6 +334,10 @@ export function App({
         }
       }
 
+      if (editorRes.status === "fulfilled" && editorSettingsSeqRef.current === hydrateEdSeq) {
+        setEditorSettings((prev) => mergeEditorSettings(prev, editorRes.value));
+      }
+
       if (hwRes.status === "fulfilled" && isHardwareSnapshot(hwRes.value)) {
         setHardware(hwRes.value);
       } else if (hwRes.status === "rejected") {
@@ -218,8 +362,12 @@ export function App({
         );
       }
 
-      if (ideRes.status === "fulfilled" && ideMutationSeqRef.current === hydrateSeq) {
+      if (ideRes.status === "fulfilled" && ideMutationSeqRef.current === hydrateIdeSeq) {
         setIdeStatus(normalizeIdeStatus(ideRes.value));
+      }
+
+      if (agentRes.status === "fulfilled" && agentMutationSeqRef.current === hydrateAgentSeq) {
+        setAgentStatus(normalizeAgentStatus(agentRes.value));
       }
     }
 
@@ -228,6 +376,8 @@ export function App({
     const unsubscribe = client.onEvent((event) => {
       if (event.method === "ide.status") {
         setIdeStatus(normalizeIdeStatus(event.params));
+      } else if (event.method === "agent.status") {
+        setAgentStatus(normalizeAgentStatus(event.params));
       }
     });
 
@@ -251,7 +401,7 @@ export function App({
         return;
       }
 
-      if (event.shiftKey && key === "j") {
+      if ((!event.shiftKey && key === ",") || (event.shiftKey && key === "j")) {
         event.preventDefault();
         setSettingsOpen((prev) => !prev);
       }
@@ -262,6 +412,37 @@ export function App({
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, []);
+
+  useEffect(() => {
+    const agentUrl = agentStatus.url;
+    if (!agentUrl) return;
+    let allowedOrigin: string;
+    try {
+      allowedOrigin = new URL(agentUrl).origin;
+    } catch {
+      return;
+    }
+
+    function handleIframeShortcut(event: MessageEvent): void {
+      if (event.origin !== allowedOrigin) return;
+      const data = event.data as { type?: unknown; action?: unknown } | null;
+      if (!data || typeof data !== "object" || data.type !== "gaolda:shortcut") {
+        return;
+      }
+      if (data.action === "toggle-settings") {
+        setSettingsOpen((prev) => !prev);
+      } else if (data.action === "toggle-mode") {
+        setSettingsOpen(false);
+        userModifiedPrefsRef.current.mode = true;
+        setMode((prev) => (prev === "ide" ? "app" : "ide"));
+      }
+    }
+
+    window.addEventListener("message", handleIframeShortcut);
+    return () => {
+      window.removeEventListener("message", handleIframeShortcut);
+    };
+  }, [agentStatus.url]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null,
@@ -278,6 +459,10 @@ export function App({
       if (patch.theme !== undefined) {
         userModifiedPrefsRef.current.theme = true;
         setTheme(patch.theme);
+        setEditorSettings((prev) => ({
+          ...prev,
+          "workbench.colorTheme": patch.theme === "gaolda-light" ? "Gaolda Light" : "Gaolda Dark",
+        }));
       }
       if (patch.startupMode !== undefined) {
         userModifiedPrefsRef.current.startupMode = true;
@@ -297,6 +482,23 @@ export function App({
           if (parsed.theme !== undefined) setTheme(parsed.theme);
           if (parsed.startupMode !== undefined) setStartupMode(parsed.startupMode);
           if (parsed.offlineMode !== undefined) setOfflineMode(parsed.offlineMode);
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [client],
+  );
+
+  const persistEditorSettings = useCallback(
+    async (patch: EditorSettingsPatch): Promise<void> => {
+      const seq = ++editorSettingsSeqRef.current;
+      setEditorSettings((prev) => mergeEditorSettings(prev, patch));
+      setErrorMessage(null);
+      try {
+        const updated = await client.call("editorSettings.set", patch as Record<string, unknown>);
+        if (seq === editorSettingsSeqRef.current) {
+          setEditorSettings((prev) => mergeEditorSettings(prev, updated));
         }
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -450,6 +652,62 @@ export function App({
     }
   }, [client]);
 
+  const handleEnsureAgent = useCallback(
+    async (projectId?: string) => {
+      const seq = ++agentMutationSeqRef.current;
+      setErrorMessage(null);
+      const targetProject = projectId
+        ? projectsRef.current.find((p) => p.id === projectId)
+        : projectsRef.current[0];
+      setAgentStatus({
+        state: "booting",
+        url: null,
+        workspacePath: targetProject?.path ?? null,
+        pid: null,
+        engine: "deepseek-harness",
+      });
+      try {
+        const params: Record<string, unknown> = projectId ? { projectId } : {};
+        const nextStatus = await client.call("agent.ensure", params);
+        if (agentMutationSeqRef.current === seq) {
+          setAgentStatus(normalizeAgentStatus(nextStatus));
+        }
+      } catch (err) {
+        if (agentMutationSeqRef.current === seq) {
+          try {
+            const refreshed = await client.call("agent.status", {});
+            if (agentMutationSeqRef.current === seq) {
+              setAgentStatus(normalizeAgentStatus(refreshed));
+            }
+          } catch {
+            if (agentMutationSeqRef.current === seq) {
+              setAgentStatus(HIBERNATED_AGENT_STATUS);
+            }
+          }
+        }
+        throw err;
+      }
+    },
+    [client],
+  );
+
+  const handleHibernateAgent = useCallback(async () => {
+    const seq = ++agentMutationSeqRef.current;
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const nextStatus = await client.call("agent.hibernate", {});
+      if (agentMutationSeqRef.current === seq) {
+        setAgentStatus(normalizeAgentStatus(nextStatus));
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }, [client]);
+
   const handleSelectMode = useCallback((nextMode: WorkbenchMode) => {
     userModifiedPrefsRef.current.mode = true;
     setSettingsOpen(false);
@@ -514,6 +772,8 @@ export function App({
               theme={theme}
               startupMode={startupMode}
               offlineMode={offlineMode}
+              editorSettings={editorSettings}
+              agentStatus={agentStatus}
               onChangeLocale={(nextLocale) => persistPreferences({ locale: nextLocale })}
               onChangeTheme={(nextTheme) => persistPreferences({ theme: nextTheme })}
               onChangeStartupMode={(nextStartup) =>
@@ -522,6 +782,9 @@ export function App({
               onChangeOfflineMode={(nextOffline) =>
                 persistPreferences({ offlineMode: nextOffline })
               }
+              onChangeEditorSettings={persistEditorSettings}
+              onWakeAgent={() => handleEnsureAgent(activeProject?.id)}
+              onHibernateAgent={handleHibernateAgent}
               hardware={hardware}
               busy={busy}
               errorMessage={errorMessage}
@@ -534,6 +797,7 @@ export function App({
               projects={projects}
               activeProjectId={activeProject?.id ?? null}
               ideStatus={ideStatus}
+              agentStatus={agentStatus}
               hardware={hardware}
               offlineMode={offlineMode}
               sidebarVisible={sidebarVisible}
@@ -544,6 +808,8 @@ export function App({
               onRegisterProject={handleRegisterProject}
               onRemoveProject={handleRemoveProject}
               onHibernateIde={handleHibernateIde}
+              onEnsureAgent={handleEnsureAgent}
+              onHibernateAgent={handleHibernateAgent}
               onOpenSettings={handleOpenSettings}
               pickFolder={effectivePickFolder}
               messages={messages}
@@ -570,6 +836,7 @@ export function App({
 
       <StatusBar
         ideStatus={ideStatus}
+        agentStatus={agentStatus}
         hardware={hardware}
         offlineMode={offlineMode}
         busy={busy}

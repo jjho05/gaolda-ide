@@ -1,8 +1,23 @@
-import type { Locale, StartupMode, ThemeId } from "@gaolda/contracts";
+import type {
+  AgentHostStatus,
+  EditorSettings,
+  EditorSettingsPatch,
+  Locale,
+  StartupMode,
+  ThemeId,
+} from "@gaolda/contracts";
+import { useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type { HardwareSnapshot, ResourceProfile } from "../services/daemonClient.js";
 
-export type SettingsSection = "general" | "modelos" | "rendimiento" | "privacidad";
+export type SettingsSection =
+  | "general"
+  | "editor"
+  | "files"
+  | "modelos"
+  | "agentes"
+  | "rendimiento"
+  | "privacidad";
 
 export interface SettingsViewProps {
   activeSection: SettingsSection;
@@ -12,10 +27,15 @@ export interface SettingsViewProps {
   theme: ThemeId;
   startupMode: StartupMode;
   offlineMode: boolean;
+  editorSettings: EditorSettings;
+  agentStatus: AgentHostStatus;
   onChangeLocale: (locale: Locale) => Promise<void>;
   onChangeTheme: (theme: ThemeId) => Promise<void>;
   onChangeStartupMode: (mode: StartupMode) => Promise<void>;
   onChangeOfflineMode: (offline: boolean) => Promise<void>;
+  onChangeEditorSettings: (patch: EditorSettingsPatch) => Promise<void>;
+  onWakeAgent: () => Promise<void>;
+  onHibernateAgent: () => Promise<void>;
   hardware: HardwareSnapshot | null;
   busy: boolean;
   errorMessage: string | null;
@@ -48,6 +68,12 @@ const PROFILE_SPECS: ReadonlyArray<ProfileSpec> = [
   },
 ];
 
+function matchesQuery(query: string, ...fields: string[]): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return fields.some((field) => field.toLowerCase().includes(q));
+}
+
 export function SettingsView({
   activeSection,
   onSelectSection,
@@ -56,10 +82,15 @@ export function SettingsView({
   theme,
   startupMode,
   offlineMode,
+  editorSettings,
+  agentStatus,
   onChangeLocale,
   onChangeTheme,
   onChangeStartupMode,
   onChangeOfflineMode,
+  onChangeEditorSettings,
+  onWakeAgent,
+  onHibernateAgent,
   hardware,
   busy,
   errorMessage,
@@ -67,14 +98,21 @@ export function SettingsView({
   onRefreshHardware,
   messages,
 }: SettingsViewProps) {
-  const categories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
-    { id: "general", label: messages.settings.categories.general },
-    { id: "modelos", label: messages.settings.categories.modelos },
-    { id: "rendimiento", label: messages.settings.categories.rendimiento },
-    { id: "privacidad", label: messages.settings.categories.privacidad },
+  const [searchQuery, setSearchQuery] = useState("");
+  const t = messages.settings;
+
+  const editorCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
+    { id: "general", label: t.categories.general },
+    { id: "editor", label: t.categories.editor },
+    { id: "files", label: t.categories.files },
   ];
 
-  const t = messages.settings;
+  const gaoldaCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
+    { id: "modelos", label: t.categories.modelos },
+    { id: "agentes", label: t.categories.agentes },
+    { id: "rendimiento", label: t.categories.rendimiento },
+    { id: "privacidad", label: t.categories.privacidad },
+  ];
 
   function getProfileTarget(profile: ResourceProfile): string {
     if (profile === "eco") return t.rendimiento.ecoTarget;
@@ -94,13 +132,106 @@ export function SettingsView({
     return t.rendimiento.usePerformance;
   }
 
+  const isSearching = searchQuery.trim().length > 0;
+  const showGeneral = isSearching || activeSection === "general";
+  const showEditor = isSearching || activeSection === "editor";
+  const showFiles = isSearching || activeSection === "files";
+  const showModelos = !isSearching && activeSection === "modelos";
+  const showAgentes = !isSearching && activeSection === "agentes";
+  const showRendimiento = !isSearching && activeSection === "rendimiento";
+  const showPrivacidad = isSearching || activeSection === "privacidad";
+
+  const showAutoSave = matchesQuery(
+    searchQuery,
+    "files.autoSave",
+    t.files.autoSaveLabel,
+    t.files.autoSaveDesc,
+  );
+  const showFontFamily = matchesQuery(
+    searchQuery,
+    "editor.fontFamily",
+    t.editor.fontFamilyLabel,
+    t.editor.fontFamilyDesc,
+  );
+  const showFontSize = matchesQuery(
+    searchQuery,
+    "editor.fontSize",
+    t.editor.fontSizeLabel,
+    t.editor.fontSizeDesc,
+  );
+  const showFontLigatures = matchesQuery(
+    searchQuery,
+    "editor.fontLigatures",
+    t.editor.fontLigaturesLabel,
+  );
+  const showTabSize = matchesQuery(
+    searchQuery,
+    "editor.tabSize",
+    t.editor.tabSizeLabel,
+    t.editor.tabSizeDesc,
+  );
+  const showInsertSpaces = matchesQuery(
+    searchQuery,
+    "editor.insertSpaces",
+    t.editor.insertSpacesLabel,
+  );
+  const showWordWrap = matchesQuery(
+    searchQuery,
+    "editor.wordWrap",
+    t.editor.wordWrapLabel,
+    t.editor.wordWrapDesc,
+  );
+  const showFormatOnSave = matchesQuery(
+    searchQuery,
+    "editor.formatOnSave",
+    t.editor.formatOnSaveLabel,
+  );
+  const showMinimap = matchesQuery(
+    searchQuery,
+    "editor.minimap.enabled",
+    t.editor.minimapLabel,
+    t.editor.minimapDesc,
+  );
+  const showLineNumbers = matchesQuery(
+    searchQuery,
+    "editor.lineNumbers",
+    t.editor.lineNumbersLabel,
+  );
+  const showCursorStyle = matchesQuery(
+    searchQuery,
+    "editor.cursorStyle",
+    t.editor.cursorStyleLabel,
+  );
+  const showLocale = matchesQuery(
+    searchQuery,
+    "gaolda.locale",
+    "idioma",
+    "language",
+    t.general.localeLabel,
+  );
+  const showTheme = matchesQuery(
+    searchQuery,
+    "workbench.colorTheme",
+    "tema",
+    "theme",
+    t.general.themeLabel,
+  );
+  const showStartup = matchesQuery(searchQuery, "gaolda.startupMode", t.general.startupModeLabel);
+  const showOffline = matchesQuery(
+    searchQuery,
+    "gaolda.offlineMode",
+    "offline",
+    "feria",
+    t.privacidad.offlineLabel,
+  );
+
   return (
     <section className="gaolda-settings-layout" aria-label={t.regionLabel}>
       <aside className="gaolda-settings-sidebar">
         <div className="gaolda-settings-sidebar-head">
           <div className="gaolda-settings-brand">
             <span className="gaolda-pane-heading">{t.heading}</span>
-            <kbd className="gaolda-kbd">⇧⌘J</kbd>
+            <kbd className="gaolda-kbd">⌘,</kbd>
           </div>
           <button
             type="button"
@@ -114,15 +245,38 @@ export function SettingsView({
         </div>
 
         <nav className="gaolda-settings-nav" aria-label={t.regionLabel}>
-          {categories.map((cat) => {
-            const active = activeSection === cat.id;
+          <div className="gaolda-settings-group-label">{t.groups.editorWorkbench}</div>
+          {editorCategories.map((cat) => {
+            const active = !isSearching && activeSection === cat.id;
             return (
               <button
                 key={cat.id}
                 type="button"
                 className={`gaolda-settings-nav-item ${active ? "gaolda-settings-nav-item--active" : ""}`}
                 aria-current={active ? "page" : undefined}
-                onClick={() => onSelectSection(cat.id)}
+                onClick={() => {
+                  setSearchQuery("");
+                  onSelectSection(cat.id);
+                }}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
+
+          <div className="gaolda-settings-group-label">{t.groups.gaoldaAi}</div>
+          {gaoldaCategories.map((cat) => {
+            const active = !isSearching && activeSection === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                className={`gaolda-settings-nav-item ${active ? "gaolda-settings-nav-item--active" : ""}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => {
+                  setSearchQuery("");
+                  onSelectSection(cat.id);
+                }}
               >
                 {cat.label}
               </button>
@@ -132,13 +286,25 @@ export function SettingsView({
       </aside>
 
       <div className="gaolda-settings-content">
+        <div className="gaolda-settings-searchbar">
+          <input
+            type="search"
+            className="gaolda-input gaolda-settings-search-input"
+            aria-label={t.searchPlaceholder}
+            placeholder={t.searchPlaceholder}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <span className="gaolda-badge">{t.syncedBadge}</span>
+        </div>
+
         {errorMessage && (
           <div className="gaolda-banner-error" role="alert">
             {errorMessage}
           </div>
         )}
 
-        {activeSection === "general" && (
+        {showGeneral && (
           <div className="gaolda-settings-panel">
             <header className="gaolda-settings-header">
               <div>
@@ -148,90 +314,715 @@ export function SettingsView({
             </header>
 
             <div className="gaolda-settings-rows">
-              <div className="gaolda-setting-row">
-                <div className="gaolda-setting-meta">
-                  <label htmlFor="gaolda-setting-locale" className="gaolda-setting-label">
-                    {t.general.localeLabel}
-                  </label>
-                  <p className="gaolda-setting-desc">{t.general.localeDesc}</p>
+              {showLocale && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-setting-locale" className="gaolda-setting-label">
+                      {t.general.localeLabel}{" "}
+                      <span className="gaolda-setting-key">gaolda.locale</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.general.localeDesc}</p>
+                  </div>
+                  <select
+                    id="gaolda-setting-locale"
+                    className="gaolda-select"
+                    value={locale}
+                    onChange={(e) => {
+                      const next = e.target.value === "en" ? "en" : "es";
+                      void onChangeLocale(next);
+                    }}
+                  >
+                    <option value="es">{t.general.localeEs}</option>
+                    <option value="en">{t.general.localeEn}</option>
+                  </select>
                 </div>
-                <select
-                  id="gaolda-setting-locale"
-                  className="gaolda-select"
-                  value={locale}
-                  onChange={(e) => {
-                    const next = e.target.value === "en" ? "en" : "es";
-                    void onChangeLocale(next);
-                  }}
-                >
-                  <option value="es">{t.general.localeEs}</option>
-                  <option value="en">{t.general.localeEn}</option>
-                </select>
-              </div>
+              )}
 
-              <div className="gaolda-setting-row">
-                <div className="gaolda-setting-meta">
-                  <label htmlFor="gaolda-setting-theme" className="gaolda-setting-label">
-                    {t.general.themeLabel}
-                  </label>
-                  <p className="gaolda-setting-desc">{t.general.themeDesc}</p>
+              {showTheme && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-setting-theme" className="gaolda-setting-label">
+                      {t.general.themeLabel}{" "}
+                      <span className="gaolda-setting-key">workbench.colorTheme</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.general.themeDesc}</p>
+                  </div>
+                  <select
+                    id="gaolda-setting-theme"
+                    className="gaolda-select"
+                    value={theme}
+                    onChange={(e) => {
+                      const next =
+                        e.target.value === "gaolda-light" ? "gaolda-light" : "gaolda-dark";
+                      void onChangeTheme(next);
+                    }}
+                  >
+                    <option value="gaolda-dark">{t.general.themeDark}</option>
+                    <option value="gaolda-light">{t.general.themeLight}</option>
+                  </select>
                 </div>
-                <select
-                  id="gaolda-setting-theme"
-                  className="gaolda-select"
-                  value={theme}
-                  onChange={(e) => {
-                    const next = e.target.value === "gaolda-light" ? "gaolda-light" : "gaolda-dark";
-                    void onChangeTheme(next);
-                  }}
-                >
-                  <option value="gaolda-dark">{t.general.themeDark}</option>
-                  <option value="gaolda-light">{t.general.themeLight}</option>
-                </select>
-              </div>
+              )}
 
-              <div className="gaolda-setting-row">
-                <div className="gaolda-setting-meta">
-                  <label htmlFor="gaolda-setting-startup" className="gaolda-setting-label">
-                    {t.general.startupModeLabel}
-                  </label>
-                  <p className="gaolda-setting-desc">{t.general.startupModeDesc}</p>
+              {showStartup && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-setting-startup" className="gaolda-setting-label">
+                      {t.general.startupModeLabel}{" "}
+                      <span className="gaolda-setting-key">gaolda.startupMode</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.general.startupModeDesc}</p>
+                  </div>
+                  <select
+                    id="gaolda-setting-startup"
+                    className="gaolda-select"
+                    value={startupMode}
+                    onChange={(e) => {
+                      const next = e.target.value === "app" ? "app" : "ide";
+                      void onChangeStartupMode(next);
+                    }}
+                  >
+                    <option value="ide">{t.general.startupIde}</option>
+                    <option value="app">{t.general.startupApp}</option>
+                  </select>
                 </div>
-                <select
-                  id="gaolda-setting-startup"
-                  className="gaolda-select"
-                  value={startupMode}
-                  onChange={(e) => {
-                    const next = e.target.value === "app" ? "app" : "ide";
-                    void onChangeStartupMode(next);
-                  }}
-                >
-                  <option value="ide">{t.general.startupIde}</option>
-                  <option value="app">{t.general.startupApp}</option>
-                </select>
-              </div>
+              )}
 
-              <div className="gaolda-setting-row">
-                <div className="gaolda-setting-meta">
-                  <span className="gaolda-setting-label">{t.general.editorSettingsTitle}</span>
-                  <p className="gaolda-setting-desc">{t.general.editorSettingsDesc}</p>
-                </div>
-                <div className="gaolda-shortcut-badges">
-                  <span className="gaolda-shortcut-chip">
-                    <span>{t.general.editorSettingsShortcutLabel}</span>
-                    <kbd className="gaolda-kbd">⌘,</kbd>
-                  </span>
-                  <span className="gaolda-shortcut-chip">
-                    <span>{t.general.keybindingsShortcutLabel}</span>
-                    <kbd className="gaolda-kbd">⌘K ⌘S</kbd>
-                  </span>
-                </div>
-              </div>
+              {!isSearching && (
+                <>
+                  <div className="gaolda-settings-subhead">
+                    <h2 className="gaolda-section-heading">{t.general.commonEditorHeading}</h2>
+                    <p className="gaolda-setting-desc">{t.general.commonEditorSubtitle}</p>
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <label htmlFor="gaolda-common-autosave" className="gaolda-setting-label">
+                        {t.files.autoSaveLabel}{" "}
+                        <span className="gaolda-setting-key">files.autoSave</span>
+                      </label>
+                      <p className="gaolda-setting-desc">{t.files.autoSaveDesc}</p>
+                    </div>
+                    <select
+                      id="gaolda-common-autosave"
+                      className="gaolda-select"
+                      value={editorSettings["files.autoSave"]}
+                      onChange={(e) =>
+                        void onChangeEditorSettings({
+                          "files.autoSave": e.target.value as EditorSettings["files.autoSave"],
+                        })
+                      }
+                    >
+                      <option value="off">off</option>
+                      <option value="afterDelay">afterDelay</option>
+                      <option value="onFocusChange">onFocusChange</option>
+                      <option value="onWindowChange">onWindowChange</option>
+                    </select>
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <label htmlFor="gaolda-common-fontsize" className="gaolda-setting-label">
+                        {t.editor.fontSizeLabel}{" "}
+                        <span className="gaolda-setting-key">editor.fontSize</span>
+                      </label>
+                      <p className="gaolda-setting-desc">{t.editor.fontSizeDesc}</p>
+                    </div>
+                    <input
+                      id="gaolda-common-fontsize"
+                      type="number"
+                      min={8}
+                      max={36}
+                      className="gaolda-input gaolda-input--number"
+                      value={editorSettings["editor.fontSize"]}
+                      onChange={(e) => {
+                        const val = Number.parseInt(e.target.value, 10);
+                        if (Number.isInteger(val) && val >= 8 && val <= 36) {
+                          void onChangeEditorSettings({ "editor.fontSize": val });
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <label htmlFor="gaolda-common-tabsize" className="gaolda-setting-label">
+                        {t.editor.tabSizeLabel}{" "}
+                        <span className="gaolda-setting-key">editor.tabSize</span>
+                      </label>
+                      <p className="gaolda-setting-desc">{t.editor.tabSizeDesc}</p>
+                    </div>
+                    <select
+                      id="gaolda-common-tabsize"
+                      className="gaolda-select"
+                      value={editorSettings["editor.tabSize"]}
+                      onChange={(e) =>
+                        void onChangeEditorSettings({
+                          "editor.tabSize": Number.parseInt(e.target.value, 10),
+                        })
+                      }
+                    >
+                      <option value={2}>2</option>
+                      <option value={4}>4</option>
+                      <option value={8}>8</option>
+                    </select>
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <label htmlFor="gaolda-common-wordwrap" className="gaolda-setting-label">
+                        {t.editor.wordWrapLabel}{" "}
+                        <span className="gaolda-setting-key">editor.wordWrap</span>
+                      </label>
+                      <p className="gaolda-setting-desc">{t.editor.wordWrapDesc}</p>
+                    </div>
+                    <select
+                      id="gaolda-common-wordwrap"
+                      className="gaolda-select"
+                      value={editorSettings["editor.wordWrap"]}
+                      onChange={(e) =>
+                        void onChangeEditorSettings({
+                          "editor.wordWrap": e.target.value as EditorSettings["editor.wordWrap"],
+                        })
+                      }
+                    >
+                      <option value="off">off</option>
+                      <option value="on">on</option>
+                      <option value="wordWrapColumn">wordWrapColumn</option>
+                      <option value="bounded">bounded</option>
+                    </select>
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <span className="gaolda-setting-label">
+                        {t.editor.formatOnSaveLabel}{" "}
+                        <span className="gaolda-setting-key">editor.formatOnSave</span>
+                      </span>
+                      <p className="gaolda-setting-desc">{t.editor.formatOnSaveDesc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t.editor.formatOnSaveLabel}
+                      aria-checked={editorSettings["editor.formatOnSave"]}
+                      className={`gaolda-switch-btn ${editorSettings["editor.formatOnSave"] ? "gaolda-switch-btn--on" : ""}`}
+                      onClick={() =>
+                        void onChangeEditorSettings({
+                          "editor.formatOnSave": !editorSettings["editor.formatOnSave"],
+                        })
+                      }
+                    >
+                      {editorSettings["editor.formatOnSave"]
+                        ? t.editor.enabledText
+                        : t.editor.disabledText}
+                    </button>
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <span className="gaolda-setting-label">
+                        {t.editor.minimapLabel}{" "}
+                        <span className="gaolda-setting-key">editor.minimap.enabled</span>
+                      </span>
+                      <p className="gaolda-setting-desc">{t.editor.minimapDesc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t.editor.minimapLabel}
+                      aria-checked={editorSettings["editor.minimap.enabled"]}
+                      className={`gaolda-switch-btn ${editorSettings["editor.minimap.enabled"] ? "gaolda-switch-btn--on" : ""}`}
+                      onClick={() =>
+                        void onChangeEditorSettings({
+                          "editor.minimap.enabled": !editorSettings["editor.minimap.enabled"],
+                        })
+                      }
+                    >
+                      {editorSettings["editor.minimap.enabled"]
+                        ? t.editor.enabledText
+                        : t.editor.disabledText}
+                    </button>
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <span className="gaolda-setting-label">
+                        {t.general.keybindingsShortcutLabel}
+                      </span>
+                    </div>
+                    <div className="gaolda-shortcut-badges">
+                      <span className="gaolda-shortcut-chip">
+                        <kbd className="gaolda-kbd">⌘K ⌘S</kbd>
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
 
-        {activeSection === "modelos" && (
+        {showEditor && (
+          <div className="gaolda-settings-panel">
+            {!isSearching && (
+              <header className="gaolda-settings-header">
+                <div>
+                  <h1 className="gaolda-settings-title">{t.editor.title}</h1>
+                  <p className="gaolda-settings-subtitle">{t.editor.subtitle}</p>
+                </div>
+              </header>
+            )}
+
+            <div className="gaolda-settings-rows">
+              {showFontFamily && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-ed-fontfamily" className="gaolda-setting-label">
+                      {t.editor.fontFamilyLabel}{" "}
+                      <span className="gaolda-setting-key">editor.fontFamily</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.editor.fontFamilyDesc}</p>
+                  </div>
+                  <input
+                    id="gaolda-ed-fontfamily"
+                    type="text"
+                    className="gaolda-input gaolda-input--wide"
+                    value={editorSettings["editor.fontFamily"]}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.trim().length > 0) {
+                        void onChangeEditorSettings({ "editor.fontFamily": val });
+                      }
+                    }}
+                  />
+                </div>
+              )}
+
+              {showFontSize && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-ed-fontsize" className="gaolda-setting-label">
+                      {t.editor.fontSizeLabel}{" "}
+                      <span className="gaolda-setting-key">editor.fontSize</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.editor.fontSizeDesc}</p>
+                  </div>
+                  <input
+                    id="gaolda-ed-fontsize"
+                    type="number"
+                    min={8}
+                    max={36}
+                    className="gaolda-input gaolda-input--number"
+                    value={editorSettings["editor.fontSize"]}
+                    onChange={(e) => {
+                      const val = Number.parseInt(e.target.value, 10);
+                      if (Number.isInteger(val) && val >= 8 && val <= 36) {
+                        void onChangeEditorSettings({ "editor.fontSize": val });
+                      }
+                    }}
+                  />
+                </div>
+              )}
+
+              {showFontLigatures && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">
+                      {t.editor.fontLigaturesLabel}{" "}
+                      <span className="gaolda-setting-key">editor.fontLigatures</span>
+                    </span>
+                    <p className="gaolda-setting-desc">{t.editor.fontLigaturesDesc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={t.editor.fontLigaturesLabel}
+                    aria-checked={editorSettings["editor.fontLigatures"]}
+                    className={`gaolda-switch-btn ${editorSettings["editor.fontLigatures"] ? "gaolda-switch-btn--on" : ""}`}
+                    onClick={() =>
+                      void onChangeEditorSettings({
+                        "editor.fontLigatures": !editorSettings["editor.fontLigatures"],
+                      })
+                    }
+                  >
+                    {editorSettings["editor.fontLigatures"]
+                      ? t.editor.enabledText
+                      : t.editor.disabledText}
+                  </button>
+                </div>
+              )}
+
+              {showTabSize && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-ed-tabsize" className="gaolda-setting-label">
+                      {t.editor.tabSizeLabel}{" "}
+                      <span className="gaolda-setting-key">editor.tabSize</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.editor.tabSizeDesc}</p>
+                  </div>
+                  <select
+                    id="gaolda-ed-tabsize"
+                    className="gaolda-select"
+                    value={editorSettings["editor.tabSize"]}
+                    onChange={(e) =>
+                      void onChangeEditorSettings({
+                        "editor.tabSize": Number.parseInt(e.target.value, 10),
+                      })
+                    }
+                  >
+                    <option value={2}>2</option>
+                    <option value={4}>4</option>
+                    <option value={8}>8</option>
+                  </select>
+                </div>
+              )}
+
+              {showInsertSpaces && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">
+                      {t.editor.insertSpacesLabel}{" "}
+                      <span className="gaolda-setting-key">editor.insertSpaces</span>
+                    </span>
+                    <p className="gaolda-setting-desc">{t.editor.insertSpacesDesc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={t.editor.insertSpacesLabel}
+                    aria-checked={editorSettings["editor.insertSpaces"]}
+                    className={`gaolda-switch-btn ${editorSettings["editor.insertSpaces"] ? "gaolda-switch-btn--on" : ""}`}
+                    onClick={() =>
+                      void onChangeEditorSettings({
+                        "editor.insertSpaces": !editorSettings["editor.insertSpaces"],
+                      })
+                    }
+                  >
+                    {editorSettings["editor.insertSpaces"]
+                      ? t.editor.enabledText
+                      : t.editor.disabledText}
+                  </button>
+                </div>
+              )}
+
+              {showWordWrap && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-ed-wordwrap" className="gaolda-setting-label">
+                      {t.editor.wordWrapLabel}{" "}
+                      <span className="gaolda-setting-key">editor.wordWrap</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.editor.wordWrapDesc}</p>
+                  </div>
+                  <select
+                    id="gaolda-ed-wordwrap"
+                    className="gaolda-select"
+                    value={editorSettings["editor.wordWrap"]}
+                    onChange={(e) =>
+                      void onChangeEditorSettings({
+                        "editor.wordWrap": e.target.value as EditorSettings["editor.wordWrap"],
+                      })
+                    }
+                  >
+                    <option value="off">off</option>
+                    <option value="on">on</option>
+                    <option value="wordWrapColumn">wordWrapColumn</option>
+                    <option value="bounded">bounded</option>
+                  </select>
+                </div>
+              )}
+
+              {showFormatOnSave && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">
+                      {t.editor.formatOnSaveLabel}{" "}
+                      <span className="gaolda-setting-key">editor.formatOnSave</span>
+                    </span>
+                    <p className="gaolda-setting-desc">{t.editor.formatOnSaveDesc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={t.editor.formatOnSaveLabel}
+                    aria-checked={editorSettings["editor.formatOnSave"]}
+                    className={`gaolda-switch-btn ${editorSettings["editor.formatOnSave"] ? "gaolda-switch-btn--on" : ""}`}
+                    onClick={() =>
+                      void onChangeEditorSettings({
+                        "editor.formatOnSave": !editorSettings["editor.formatOnSave"],
+                      })
+                    }
+                  >
+                    {editorSettings["editor.formatOnSave"]
+                      ? t.editor.enabledText
+                      : t.editor.disabledText}
+                  </button>
+                </div>
+              )}
+
+              {showMinimap && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">
+                      {t.editor.minimapLabel}{" "}
+                      <span className="gaolda-setting-key">editor.minimap.enabled</span>
+                    </span>
+                    <p className="gaolda-setting-desc">{t.editor.minimapDesc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={t.editor.minimapLabel}
+                    aria-checked={editorSettings["editor.minimap.enabled"]}
+                    className={`gaolda-switch-btn ${editorSettings["editor.minimap.enabled"] ? "gaolda-switch-btn--on" : ""}`}
+                    onClick={() =>
+                      void onChangeEditorSettings({
+                        "editor.minimap.enabled": !editorSettings["editor.minimap.enabled"],
+                      })
+                    }
+                  >
+                    {editorSettings["editor.minimap.enabled"]
+                      ? t.editor.enabledText
+                      : t.editor.disabledText}
+                  </button>
+                </div>
+              )}
+
+              {showLineNumbers && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-ed-linenumbers" className="gaolda-setting-label">
+                      {t.editor.lineNumbersLabel}{" "}
+                      <span className="gaolda-setting-key">editor.lineNumbers</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.editor.lineNumbersDesc}</p>
+                  </div>
+                  <select
+                    id="gaolda-ed-linenumbers"
+                    className="gaolda-select"
+                    value={editorSettings["editor.lineNumbers"]}
+                    onChange={(e) =>
+                      void onChangeEditorSettings({
+                        "editor.lineNumbers": e.target
+                          .value as EditorSettings["editor.lineNumbers"],
+                      })
+                    }
+                  >
+                    <option value="on">on</option>
+                    <option value="relative">relative</option>
+                    <option value="off">off</option>
+                  </select>
+                </div>
+              )}
+
+              {showCursorStyle && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-ed-cursor" className="gaolda-setting-label">
+                      {t.editor.cursorStyleLabel}{" "}
+                      <span className="gaolda-setting-key">editor.cursorStyle</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.editor.cursorStyleDesc}</p>
+                  </div>
+                  <select
+                    id="gaolda-ed-cursor"
+                    className="gaolda-select"
+                    value={editorSettings["editor.cursorStyle"]}
+                    onChange={(e) =>
+                      void onChangeEditorSettings({
+                        "editor.cursorStyle": e.target
+                          .value as EditorSettings["editor.cursorStyle"],
+                      })
+                    }
+                  >
+                    <option value="line">line</option>
+                    <option value="block">block</option>
+                    <option value="underline">underline</option>
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {showFiles && (
+          <div className="gaolda-settings-panel">
+            {!isSearching && (
+              <header className="gaolda-settings-header">
+                <div>
+                  <h1 className="gaolda-settings-title">{t.files.title}</h1>
+                  <p className="gaolda-settings-subtitle">{t.files.subtitle}</p>
+                </div>
+              </header>
+            )}
+
+            <div className="gaolda-settings-rows">
+              {showAutoSave && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <label htmlFor="gaolda-files-autosave" className="gaolda-setting-label">
+                      {t.files.autoSaveLabel}{" "}
+                      <span className="gaolda-setting-key">files.autoSave</span>
+                    </label>
+                    <p className="gaolda-setting-desc">{t.files.autoSaveDesc}</p>
+                  </div>
+                  <select
+                    id="gaolda-files-autosave"
+                    className="gaolda-select"
+                    value={editorSettings["files.autoSave"]}
+                    onChange={(e) =>
+                      void onChangeEditorSettings({
+                        "files.autoSave": e.target.value as EditorSettings["files.autoSave"],
+                      })
+                    }
+                  >
+                    <option value="off">off</option>
+                    <option value="afterDelay">afterDelay</option>
+                    <option value="onFocusChange">onFocusChange</option>
+                    <option value="onWindowChange">onWindowChange</option>
+                  </select>
+                </div>
+              )}
+
+              {!isSearching && (
+                <>
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <label htmlFor="gaolda-files-delay" className="gaolda-setting-label">
+                        {t.files.autoSaveDelayLabel}{" "}
+                        <span className="gaolda-setting-key">files.autoSaveDelay</span>
+                      </label>
+                      <p className="gaolda-setting-desc">{t.files.autoSaveDelayDesc}</p>
+                    </div>
+                    <input
+                      id="gaolda-files-delay"
+                      type="number"
+                      min={100}
+                      max={60000}
+                      step={100}
+                      className="gaolda-input gaolda-input--number"
+                      value={editorSettings["files.autoSaveDelay"]}
+                      onChange={(e) => {
+                        const val = Number.parseInt(e.target.value, 10);
+                        if (Number.isInteger(val) && val >= 100 && val <= 60000) {
+                          void onChangeEditorSettings({ "files.autoSaveDelay": val });
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <label htmlFor="gaolda-term-fontsize" className="gaolda-setting-label">
+                        {t.files.terminalFontSizeLabel}{" "}
+                        <span className="gaolda-setting-key">terminal.integrated.fontSize</span>
+                      </label>
+                      <p className="gaolda-setting-desc">{t.files.terminalFontSizeDesc}</p>
+                    </div>
+                    <input
+                      id="gaolda-term-fontsize"
+                      type="number"
+                      min={8}
+                      max={32}
+                      className="gaolda-input gaolda-input--number"
+                      value={editorSettings["terminal.integrated.fontSize"]}
+                      onChange={(e) => {
+                        const val = Number.parseInt(e.target.value, 10);
+                        if (Number.isInteger(val) && val >= 8 && val <= 32) {
+                          void onChangeEditorSettings({ "terminal.integrated.fontSize": val });
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <span className="gaolda-setting-label">
+                        {t.files.terminalBlinkLabel}{" "}
+                        <span className="gaolda-setting-key">
+                          terminal.integrated.cursorBlinking
+                        </span>
+                      </span>
+                      <p className="gaolda-setting-desc">{t.files.terminalBlinkDesc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t.files.terminalBlinkLabel}
+                      aria-checked={editorSettings["terminal.integrated.cursorBlinking"]}
+                      className={`gaolda-switch-btn ${editorSettings["terminal.integrated.cursorBlinking"] ? "gaolda-switch-btn--on" : ""}`}
+                      onClick={() =>
+                        void onChangeEditorSettings({
+                          "terminal.integrated.cursorBlinking":
+                            !editorSettings["terminal.integrated.cursorBlinking"],
+                        })
+                      }
+                    >
+                      {editorSettings["terminal.integrated.cursorBlinking"]
+                        ? t.editor.enabledText
+                        : t.editor.disabledText}
+                    </button>
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <span className="gaolda-setting-label">
+                        {t.files.gitAutoFetchLabel}{" "}
+                        <span className="gaolda-setting-key">git.autofetch</span>
+                      </span>
+                      <p className="gaolda-setting-desc">{t.files.gitAutoFetchDesc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t.files.gitAutoFetchLabel}
+                      aria-checked={editorSettings["git.autofetch"]}
+                      className={`gaolda-switch-btn ${editorSettings["git.autofetch"] ? "gaolda-switch-btn--on" : ""}`}
+                      onClick={() =>
+                        void onChangeEditorSettings({
+                          "git.autofetch": !editorSettings["git.autofetch"],
+                        })
+                      }
+                    >
+                      {editorSettings["git.autofetch"]
+                        ? t.editor.enabledText
+                        : t.editor.disabledText}
+                    </button>
+                  </div>
+
+                  <div className="gaolda-setting-row">
+                    <div className="gaolda-setting-meta">
+                      <span className="gaolda-setting-label">
+                        {t.files.gitConfirmSyncLabel}{" "}
+                        <span className="gaolda-setting-key">git.confirmSync</span>
+                      </span>
+                      <p className="gaolda-setting-desc">{t.files.gitConfirmSyncDesc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label={t.files.gitConfirmSyncLabel}
+                      aria-checked={editorSettings["git.confirmSync"]}
+                      className={`gaolda-switch-btn ${editorSettings["git.confirmSync"] ? "gaolda-switch-btn--on" : ""}`}
+                      onClick={() =>
+                        void onChangeEditorSettings({
+                          "git.confirmSync": !editorSettings["git.confirmSync"],
+                        })
+                      }
+                    >
+                      {editorSettings["git.confirmSync"]
+                        ? t.editor.enabledText
+                        : t.editor.disabledText}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {showModelos && (
           <div className="gaolda-settings-panel">
             <header className="gaolda-settings-header">
               <div>
@@ -294,7 +1085,59 @@ export function SettingsView({
           </div>
         )}
 
-        {activeSection === "rendimiento" && (
+        {showAgentes && (
+          <div className="gaolda-settings-panel">
+            <header className="gaolda-settings-header">
+              <div>
+                <h1 className="gaolda-settings-title">{t.agentes.title}</h1>
+                <p className="gaolda-settings-subtitle">{t.agentes.subtitle}</p>
+              </div>
+              <div className="gaolda-actions">
+                {agentStatus.state === "ready" || agentStatus.state === "booting" ? (
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--danger"
+                    disabled={busy}
+                    onClick={() => void onHibernateAgent()}
+                  >
+                    {t.agentes.hibernateButton}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--primary"
+                    disabled={busy}
+                    onClick={() => void onWakeAgent()}
+                  >
+                    {t.agentes.wakeButton}
+                  </button>
+                )}
+              </div>
+            </header>
+
+            <div className="gaolda-settings-section">
+              <h2 className="gaolda-section-heading">{t.agentes.engineHeading}</h2>
+              <p className="gaolda-setting-desc">{t.agentes.engineDesc}</p>
+              <dl className="gaolda-kv-table">
+                <dt>Engine</dt>
+                <dd>{t.agentes.engineName}</dd>
+                <dt>{t.agentes.statusLabel}</dt>
+                <dd>{messages.statusBar.states[agentStatus.state]}</dd>
+                <dt>{t.agentes.workspaceLabel}</dt>
+                <dd>{agentStatus.workspacePath ?? "—"}</dd>
+                <dt>{t.agentes.telemetryLabel}</dt>
+                <dd>{t.agentes.telemetryValue}</dd>
+              </dl>
+            </div>
+
+            <div className="gaolda-settings-section">
+              <h2 className="gaolda-section-heading">{t.agentes.clisHeading}</h2>
+              <p className="gaolda-setting-desc">{t.agentes.clisDesc}</p>
+            </div>
+          </div>
+        )}
+
+        {showRendimiento && (
           <div className="gaolda-settings-panel">
             <header className="gaolda-settings-header">
               <div>
@@ -386,40 +1229,49 @@ export function SettingsView({
           </div>
         )}
 
-        {activeSection === "privacidad" && (
+        {showPrivacidad && (
           <div className="gaolda-settings-panel">
-            <header className="gaolda-settings-header">
-              <div>
-                <h1 className="gaolda-settings-title">{t.privacidad.title}</h1>
-                <p className="gaolda-settings-subtitle">{t.privacidad.subtitle}</p>
-              </div>
-            </header>
+            {!isSearching && (
+              <header className="gaolda-settings-header">
+                <div>
+                  <h1 className="gaolda-settings-title">{t.privacidad.title}</h1>
+                  <p className="gaolda-settings-subtitle">{t.privacidad.subtitle}</p>
+                </div>
+              </header>
+            )}
 
             <div className="gaolda-settings-rows">
-              <div className="gaolda-setting-row">
-                <div className="gaolda-setting-meta">
-                  <span className="gaolda-setting-label">{t.privacidad.offlineLabel}</span>
-                  <p className="gaolda-setting-desc">{t.privacidad.offlineDesc}</p>
+              {showOffline && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">
+                      {t.privacidad.offlineLabel}{" "}
+                      <span className="gaolda-setting-key">gaolda.offlineMode</span>
+                    </span>
+                    <p className="gaolda-setting-desc">{t.privacidad.offlineDesc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={t.privacidad.offlineLabel}
+                    aria-checked={offlineMode}
+                    className={`gaolda-switch-btn ${offlineMode ? "gaolda-switch-btn--on" : ""}`}
+                    onClick={() => void onChangeOfflineMode(!offlineMode)}
+                  >
+                    {offlineMode ? t.privacidad.offlineOn : t.privacidad.offlineOff}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-label={t.privacidad.offlineLabel}
-                  aria-checked={offlineMode}
-                  className={`gaolda-switch-btn ${offlineMode ? "gaolda-switch-btn--on" : ""}`}
-                  onClick={() => void onChangeOfflineMode(!offlineMode)}
-                >
-                  {offlineMode ? t.privacidad.offlineOn : t.privacidad.offlineOff}
-                </button>
-              </div>
+              )}
 
-              <div className="gaolda-setting-row">
-                <div className="gaolda-setting-meta">
-                  <span className="gaolda-setting-label">{t.privacidad.telemetryLabel}</span>
-                  <p className="gaolda-setting-desc">{t.privacidad.telemetryDesc}</p>
+              {!isSearching && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">{t.privacidad.telemetryLabel}</span>
+                    <p className="gaolda-setting-desc">{t.privacidad.telemetryDesc}</p>
+                  </div>
+                  <span className="gaolda-status-ok">{t.privacidad.telemetryVerified}</span>
                 </div>
-                <span className="gaolda-status-ok">{t.privacidad.telemetryVerified}</span>
-              </div>
+              )}
             </div>
           </div>
         )}

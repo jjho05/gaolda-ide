@@ -1,0 +1,90 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  type EditorSettings,
+  type EditorSettingsPatch,
+  EditorSettingsPatchSchema,
+  EditorSettingsSchema,
+} from "@gaolda/contracts";
+
+/**
+ * Resolves the user-level Eclipse Theia / VS Code `settings.json` path.
+ * Honors `$THEIA_CONFIG_DIR` when configured, falling back to `~/.theia/settings.json`.
+ */
+export function resolveDefaultTheiaSettingsPath(): string {
+  const envDir = process.env.THEIA_CONFIG_DIR?.trim();
+  const baseDir =
+    envDir && envDir.length > 0 ? path.resolve(envDir) : path.join(os.homedir(), ".theia");
+  return path.join(baseDir, "settings.json");
+}
+
+function readRawSettingsObject(settingsPath: string): Record<string, unknown> {
+  if (!fs.existsSync(settingsPath)) {
+    return {};
+  }
+  try {
+    const raw = fs.readFileSync(settingsPath, "utf8").trim();
+    if (!raw) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Reads the real Eclipse Theia / VS Code `settings.json` and extracts all validated
+ * core editor/workbench settings with defaults filled in.
+ */
+export function readEditorSettings(settingsPath: string): EditorSettings {
+  const raw = readRawSettingsObject(settingsPath);
+  const defaults = EditorSettingsSchema.parse({});
+  const merged: Record<string, unknown> = { ...defaults };
+
+  for (const key of Object.keys(defaults) as Array<keyof EditorSettings>) {
+    if (key in raw) {
+      const candidate = EditorSettingsPatchSchema.safeParse({ [key]: raw[key] });
+      if (candidate.success) {
+        const val = candidate.data[key];
+        if (val !== undefined) {
+          merged[key] = val;
+        }
+      }
+    }
+  }
+
+  return EditorSettingsSchema.parse(merged);
+}
+
+/**
+ * Atomically merges `patch` into the real Eclipse Theia / VS Code `settings.json`
+ * while preserving all unrelated extension and user keys intact.
+ */
+export function writeEditorSettingsPatch(
+  settingsPath: string,
+  patch: EditorSettingsPatch,
+): EditorSettings {
+  const validatedPatch = EditorSettingsPatchSchema.parse(patch);
+  const existing = readRawSettingsObject(settingsPath);
+  const nextRaw: Record<string, unknown> = { ...existing };
+
+  for (const [key, value] of Object.entries(validatedPatch)) {
+    if (value !== undefined) {
+      nextRaw[key] = value;
+    }
+  }
+
+  const dir = path.dirname(settingsPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${settingsPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(nextRaw, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, settingsPath);
+
+  return readEditorSettings(settingsPath);
+}

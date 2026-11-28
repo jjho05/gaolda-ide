@@ -1,12 +1,18 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
-import type { HardwareSnapshot, IdeHostStatus, Project } from "../services/daemonClient.js";
+import type {
+  AgentHostStatus,
+  HardwareSnapshot,
+  IdeHostStatus,
+  Project,
+} from "../services/daemonClient.js";
 import type { SettingsSection } from "./SettingsView.js";
 
 export interface ModeAppViewProps {
   projects: Project[];
   activeProjectId: string | null;
   ideStatus: IdeHostStatus;
+  agentStatus: AgentHostStatus;
   hardware: HardwareSnapshot | null;
   offlineMode: boolean;
   sidebarVisible: boolean;
@@ -17,6 +23,8 @@ export interface ModeAppViewProps {
   onRegisterProject: (path: string, name?: string) => Promise<boolean>;
   onRemoveProject: (projectId: string) => Promise<void>;
   onHibernateIde: () => Promise<void>;
+  onEnsureAgent: (projectId?: string) => Promise<void>;
+  onHibernateAgent: () => Promise<void>;
   onOpenSettings: (section: SettingsSection) => void;
   pickFolder?: () => Promise<string | null>;
   messages: Messages;
@@ -26,8 +34,7 @@ export function ModeAppView({
   projects,
   activeProjectId,
   ideStatus,
-  hardware,
-  offlineMode,
+  agentStatus,
   sidebarVisible,
   busy,
   errorMessage,
@@ -36,6 +43,8 @@ export function ModeAppView({
   onRegisterProject,
   onRemoveProject,
   onHibernateIde,
+  onEnsureAgent,
+  onHibernateAgent,
   onOpenSettings,
   pickFolder,
   messages,
@@ -44,11 +53,78 @@ export function ModeAppView({
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
-  const [promptText, setPromptText] = useState("");
-  const [submittedDrafts, setSubmittedDrafts] = useState<string[]>([]);
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [hibernatedManually, setHibernatedManually] = useState(false);
+  const [ensuring, setEnsuring] = useState(false);
+  const [hibernatingAgent, setHibernatingAgent] = useState(false);
+  const [agentBootError, setAgentBootError] = useState<string | null>(null);
+
+  const lastRequestedKeyRef = useRef<string | null>(null);
+  const ensureSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const t = messages.agents;
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
+  const targetKey = activeProject?.id ?? "__default__";
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (agentStatus.state !== "hibernated") {
+      setHibernatedManually(false);
+    }
+  }, [agentStatus.state]);
+
+  const startAgentEnsure = useCallback(
+    (projectId: string | undefined, key: string) => {
+      const seq = ++ensureSeqRef.current;
+      lastRequestedKeyRef.current = key;
+      setEnsuring(true);
+      setAgentBootError(null);
+      void onEnsureAgent(projectId)
+        .catch((err) => {
+          if (mountedRef.current && ensureSeqRef.current === seq) {
+            setAgentBootError(err instanceof Error ? err.message : String(err));
+          }
+        })
+        .finally(() => {
+          if (mountedRef.current && ensureSeqRef.current === seq) {
+            setEnsuring(false);
+          }
+        });
+    },
+    [onEnsureAgent],
+  );
+
+  useEffect(() => {
+    if (hibernatedManually || hibernatingAgent) {
+      return;
+    }
+
+    const matchesReady =
+      agentStatus.state === "ready" &&
+      agentStatus.url !== null &&
+      (activeProject === null || agentStatus.workspacePath === activeProject.path);
+
+    if (matchesReady || lastRequestedKeyRef.current === targetKey) {
+      return;
+    }
+
+    startAgentEnsure(activeProject?.id, targetKey);
+  }, [
+    activeProject,
+    agentStatus.state,
+    agentStatus.url,
+    agentStatus.workspacePath,
+    hibernatedManually,
+    hibernatingAgent,
+    startAgentEnsure,
+    targetKey,
+  ]);
 
   async function handleAddClick(): Promise<void> {
     setLocalError(null);
@@ -90,21 +166,41 @@ export function ModeAppView({
     }
   }
 
-  function handleComposerSubmit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    const trimmed = promptText.trim();
-    if (!trimmed) return;
-    setSubmittedDrafts((prev) => [...prev, trimmed]);
-    setPromptText("");
+  async function handleHibernateAgentClick(): Promise<void> {
+    if (hibernatingAgent || ensuring) return;
+    setHibernatingAgent(true);
+    setAgentBootError(null);
+    try {
+      await onHibernateAgent();
+      if (mountedRef.current) {
+        setHibernatedManually(true);
+        lastRequestedKeyRef.current = null;
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setAgentBootError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setHibernatingAgent(false);
+      }
+    }
   }
 
-  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
-  const ideRunning = ideStatus.state === "ready" || ideStatus.state === "booting";
-  const ideStateText = `${messages.statusBar.idePrefix}: ${messages.statusBar.states[ideStatus.state]}`;
+  function handleWakeAgentClick(): void {
+    if (ensuring || hibernatingAgent) return;
+    setHibernatedManually(false);
+    startAgentEnsure(activeProject?.id, targetKey);
+  }
 
-  const modelChipLabel = hardware
-    ? `${t.modelChipPrefix}: ${t.profiles[hardware.activeProfile]} · ${Math.max(1, Math.round(hardware.totalRamMb / 1024))} GB`
-    : `${t.modelChipPrefix}: ${t.probingLabel}`;
+  const ideRunning = ideStatus.state === "ready" || ideStatus.state === "booting";
+  const agentRunning = agentStatus.state === "ready" || agentStatus.state === "booting";
+  const agentReady =
+    !hibernatedManually &&
+    !agentBootError &&
+    !ensuring &&
+    agentStatus.state === "ready" &&
+    agentStatus.url !== null;
 
   return (
     <section
@@ -237,18 +333,39 @@ export function ModeAppView({
       <div className="gaolda-agents-main">
         <header className="gaolda-agents-subheader">
           <div className="gaolda-agents-subheader-meta">
+            <span
+              className={`gaolda-dot ${
+                agentStatus.state === "ready"
+                  ? "gaolda-dot--ready"
+                  : agentStatus.state === "booting"
+                    ? "gaolda-dot--booting"
+                    : "gaolda-dot--hibernated"
+              }`}
+              aria-hidden="true"
+            />
             <span className="gaolda-agents-active-name">
               {activeProject ? activeProject.name : t.noActiveWorkspace}
             </span>
             {activeProject && (
-              <span className="gaolda-mono-inline" title={t.worktreeLabel}>
+              <span className="gaolda-mono-inline gaolda-agents-path" title={activeProject.path}>
                 {activeProject.path}
               </span>
             )}
-            <span className="gaolda-badge">{ideStateText}</span>
+            <span className="gaolda-badge">{t.engineBadge}</span>
+            {agentStatus.pid && (
+              <span className="gaolda-mono-inline gaolda-agents-pid">PID {agentStatus.pid}</span>
+            )}
           </div>
 
           <div className="gaolda-actions">
+            <button
+              type="button"
+              className="gaolda-btn gaolda-btn--compact"
+              onClick={() => onOpenSettings("modelos")}
+              disabled={busy}
+            >
+              {t.manageModelsBtn}
+            </button>
             {activeProject && (
               <button
                 type="button"
@@ -257,6 +374,16 @@ export function ModeAppView({
                 disabled={busy}
               >
                 {t.openInIde}
+              </button>
+            )}
+            {agentRunning && (
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact gaolda-btn--danger"
+                onClick={() => void handleHibernateAgentClick()}
+                disabled={busy || ensuring || hibernatingAgent}
+              >
+                {t.hibernateAgents}
               </button>
             )}
             {ideRunning && (
@@ -282,107 +409,71 @@ export function ModeAppView({
           </div>
         )}
 
-        <div className="gaolda-chat-stream">
-          <div className="gaolda-stream-block">
-            <h2 className="gaolda-section-heading">{t.streamHeading}</h2>
-            <p className="gaolda-setting-desc">{t.streamSummary}</p>
-
-            <dl className="gaolda-kv-table">
-              <dt>{t.streamWorkspaceLabel}</dt>
-              <dd>{activeProject ? activeProject.path : t.noActiveWorkspace}</dd>
-              <dt>{t.streamIdeLabel}</dt>
-              <dd>{ideStateText}</dd>
-              <dt>{t.streamHardwareLabel}</dt>
-              <dd>
-                {hardware
-                  ? `${t.profiles[hardware.activeProfile]} · App ${hardware.ramCapsMb.appTarget} MiB / IDE ${hardware.ramCapsMb.ideTarget} MiB`
-                  : t.probingLabel}
-              </dd>
-            </dl>
-
-            <p className="gaolda-stream-note">{t.streamNote}</p>
-          </div>
-
-          {submittedDrafts.map((draft, idx) => (
-            <div key={`${draft}-${String(idx)}`} className="gaolda-stream-draft">
-              <div className="gaolda-stream-draft-title">
-                {t.streamPromptQueuedPrefix} <span className="gaolda-mono-inline">{draft}</span>
-              </div>
-              <div className="gaolda-stream-note">{t.streamPromptMilestoneNote}</div>
-            </div>
-          ))}
-        </div>
-
-        <form className="gaolda-composer-dock" onSubmit={handleComposerSubmit}>
-          <div className="gaolda-composer-box">
-            <label htmlFor="gaolda-agent-prompt" className="gaolda-sr-only">
-              {t.composerLabel}
-            </label>
-            <textarea
-              id="gaolda-agent-prompt"
-              className="gaolda-composer-input"
-              rows={2}
-              placeholder={t.composerPlaceholder}
-              value={promptText}
-              onChange={(e) => setPromptText(e.target.value)}
-            />
-
-            <div className="gaolda-composer-footer">
-              <div className="gaolda-model-chip-wrap">
+        {agentReady && agentStatus.url ? (
+          <iframe src={agentStatus.url} title={t.iframeTitle} className="gaolda-agent-frame" />
+        ) : hibernatedManually ? (
+          <div className="gaolda-ide-state-surface">
+            <div className="gaolda-ide-state-panel">
+              <h2 className="gaolda-section-heading">{t.hibernatedTitle}</h2>
+              <p className="gaolda-setting-desc">{t.hibernatedDesc}</p>
+              <div className="gaolda-actions">
                 <button
                   type="button"
-                  className="gaolda-model-chip"
-                  aria-expanded={modelMenuOpen}
-                  aria-haspopup="dialog"
-                  onClick={() => setModelMenuOpen((prev) => !prev)}
+                  className="gaolda-btn gaolda-btn--primary"
+                  onClick={handleWakeAgentClick}
+                  disabled={ensuring || hibernatingAgent}
                 >
-                  <span>{modelChipLabel}</span>
-                  <span aria-hidden="true">▾</span>
+                  {t.wakeAgents}
                 </button>
-
-                {modelMenuOpen && (
-                  <dialog open className="gaolda-model-popover" aria-label={t.modelPopoverLabel}>
-                    <div className="gaolda-model-popover-meta">
-                      <div>
-                        <span className="gaolda-setting-desc">{t.modelPopoverProfileLabel}: </span>
-                        <strong>
-                          {hardware ? t.profiles[hardware.activeProfile] : t.probingLabel}
-                        </strong>
-                      </div>
-                      {hardware && (
-                        <div className="gaolda-mono-inline">
-                          {t.modelPopoverMemoryLabel}: {hardware.ramCapsMb.appTarget} /{" "}
-                          {hardware.ramCapsMb.ideTarget} MiB ({hardware.gpuBackend})
-                        </div>
-                      )}
-                      {offlineMode && (
-                        <div className="gaolda-status-warn">{t.modelPopoverOfflineActive}</div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-                      onClick={() => {
-                        setModelMenuOpen(false);
-                        onOpenSettings("modelos");
-                      }}
-                    >
-                      {t.manageModelsAction}
-                    </button>
-                  </dialog>
+                {activeProject && (
+                  <button
+                    type="button"
+                    className="gaolda-btn"
+                    onClick={() => onOpenInIde(activeProject.id)}
+                  >
+                    {t.openInIde}
+                  </button>
                 )}
               </div>
-
-              <button
-                type="submit"
-                className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-                disabled={busy || promptText.trim().length === 0}
-              >
-                {t.sendButton}
-              </button>
             </div>
           </div>
-        </form>
+        ) : (
+          <div className="gaolda-ide-state-surface">
+            <div className="gaolda-ide-state-panel">
+              <h2 className="gaolda-section-heading">
+                {agentBootError && !ensuring ? t.bootFailedTitle : t.bootingTitle}
+              </h2>
+              {agentBootError && !ensuring ? (
+                <div className="gaolda-banner-error" role="alert">
+                  {agentBootError}
+                </div>
+              ) : (
+                <p className="gaolda-setting-desc">{t.bootingDesc}</p>
+              )}
+              <div className="gaolda-actions">
+                {agentBootError && !ensuring && (
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--primary"
+                    onClick={handleWakeAgentClick}
+                  >
+                    {t.retryBoot}
+                  </button>
+                )}
+                {agentRunning && (
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--danger"
+                    onClick={() => void handleHibernateAgentClick()}
+                    disabled={ensuring || hibernatingAgent}
+                  >
+                    {t.hibernateAgents}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

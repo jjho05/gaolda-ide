@@ -1,8 +1,11 @@
 import {
+  type AgentHostStatus,
   type DaemonDiscovery,
   DaemonDiscoverySchema,
   type DaemonStatus,
+  type EditorSettings,
   type HardwareSnapshot,
+  type IdeHostStatus,
   JsonRpcErrorSchema,
   JsonRpcResponseSchema,
   type Project,
@@ -23,11 +26,16 @@ export interface RpcMethodResultMap {
   "projects.list": Project[];
   "projects.register": Project;
   "projects.remove": { removed: boolean };
-  "ide.status": unknown;
-  "ide.ensure": unknown;
-  "ide.hibernate": unknown;
+  "ide.status": IdeHostStatus;
+  "ide.ensure": IdeHostStatus;
+  "ide.hibernate": IdeHostStatus;
+  "agent.status": AgentHostStatus;
+  "agent.ensure": AgentHostStatus;
+  "agent.hibernate": AgentHostStatus;
   "settings.get": UiPreferences;
   "settings.set": UiPreferences;
+  "editorSettings.get": EditorSettings;
+  "editorSettings.set": EditorSettings;
 }
 
 /**

@@ -1,9 +1,10 @@
 import type { Messages } from "../i18n/messages.js";
-import type { HardwareSnapshot, IdeHostStatus } from "../services/daemonClient.js";
+import type { AgentHostStatus, HardwareSnapshot, IdeHostStatus } from "../services/daemonClient.js";
 import type { SettingsSection } from "./SettingsView.js";
 
 export interface StatusBarProps {
   ideStatus: IdeHostStatus;
+  agentStatus: AgentHostStatus;
   hardware: HardwareSnapshot | null;
   offlineMode: boolean;
   busy: boolean;
@@ -24,8 +25,16 @@ function formatHardwarePill(hardware: HardwareSnapshot | null, messages: Message
   return `${formatProfileName(hardware.activeProfile, messages)} · ${gb} GB`;
 }
 
+function dotClassFor(state: IdeHostStatus["state"]): string {
+  if (state === "ready") return "gaolda-dot--ready";
+  if (state === "booting") return "gaolda-dot--booting";
+  if (state === "stopping") return "gaolda-dot--stopping";
+  return "gaolda-dot--hibernated";
+}
+
 export function StatusBar({
   ideStatus,
+  agentStatus,
   hardware,
   offlineMode,
   busy,
@@ -34,22 +43,14 @@ export function StatusBar({
   messages,
 }: StatusBarProps) {
   const ideRunning = ideStatus.state === "ready" || ideStatus.state === "booting";
-  const dotClass =
-    ideStatus.state === "ready"
-      ? "gaolda-dot--ready"
-      : ideStatus.state === "booting"
-        ? "gaolda-dot--booting"
-        : ideStatus.state === "stopping"
-          ? "gaolda-dot--stopping"
-          : "gaolda-dot--hibernated";
-
   const ideLabel = `${messages.statusBar.idePrefix}: ${messages.statusBar.states[ideStatus.state]}`;
+  const agentLabel = `${messages.statusBar.agentsPrefix}: ${messages.statusBar.states[agentStatus.state]}`;
 
   return (
     <footer className="gaolda-statusbar" aria-label={messages.statusBar.regionLabel}>
       <div className="gaolda-statusbar-group">
         <span className="gaolda-statusbar-item">
-          <span className={`gaolda-dot ${dotClass}`} aria-hidden="true" />
+          <span className={`gaolda-dot ${dotClassFor(ideStatus.state)}`} aria-hidden="true" />
           <span>{ideLabel}</span>
         </span>
         {ideStatus.pid && (
@@ -69,6 +70,19 @@ export function StatusBar({
             {messages.statusBar.hibernateQuick}
           </button>
         )}
+
+        <span className="gaolda-statusbar-sep" aria-hidden="true">
+          ·
+        </span>
+
+        <button
+          type="button"
+          className="gaolda-statusbar-btn gaolda-statusbar-item"
+          onClick={() => onOpenSettings("agentes")}
+        >
+          <span className={`gaolda-dot ${dotClassFor(agentStatus.state)}`} aria-hidden="true" />
+          <span>{agentLabel}</span>
+        </button>
       </div>
 
       <div className="gaolda-statusbar-group">

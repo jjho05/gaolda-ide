@@ -1,0 +1,879 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  type AgentHostStatus,
+  AgentHostStatusSchema,
+  type Locale,
+  type ThemeId,
+  normalizeRepoPath,
+} from "@gaolda/contracts";
+import { writeGaoldaDshPatchFile } from "./gaolda-dsh-patch.js";
+import {
+  type LoopbackGatewayHandle,
+  exchangeDshLaunchToken,
+  startDshLoopbackGateway,
+} from "./loopback-gateway.js";
+
+const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
+const DEFAULT_STOP_GRACE_MS = 1_500;
+const POST_SIGKILL_FAILSAFE_MS = 1_000;
+const DSH_URL_REGEX = /http:\/\/127\.0\.0\.1:(\d+)(?:\/[^\s]*)?/;
+
+export type AgentHostState = AgentHostStatus["state"];
+
+export interface AgentHostProcess {
+  pid: number;
+  port: number;
+  url: string;
+  ready: Promise<string>;
+  kill: (signal?: NodeJS.Signals | number) => void | Promise<void>;
+  onExit?: (
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ) => (() => void) | undefined;
+}
+
+export interface EnsureAgentHostOptions {
+  locale?: Locale;
+  theme?: ThemeId;
+  offlineMode?: boolean;
+}
+
+export interface AgentHostController {
+  ensureRunning(workspacePath: string, opts?: EnsureAgentHostOptions): Promise<AgentHostStatus>;
+  hibernate(): Promise<void>;
+  retargetWorkspace(workspacePath: string, opts?: EnsureAgentHostOptions): Promise<AgentHostStatus>;
+  status(): AgentHostStatus;
+}
+
+export interface LazyAgentHostControllerOptions {
+  spawnHost?: (
+    workspacePath: string,
+    opts?: EnsureAgentHostOptions,
+  ) => AgentHostProcess | Promise<AgentHostProcess>;
+  dshBinPath?: string;
+  dshHomeDir?: string;
+  gaoldaPluginPath?: string;
+  nodeExecutable?: string;
+  bootTimeoutMs?: number;
+  stopGraceMs?: number;
+  theme?: ThemeId;
+  locale?: Locale;
+  offlineMode?: boolean;
+}
+
+interface ManagedProcess {
+  epoch: number;
+  proc: AgentHostProcess | null;
+  spawnPromise: Promise<AgentHostProcess> | null;
+  killed: boolean;
+  killPromise: Promise<void> | null;
+  unsubscribeExit?: (() => void) | undefined;
+}
+
+interface ActiveBoot {
+  epoch: number;
+  workspacePath: string;
+  promise: Promise<AgentHostStatus>;
+  aborted: boolean;
+  resolveAborted: () => void;
+}
+
+function isWindowsDriveOrUncPath(value: string): boolean {
+  return /^[A-Za-z]:/.test(value) || value.startsWith("\\\\") || /^\/\/[^/]/.test(value);
+}
+
+export function normalizeAgentWorkspacePath(rawPath: string): string {
+  if (typeof rawPath !== "string" || rawPath.trim().length === 0) {
+    throw new Error("workspacePath must be a non-empty string");
+  }
+  const trimmed = rawPath.trim();
+  if (isWindowsDriveOrUncPath(trimmed)) {
+    return normalizeRepoPath(trimmed);
+  }
+  const resolved = path.isAbsolute(trimmed) ? trimmed : path.resolve(trimmed);
+  return normalizeRepoPath(resolved);
+}
+
+function makeHibernatedStatus(): AgentHostStatus {
+  return {
+    state: "hibernated",
+    url: null,
+    workspacePath: null,
+    pid: null,
+    engine: "deepseek-harness",
+  };
+}
+
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "then" in value &&
+    typeof (value as PromiseLike<T>).then === "function"
+  );
+}
+
+function resolvePackageRoot(): string {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(currentDir, "..");
+}
+
+function allocateEphemeralPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string" || address.port <= 0) {
+        server.close(() => reject(new Error("Failed to allocate ephemeral localhost port")));
+        return;
+      }
+      const { port } = address;
+      server.close((err) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve(port);
+      });
+    });
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function terminateWindowsProcessTree(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
+    timer.unref?.();
+
+    try {
+      const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.once("exit", finish);
+      killer.once("error", finish);
+    } catch {
+      finish();
+    }
+  });
+}
+
+function signalPosixProcessTree(child: ChildProcess, signal: NodeJS.Signals | number): void {
+  const pid = child.pid;
+  if (!pid || pid <= 0) {
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") {
+      try {
+        child.kill(signal);
+      } catch {
+        // Already exited
+      }
+    }
+  }
+}
+
+function resolveDefaultDshEntrypoint(packageRoot: string): string {
+  const candidates = [
+    path.join(packageRoot, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+    path.resolve(packageRoot, "..", "..", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return candidates[0] as string;
+}
+
+function createDefaultSpawnHost(
+  opts: LazyAgentHostControllerOptions,
+): (workspacePath: string, runOpts?: EnsureAgentHostOptions) => Promise<AgentHostProcess> {
+  const packageRoot = resolvePackageRoot();
+  const dshEntrypoint = opts.dshBinPath ?? resolveDefaultDshEntrypoint(packageRoot);
+  const gaoldaPluginPath =
+    opts.gaoldaPluginPath ?? path.join(packageRoot, "dist", "gaolda-plugin.js");
+  const dshHomeDir = opts.dshHomeDir ?? path.join(os.homedir(), ".gaolda", "agent-harness");
+  const nodeExecutable = opts.nodeExecutable ?? process.execPath;
+  const bootTimeoutMs = opts.bootTimeoutMs ?? DEFAULT_BOOT_TIMEOUT_MS;
+  const stopGraceMs = opts.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
+  const defaultTheme: ThemeId = opts.theme ?? "gaolda-dark";
+  const defaultLocale: Locale = opts.locale ?? "es";
+  const defaultOffline = opts.offlineMode ?? false;
+
+  return async (
+    workspacePath: string,
+    runOpts?: EnsureAgentHostOptions,
+  ): Promise<AgentHostProcess> => {
+    if (!fs.existsSync(dshEntrypoint)) {
+      throw new Error(
+        `DeepSeek Harness entrypoint not found at "${dshEntrypoint}". Run "pnpm install" first.`,
+      );
+    }
+    if (!fs.existsSync(gaoldaPluginPath)) {
+      throw new Error(
+        `Gaolda agent-harness bridge plugin not found at "${gaoldaPluginPath}". Run "pnpm --filter @gaolda/agent-harness build" first.`,
+      );
+    }
+
+    const effectiveTheme = runOpts?.theme ?? defaultTheme;
+    const effectiveLocale = runOpts?.locale ?? defaultLocale;
+    const effectiveOffline = runOpts?.offlineMode ?? defaultOffline;
+    const patchPath = writeGaoldaDshPatchFile(dshHomeDir, {
+      gaoldaPluginPath,
+      offlineMode: effectiveOffline,
+      theme: effectiveTheme,
+      locale: effectiveLocale,
+    });
+
+    const port = await allocateEphemeralPort();
+    const embedSecret = randomBytes(32).toString("hex");
+    const safeCwd = fs.existsSync(workspacePath) ? workspacePath : packageRoot;
+    const args = [
+      dshEntrypoint,
+      "--profile",
+      "web",
+      "--patch",
+      patchPath,
+      "--no-open",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+    ];
+
+    const isWindows = process.platform === "win32";
+    const child = spawn(nodeExecutable, args, {
+      cwd: safeCwd,
+      detached: !isWindows,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        DSH_HOME: dshHomeDir,
+        GAOLDA_EMBED_SECRET: embedSecret,
+        GAOLDA_THEME: effectiveTheme,
+        GAOLDA_LOCALE: effectiveLocale,
+        GAOLDA_OFFLINE_MODE: effectiveOffline ? "1" : "0",
+      },
+    });
+
+    const stderrChunks: string[] = [];
+    let stdoutBuffer = "";
+    let gateway: LoopbackGatewayHandle | null = null;
+    let gatewayStartStarted = false;
+    let aborted = false;
+    const procState: {
+      exited: boolean;
+      exitCode: number | null;
+      exitSignal: NodeJS.Signals | null;
+      spawnError: Error | null;
+      resolvedUrl: string | null;
+    } = {
+      exited: false,
+      exitCode: null,
+      exitSignal: null,
+      spawnError: null,
+      resolvedUrl: null,
+    };
+
+    const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>();
+
+    let resolveSpawnError!: () => void;
+    const spawnErrorSeen = new Promise<void>((resolve) => {
+      resolveSpawnError = resolve;
+    });
+
+    let resolveReadyUrl!: (url: string) => void;
+    let rejectReadyUrl!: (err: Error) => void;
+    let readySettled = false;
+
+    const ready = new Promise<string>((resolve, reject) => {
+      resolveReadyUrl = (url: string) => {
+        if (readySettled) return;
+        readySettled = true;
+        clearTimeout(bootTimer);
+        resolve(url);
+      };
+      rejectReadyUrl = (err: Error) => {
+        if (readySettled) return;
+        readySettled = true;
+        clearTimeout(bootTimer);
+        reject(err);
+      };
+    });
+    ready.catch(() => undefined);
+
+    const bootTimer = setTimeout(() => {
+      const tail = stderrChunks.join("").trim();
+      rejectReadyUrl(
+        new Error(
+          `Timed out waiting for DeepSeek Harness on port ${port} after ${bootTimeoutMs}ms${tail ? `: ${tail}` : ""}`,
+        ),
+      );
+    }, bootTimeoutMs);
+    bootTimer.unref?.();
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stdoutBuffer += text;
+      if (stdoutBuffer.length > 16_384) {
+        stdoutBuffer = stdoutBuffer.slice(-8_192);
+      }
+      if (!readySettled && !gatewayStartStarted) {
+        const match = DSH_URL_REGEX.exec(stdoutBuffer);
+        if (match?.[0]) {
+          gatewayStartStarted = true;
+          const rawDshUrl = match[0];
+          const upstreamPort = Number.parseInt(match[1] ?? String(port), 10) || port;
+          void (async () => {
+            try {
+              const dshCookiePair = await exchangeDshLaunchToken(rawDshUrl);
+              if (aborted || procState.exited) {
+                rejectReadyUrl(new Error("DeepSeek Harness boot aborted"));
+                return;
+              }
+              const handle = await startDshLoopbackGateway({
+                upstreamPort,
+                dshCookiePair,
+                embedSecret,
+              });
+              if (aborted || procState.exited) {
+                await handle.close().catch(() => undefined);
+                rejectReadyUrl(new Error("DeepSeek Harness boot aborted"));
+                return;
+              }
+              gateway = handle;
+              procState.resolvedUrl = handle.url;
+              resolveReadyUrl(handle.url);
+            } catch (err) {
+              rejectReadyUrl(
+                err instanceof Error
+                  ? err
+                  : new Error(`Failed to start DSH gateway: ${String(err)}`),
+              );
+            }
+          })();
+        }
+      }
+    });
+
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stderrChunks.push(text);
+      if (stderrChunks.length > 30) {
+        stderrChunks.shift();
+      }
+    });
+
+    child.once("error", (err) => {
+      procState.spawnError = err;
+      resolveSpawnError();
+      rejectReadyUrl(new Error(`Failed to start DeepSeek Harness: ${err.message}`, { cause: err }));
+    });
+
+    child.once("exit", (code, signal) => {
+      procState.exited = true;
+      procState.exitCode = code;
+      procState.exitSignal = signal;
+      const gw = gateway;
+      gateway = null;
+      if (gw) {
+        void gw.close().catch(() => undefined);
+      }
+      const tail = stderrChunks.join("").trim();
+      rejectReadyUrl(
+        new Error(
+          `DeepSeek Harness exited before becoming ready (code=${code ?? "null"}, signal=${signal ?? "null"})${tail ? `: ${tail}` : ""}`,
+        ),
+      );
+      for (const listener of exitListeners) {
+        listener(code, signal);
+      }
+    });
+
+    const kill = async (signal: NodeJS.Signals | number = "SIGTERM"): Promise<void> => {
+      aborted = true;
+      clearTimeout(bootTimer);
+      rejectReadyUrl(new Error("DeepSeek Harness boot aborted"));
+      const gw = gateway;
+      gateway = null;
+      if (gw) {
+        await gw.close().catch(() => undefined);
+      }
+      const pid = child.pid;
+      if (procState.exited || !pid || pid <= 0 || procState.spawnError !== null) {
+        return;
+      }
+
+      if (isWindows) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(failsafeTimer);
+            child.off("exit", finish);
+            child.off("error", finish);
+            resolve();
+          };
+          const failsafeTimer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
+          failsafeTimer.unref?.();
+          child.once("exit", finish);
+          child.once("error", finish);
+          void terminateWindowsProcessTree(pid).then(() => {
+            if (procState.exited) finish();
+          });
+        });
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        let graceTimer: ReturnType<typeof setTimeout> | null = null;
+        let failsafeTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (graceTimer !== null) clearTimeout(graceTimer);
+          if (failsafeTimer !== null) clearTimeout(failsafeTimer);
+          child.off("exit", finish);
+          child.off("error", finish);
+          resolve();
+        };
+
+        const armFailsafe = () => {
+          if (failsafeTimer !== null) return;
+          failsafeTimer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
+          failsafeTimer.unref?.();
+        };
+
+        child.once("exit", finish);
+        child.once("error", finish);
+
+        if (signal === "SIGKILL") {
+          armFailsafe();
+          signalPosixProcessTree(child, "SIGKILL");
+          if (procState.exited) finish();
+          return;
+        }
+
+        graceTimer = setTimeout(() => {
+          graceTimer = null;
+          if (procState.exited) {
+            finish();
+            return;
+          }
+          armFailsafe();
+          signalPosixProcessTree(child, "SIGKILL");
+        }, stopGraceMs);
+        graceTimer.unref?.();
+
+        signalPosixProcessTree(child, signal);
+        if (procState.exited) finish();
+      });
+    };
+
+    const pid = child.pid ?? 0;
+    if (pid <= 0) {
+      await Promise.race([spawnErrorSeen, delay(50)]);
+      await kill("SIGKILL");
+      if (procState.spawnError) {
+        throw new Error(`Failed to start DeepSeek Harness: ${procState.spawnError.message}`, {
+          cause: procState.spawnError,
+        });
+      }
+      throw new Error("Failed to obtain child PID for spawned DeepSeek Harness");
+    }
+
+    return {
+      pid,
+      port,
+      url: `http://127.0.0.1:${port}/`,
+      ready,
+      kill,
+      onExit: (listener) => {
+        exitListeners.add(listener);
+        return () => {
+          exitListeners.delete(listener);
+        };
+      },
+    };
+  };
+}
+
+/**
+ * Single-flight lazy lifecycle controller for Gaolda's composed DeepSeek Harness (`dsh`) host.
+ * Mirrors `LazyIdeHostController` with isolated `DSH_HOME`, zero telemetry, and clean teardown.
+ */
+export class LazyAgentHostController implements AgentHostController {
+  private readonly spawnHost: (
+    workspacePath: string,
+    opts?: EnsureAgentHostOptions,
+  ) => AgentHostProcess | Promise<AgentHostProcess>;
+  private state: AgentHostState = "hibernated";
+  private currentUrl: string | null = null;
+  private currentWorkspacePath: string | null = null;
+  private currentPid: number | null = null;
+  private epoch = 0;
+  private intentSeq = 0;
+  private activeProcess: ManagedProcess | null = null;
+  private activeBoot: ActiveBoot | null = null;
+  private activeStop: Promise<void> | null = null;
+  private pendingRetarget: { workspacePath: string; promise: Promise<AgentHostStatus> } | null =
+    null;
+
+  constructor(opts: LazyAgentHostControllerOptions = {}) {
+    this.spawnHost = opts.spawnHost ?? createDefaultSpawnHost(opts);
+  }
+
+  status(): AgentHostStatus {
+    return AgentHostStatusSchema.parse({
+      state: this.state,
+      url: this.currentUrl,
+      workspacePath: this.currentWorkspacePath,
+      pid: this.currentPid,
+      engine: "deepseek-harness",
+    });
+  }
+
+  ensureRunning(workspacePath: string, opts?: EnsureAgentHostOptions): Promise<AgentHostStatus> {
+    let targetWorkspace: string;
+    try {
+      targetWorkspace = normalizeAgentWorkspacePath(workspacePath);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+
+    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace) {
+      return Promise.resolve(this.status());
+    }
+
+    if (
+      this.state === "booting" &&
+      this.activeBoot !== null &&
+      this.activeBoot.workspacePath === targetWorkspace
+    ) {
+      return this.activeBoot.promise;
+    }
+
+    if (
+      this.state === "hibernated" &&
+      this.activeStop === null &&
+      this.activeProcess === null &&
+      this.activeBoot === null
+    ) {
+      const intent = ++this.intentSeq;
+      return this.startBoot(targetWorkspace, intent, opts);
+    }
+
+    return this.retargetWorkspace(targetWorkspace, opts);
+  }
+
+  hibernate(): Promise<void> {
+    this.intentSeq++;
+    this.pendingRetarget = null;
+    return this.hibernateInternal();
+  }
+
+  retargetWorkspace(
+    workspacePath: string,
+    opts?: EnsureAgentHostOptions,
+  ): Promise<AgentHostStatus> {
+    let targetWorkspace: string;
+    try {
+      targetWorkspace = normalizeAgentWorkspacePath(workspacePath);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+
+    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace) {
+      return Promise.resolve(this.status());
+    }
+
+    if (
+      this.state === "booting" &&
+      this.activeBoot !== null &&
+      this.activeBoot.workspacePath === targetWorkspace
+    ) {
+      return this.activeBoot.promise;
+    }
+
+    if (this.pendingRetarget?.workspacePath === targetWorkspace) {
+      return this.pendingRetarget.promise;
+    }
+
+    this.pendingRetarget = null;
+    const myIntent = ++this.intentSeq;
+    let task: Promise<AgentHostStatus> | null = null;
+    task = (async (): Promise<AgentHostStatus> => {
+      try {
+        if (
+          this.state !== "hibernated" ||
+          this.activeStop !== null ||
+          this.activeProcess !== null
+        ) {
+          await this.hibernateInternal();
+        }
+        if (this.intentSeq !== myIntent) {
+          return makeHibernatedStatus();
+        }
+        return await this.startBoot(targetWorkspace, myIntent, opts);
+      } finally {
+        if (this.pendingRetarget?.promise === task) {
+          this.pendingRetarget = null;
+        }
+      }
+    })();
+
+    this.pendingRetarget = { workspacePath: targetWorkspace, promise: task };
+    return task;
+  }
+
+  private async killManagedProcess(managed: ManagedProcess): Promise<void> {
+    if (managed.killPromise) {
+      return managed.killPromise;
+    }
+
+    managed.killPromise = (async () => {
+      managed.unsubscribeExit?.();
+      managed.unsubscribeExit = undefined;
+
+      if (!managed.proc && managed.spawnPromise) {
+        try {
+          managed.proc = await managed.spawnPromise;
+        } catch {
+          return;
+        }
+      }
+
+      if (managed.proc && !managed.killed) {
+        managed.killed = true;
+        await Promise.resolve(managed.proc.kill());
+      }
+    })();
+
+    return managed.killPromise;
+  }
+
+  private hibernateInternal(): Promise<void> {
+    if (
+      this.state === "hibernated" &&
+      this.activeStop === null &&
+      this.activeProcess === null &&
+      this.activeBoot === null
+    ) {
+      return Promise.resolve();
+    }
+
+    if (this.state === "stopping" && this.activeStop !== null && this.activeBoot === null) {
+      return this.activeStop;
+    }
+
+    const stopEpoch = ++this.epoch;
+    this.state = "stopping";
+    this.currentUrl = null;
+    this.currentWorkspacePath = null;
+    this.currentPid = null;
+
+    const procToStop = this.activeProcess;
+    this.activeProcess = null;
+
+    const bootToAbort = this.activeBoot;
+    this.activeBoot = null;
+    if (bootToAbort) {
+      bootToAbort.aborted = true;
+      bootToAbort.resolveAborted();
+    }
+
+    const priorStop = this.activeStop;
+
+    let myStop: Promise<void> | null = null;
+    myStop = (async () => {
+      try {
+        if (priorStop) {
+          await priorStop;
+        }
+        if (procToStop) {
+          await this.killManagedProcess(procToStop);
+        }
+      } finally {
+        if (this.epoch === stopEpoch) {
+          this.state = "hibernated";
+          this.currentUrl = null;
+          this.currentWorkspacePath = null;
+          this.currentPid = null;
+        }
+        if (this.activeStop === myStop) {
+          this.activeStop = null;
+        }
+      }
+    })();
+
+    this.activeStop = myStop;
+    return myStop;
+  }
+
+  private startBoot(
+    workspacePath: string,
+    expectedIntent: number,
+    opts?: EnsureAgentHostOptions,
+  ): Promise<AgentHostStatus> {
+    const bootEpoch = ++this.epoch;
+    this.state = "booting";
+    this.currentUrl = null;
+    this.currentWorkspacePath = workspacePath;
+    this.currentPid = null;
+
+    const managed: ManagedProcess = {
+      epoch: bootEpoch,
+      proc: null,
+      spawnPromise: null,
+      killed: false,
+      killPromise: null,
+    };
+    this.activeProcess = managed;
+
+    let resolveAborted!: () => void;
+    const abortSignalPromise = new Promise<"aborted">((resolve) => {
+      resolveAborted = () => resolve("aborted");
+    });
+
+    const bootRecord: ActiveBoot = {
+      epoch: bootEpoch,
+      workspacePath,
+      promise: Promise.resolve(makeHibernatedStatus()),
+      aborted: false,
+      resolveAborted,
+    };
+    this.activeBoot = bootRecord;
+
+    const clearBootState = () => {
+      if (this.activeBoot === bootRecord) {
+        this.activeBoot = null;
+      }
+      if (this.activeProcess === managed) {
+        this.activeProcess = null;
+      }
+      if (this.epoch === bootEpoch) {
+        this.state = "hibernated";
+        this.currentUrl = null;
+        this.currentWorkspacePath = null;
+        this.currentPid = null;
+      }
+    };
+
+    const bootPromise = (async (): Promise<AgentHostStatus> => {
+      try {
+        const spawnResult =
+          opts !== undefined ? this.spawnHost(workspacePath, opts) : this.spawnHost(workspacePath);
+        let proc: AgentHostProcess;
+        if (isPromiseLike(spawnResult)) {
+          managed.spawnPromise = spawnResult;
+          proc = await spawnResult;
+          managed.proc = proc;
+        } else {
+          proc = spawnResult;
+          managed.proc = proc;
+        }
+
+        if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
+          await this.killManagedProcess(managed);
+          return makeHibernatedStatus();
+        }
+
+        this.currentPid = proc.pid > 0 ? proc.pid : null;
+
+        if (proc.onExit) {
+          const unsub = proc.onExit(() => {
+            if (
+              this.state === "ready" &&
+              this.epoch === bootEpoch &&
+              this.activeProcess === managed
+            ) {
+              this.epoch++;
+              managed.unsubscribeExit?.();
+              managed.unsubscribeExit = undefined;
+              this.activeProcess = null;
+              this.state = "hibernated";
+              this.currentUrl = null;
+              this.currentWorkspacePath = null;
+              this.currentPid = null;
+            }
+          });
+          if (typeof unsub === "function") {
+            managed.unsubscribeExit = unsub;
+          }
+        }
+
+        const guardedReady = proc.ready.then(
+          (url) => ({ kind: "ready" as const, url }),
+          (err: unknown) => ({ kind: "error" as const, err }),
+        );
+
+        const outcome = await Promise.race([
+          guardedReady,
+          abortSignalPromise.then(() => ({ kind: "aborted" as const })),
+        ]);
+
+        if (
+          outcome.kind === "aborted" ||
+          bootRecord.aborted ||
+          this.epoch !== bootEpoch ||
+          this.intentSeq !== expectedIntent
+        ) {
+          await this.killManagedProcess(managed);
+          return makeHibernatedStatus();
+        }
+
+        if (outcome.kind === "error") {
+          clearBootState();
+          await this.killManagedProcess(managed);
+          throw outcome.err;
+        }
+
+        this.activeBoot = null;
+        this.state = "ready";
+        this.currentUrl = outcome.url || proc.url;
+        this.currentWorkspacePath = workspacePath;
+        this.currentPid = proc.pid > 0 ? proc.pid : null;
+        return this.status();
+      } catch (err) {
+        if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
+          await this.killManagedProcess(managed).catch(() => undefined);
+          return makeHibernatedStatus();
+        }
+        clearBootState();
+        await this.killManagedProcess(managed).catch(() => undefined);
+        throw err;
+      }
+    })();
+
+    bootRecord.promise = bootPromise;
+    return bootPromise;
+  }
+}

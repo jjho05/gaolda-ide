@@ -2,8 +2,15 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
+  type AgentHostController,
+  LazyAgentHostController,
+  normalizeAgentWorkspacePath,
+} from "@gaolda/agent-harness";
+import {
+  AgentHostStatusSchema,
   type DaemonDiscovery,
   DaemonStatusSchema,
+  EditorSettingsPatchSchema,
   type HardwareSnapshot,
   IdeHostStatusSchema,
   JSON_RPC_ERROR_CODES,
@@ -39,6 +46,11 @@ import {
   writeDiscoveryFile,
 } from "./auth.js";
 import { type GaoldaDb, openGaoldaDb } from "./db.js";
+import {
+  readEditorSettings,
+  resolveDefaultTheiaSettingsPath,
+  writeEditorSettingsPatch,
+} from "./editor-settings.js";
 import { type HardwareProbeIO, probeHardware } from "./hardware-profiler.js";
 import { ProjectRegistry } from "./project-registry.js";
 
@@ -84,6 +96,11 @@ const IdeEnsureParamsSchema = z
     message: "ide.ensure requires either projectId or workspacePath",
   });
 
+const AgentEnsureParamsSchema = z.object({
+  projectId: z.string().trim().min(1).optional(),
+  workspacePath: z.string().trim().min(1).optional(),
+});
+
 /**
  * Error raised when `start()` is aborted because `stop()` was called concurrently.
  */
@@ -114,9 +131,11 @@ export class RpcParamsError extends Error {
 export interface DaemonServerOptions {
   runDir?: string;
   dbPath?: string;
+  theiaSettingsPath?: string;
   allowedOrigins?: string[];
   hardwareProbe?: Partial<HardwareProbeIO>;
   ideController?: IdeHostController;
+  agentController?: AgentHostController;
 }
 
 /**
@@ -305,8 +324,16 @@ function writeUpgradeRejection(
 export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer {
   const runDir = opts.runDir ? path.resolve(opts.runDir) : getDefaultRunDir();
   const dbPath = opts.dbPath ? path.resolve(opts.dbPath) : path.join(runDir, "gaolda.sqlite");
+  const theiaSettingsPath = opts.theiaSettingsPath
+    ? path.resolve(opts.theiaSettingsPath)
+    : resolveDefaultTheiaSettingsPath();
   const allowedOrigins = [...(opts.allowedOrigins ?? DEFAULT_SERVER_ALLOWED_ORIGINS)];
   const ideController: IdeHostController = opts.ideController ?? new LazyIdeHostController();
+  const agentController: AgentHostController =
+    opts.agentController ??
+    new LazyAgentHostController({
+      dshHomeDir: path.join(path.dirname(runDir), "agent-harness"),
+    });
   const handlers = new Map<string, RpcMethodHandler>();
 
   let discovery: DaemonDiscovery | null = null;
@@ -691,9 +718,14 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
           await removeDiscoveryFile(runDir, tokenToMatch);
         }
         await closeTransports();
-        await ideController.hibernate().catch(() => {
-          // Ensure daemon teardown completes even if IDE host teardown throws
-        });
+        await Promise.all([
+          ideController.hibernate().catch(() => {
+            // Ensure daemon teardown completes even if IDE host teardown throws
+          }),
+          agentController.hibernate().catch(() => {
+            // Ensure daemon teardown completes even if Agent host teardown throws
+          }),
+        ]);
         registry = null;
         if (db !== null) {
           db.close();
@@ -715,6 +747,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     const persistedProfile = getPersistedProfile();
     const activeProfile = persistedProfile ?? (await buildHardwareSnapshot()).activeProfile;
     const ideHost = IdeHostStatusSchema.parse(ideController.status());
+    const agentHost = AgentHostStatusSchema.parse(agentController.status());
     const status = {
       pid: process.pid,
       port: discovery?.port ?? boundPort,
@@ -725,6 +758,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       mode: ideHost.state === "ready" ? ("ide" as const) : ("app" as const),
       activeProfile,
       ideHost,
+      agentHost,
     };
     DaemonStatusSchema.parse(status);
     return status;
@@ -783,7 +817,28 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       ...Object.fromEntries(patchEntries),
     });
     requireDb().setSetting(SETTING_UI_PREFERENCES, JSON.stringify(next));
+    if (parsed.data.theme !== undefined) {
+      const targetColorTheme =
+        parsed.data.theme === "gaolda-light" ? "Gaolda Light" : "Gaolda Dark";
+      try {
+        writeEditorSettingsPatch(theiaSettingsPath, {
+          "workbench.colorTheme": targetColorTheme,
+        });
+      } catch {
+        // Keep SQLite UI preferences authoritative if Theia config dir is read-only
+      }
+    }
     return next;
+  });
+
+  handlers.set("editorSettings.get", () => readEditorSettings(theiaSettingsPath));
+
+  handlers.set("editorSettings.set", (params) => {
+    const parsed = EditorSettingsPatchSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcParamsError("Invalid params for editorSettings.set", parsed.error.flatten());
+    }
+    return writeEditorSettingsPatch(theiaSettingsPath, parsed.data);
   });
 
   handlers.set("ide.status", () => IdeHostStatusSchema.parse(ideController.status()));
@@ -878,6 +933,106 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       }
     }
     return IdeHostStatusSchema.parse(ideController.status());
+  });
+
+  handlers.set("agent.status", () => AgentHostStatusSchema.parse(agentController.status()));
+
+  handlers.set("agent.ensure", async (params) => {
+    if (stopping) {
+      throw new Error("Daemon is shutting down");
+    }
+
+    const parsed = AgentEnsureParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcParamsError("Invalid params for agent.ensure", parsed.error.flatten());
+    }
+
+    let workspacePath: string | undefined;
+    if (parsed.data.workspacePath !== undefined) {
+      try {
+        workspacePath = normalizeAgentWorkspacePath(parsed.data.workspacePath);
+      } catch (err) {
+        throw new RpcParamsError(
+          err instanceof Error ? err.message : "Invalid workspacePath for agent.ensure",
+        );
+      }
+    }
+
+    if (parsed.data.projectId !== undefined) {
+      const project = requireRegistry().getById(parsed.data.projectId);
+      if (!project) {
+        throw new RpcParamsError(`Unknown projectId: ${parsed.data.projectId}`);
+      }
+      const normalizedProjectPath = normalizeAgentWorkspacePath(project.path);
+      if (workspacePath !== undefined && workspacePath !== normalizedProjectPath) {
+        throw new RpcParamsError(
+          `Conflicting workspacePath for projectId ${parsed.data.projectId}`,
+        );
+      }
+      workspacePath = normalizedProjectPath;
+    }
+
+    if (!workspacePath) {
+      const firstProject = requireRegistry().list()[0];
+      workspacePath = firstProject ? normalizeAgentWorkspacePath(firstProject.path) : os.homedir();
+    }
+
+    if (stopping) {
+      throw new Error("Daemon is shutting down");
+    }
+
+    const prefs = getPersistedUiPreferences();
+    const ensurePromise = agentController.ensureRunning(workspacePath, {
+      locale: prefs.locale,
+      theme: prefs.theme,
+      offlineMode: prefs.offlineMode,
+    });
+    const initiatedStatus = AgentHostStatusSchema.parse(agentController.status());
+    broadcastEvent({
+      method: "agent.status",
+      params:
+        initiatedStatus.state === "hibernated"
+          ? AgentHostStatusSchema.parse({
+              state: "booting",
+              url: null,
+              workspacePath,
+              pid: null,
+              engine: "deepseek-harness",
+            })
+          : initiatedStatus,
+    });
+
+    try {
+      await ensurePromise;
+      if (stopping) {
+        if (agentController.status().state !== "hibernated") {
+          await agentController.hibernate().catch(() => undefined);
+        }
+        throw new Error("Daemon is shutting down");
+      }
+
+      const liveStatus = AgentHostStatusSchema.parse(agentController.status());
+      broadcastEvent({ method: "agent.status", params: liveStatus });
+      return liveStatus;
+    } catch (err) {
+      if (!stopping) {
+        const liveStatus = AgentHostStatusSchema.parse(agentController.status());
+        broadcastEvent({ method: "agent.status", params: liveStatus });
+      }
+      throw err;
+    }
+  });
+
+  handlers.set("agent.hibernate", async () => {
+    try {
+      await agentController.hibernate();
+    } finally {
+      if (!stopping) {
+        const liveStatus = AgentHostStatusSchema.parse(agentController.status());
+        broadcastEvent({ method: "agent.status", params: liveStatus });
+      }
+    }
+    return AgentHostStatusSchema.parse(agentController.status());
   });
 
   return {

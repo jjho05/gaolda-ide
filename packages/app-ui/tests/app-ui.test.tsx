@@ -168,13 +168,40 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
   });
 
-  it("opens inline Model selector popover in Agents mode, captures prompt draft truthfully, and navigates straight to Settings -> Modelos", async () => {
+  it("hydrates embedded DeepSeek Harness in Agents mode, supports hibernate/wake, and navigates to Settings -> Modelos", async () => {
     const call = vi.fn(async (method: string) => {
       if (method === "hardware.snapshot") return makeEcoHardware(16384);
       if (method === "projects.list") {
         return [{ id: "abc1234567890def", name: "demo", path: "/tmp/demo", lastOpenedAt: null }];
       }
       if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "agent.status") {
+        return {
+          state: "hibernated",
+          url: null,
+          workspacePath: null,
+          pid: null,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "agent.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49888/?gaolda_embed=testsecret",
+          workspacePath: "/tmp/demo",
+          pid: 6200,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "agent.hibernate") {
+        return {
+          state: "hibernated",
+          url: null,
+          workspacePath: null,
+          pid: null,
+          engine: "deepseek-harness",
+        };
+      }
       return {};
     });
 
@@ -184,20 +211,24 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByRole("button", { name: /^Eco · 16 GB$/i })).toBeInTheDocument(),
     );
 
-    // Composer draft submission shows truthful Milestone 2 status
-    const promptInput = screen.getByLabelText(/Mensaje para el agente/i);
-    fireEvent.change(promptInput, { target: { value: "Auditar server.ts" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Enviar$/i }));
-    expect(screen.getByText(/Auditar server\.ts/)).toBeInTheDocument();
-    expect(screen.getByText(/Borrador capturado localmente/i)).toBeInTheDocument();
-
-    const modelChip = screen.getByRole("button", { name: /Modelo:/i });
-    fireEvent.click(modelChip);
-
-    const manageModelsBtn = await screen.findByRole("button", {
-      name: /Gestionar modelos \(Model Hub\)/i,
+    // Embedded DeepSeek Harness iframe mounts lazily via agent.ensure
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("agent.ensure", { projectId: "abc1234567890def" });
+      expect(screen.getByTitle(/Gaolda Agents \(DeepSeek Harness\)/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49888/?gaolda_embed=testsecret",
+      );
     });
-    fireEvent.click(manageModelsBtn);
+
+    // Hibernating Agents stops DSH and offers Wake Agents
+    fireEvent.click(screen.getByRole("button", { name: /^Hibernar Agents$/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("agent.hibernate", {});
+      expect(screen.getByRole("button", { name: /^Despertar Agents$/i })).toBeInTheDocument();
+    });
+
+    // Quick Models button jumps directly to Settings -> Modelos (Model Hub)
+    fireEvent.click(screen.getByRole("button", { name: /Modelos/i }));
 
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /Modelos \(Model Hub\)/i })).toBeInTheDocument(),
@@ -208,6 +239,74 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     fireEvent.click(refreshHwBtn);
     await waitFor(() =>
       expect(call.mock.calls.filter(([method]) => method === "hardware.snapshot")).toHaveLength(2),
+    );
+  });
+
+  it("opens Unified Settings via Cmd+, and edits real VS Code editorSettings directly inline", async () => {
+    const editorState = {
+      "files.autoSave": "afterDelay",
+      "files.autoSaveDelay": 1000,
+      "editor.fontFamily": "'JetBrains Mono', monospace",
+      "editor.fontSize": 13,
+      "editor.fontLigatures": true,
+      "editor.tabSize": 2,
+      "editor.insertSpaces": true,
+      "editor.wordWrap": "on",
+      "editor.formatOnSave": true,
+      "editor.minimap.enabled": true,
+      "editor.lineNumbers": "on",
+      "editor.cursorStyle": "line",
+      "workbench.colorTheme": "Gaolda Dark",
+      "terminal.integrated.fontSize": 12,
+      "terminal.integrated.cursorBlinking": true,
+      "git.autofetch": false,
+      "git.confirmSync": true,
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "editorSettings.get") return { ...editorState };
+      if (method === "editorSettings.set") {
+        Object.assign(editorState, params);
+        return { ...editorState };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} initialLocale="es" />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
+
+    // Muscle-memory Cmd+, opens Unified Settings directly with VS Code settings right there
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /^General$/i })).toBeInTheDocument(),
+    );
+
+    fireEvent.change(screen.getByLabelText(/Files: Auto Save/i), {
+      target: { value: "onFocusChange" },
+    });
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("editorSettings.set", {
+        "files.autoSave": "onFocusChange",
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText(/Editor: Tab Size/i), {
+      target: { value: "4" },
+    });
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("editorSettings.set", { "editor.tabSize": 4 }),
+    );
+
+    fireEvent.click(screen.getByRole("switch", { name: /Editor: Minimap/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("editorSettings.set", {
+        "editor.minimap.enabled": false,
+      }),
     );
   });
 

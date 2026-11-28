@@ -858,11 +858,13 @@ textarea:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  min-height: 38px;
-  padding: 6px 14px;
+  gap: 10px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
   background-color: var(--gaolda-bg-canvas);
   border-bottom: 1px solid var(--gaolda-border-subtle);
+  flex-wrap: nowrap;
 }
 
 .gaolda-agents-subheader-meta {
@@ -870,13 +872,46 @@ textarea:focus-visible,
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex: 1;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.gaolda-agents-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gaolda-agents-pid {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.gaolda-agents-subheader-meta .gaolda-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.gaolda-agents-subheader .gaolda-actions {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.gaolda-agents-subheader .gaolda-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gaolda-agents-active-name {
   font-size: 13px;
   font-weight: 600;
   color: var(--gaolda-text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gaolda-chat-stream {
@@ -1228,4 +1263,71 @@ textarea:focus-visible,
   background-color: var(--gaolda-accent-soft);
   color: var(--gaolda-accent);
   border-color: var(--gaolda-accent);
+}
+
+.gaolda-agent-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background-color: var(--gaolda-bg-canvas);
+}
+
+.gaolda-statusbar-sep {
+  color: var(--gaolda-text-dim);
+}
+
+.gaolda-settings-layout {
+  grid-template-columns: 236px minmax(0, 1fr);
+}
+
+.gaolda-settings-group-label {
+  padding: 10px 10px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--gaolda-text-dim);
+}
+
+.gaolda-settings-group-label:first-child {
+  padding-top: 4px;
+}
+
+.gaolda-settings-searchbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  max-width: 760px;
+}
+
+.gaolda-settings-search-input {
+  flex: 1;
+  font-family: var(--gaolda-font-ui);
+}
+
+.gaolda-settings-subhead {
+  padding: 16px 0 6px;
+  border-bottom: 1px solid var(--gaolda-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gaolda-setting-key {
+  font-family: var(--gaolda-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--gaolda-text-dim);
+  margin-left: 6px;
+}
+
+.gaolda-input--number {
+  width: 84px;
+  text-align: right;
+}
+
+.gaolda-input--wide {
+  width: 240px;
 }

@@ -1,4 +1,7 @@
 import type {
+  AgentHostStatus,
+  EditorSettings,
+  EditorSettingsPatch,
   HardwareSnapshot,
   IdeHostStatus,
   IdeMode,
@@ -13,6 +16,9 @@ import type {
 } from "@gaolda/contracts";
 
 export type {
+  AgentHostStatus,
+  EditorSettings,
+  EditorSettingsPatch,
   HardwareSnapshot,
   IdeHostStatus,
   IdeMode,
@@ -141,7 +147,9 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   const listeners = new Set<(event: DaemonEvent) => void>();
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let lastIdeStatusJson = "";
-  let latestMutationSeq = 0;
+  let lastAgentStatusJson = "";
+  let latestIdeMutationSeq = 0;
+  let latestAgentMutationSeq = 0;
 
   async function resolveConnection(forceRefresh = false): Promise<DaemonConnection> {
     if (forceRefresh || !cachedConnPromise) {
@@ -170,13 +178,29 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
       return;
     }
     pollTimer = setInterval(() => {
-      const pollSeq = latestMutationSeq;
+      const idePollSeq = latestIdeMutationSeq;
       void call("ide.status", {})
         .then((status) => {
           const serialized = JSON.stringify(status) ?? "";
-          if (pollSeq === latestMutationSeq && serialized !== lastIdeStatusJson) {
+          if (idePollSeq === latestIdeMutationSeq && serialized !== lastIdeStatusJson) {
             lastIdeStatusJson = serialized;
             emitEvent({ method: "ide.status", params: status });
+          }
+        })
+        .catch(() => {
+          // Ignore transient polling failures
+        });
+
+      const agentPollSeq = latestAgentMutationSeq;
+      void call("agent.status", {})
+        .then((status) => {
+          if (!isRecord(status) || typeof status.state !== "string") {
+            return;
+          }
+          const serialized = JSON.stringify(status) ?? "";
+          if (agentPollSeq === latestAgentMutationSeq && serialized !== lastAgentStatusJson) {
+            lastAgentStatusJson = serialized;
+            emitEvent({ method: "agent.status", params: status });
           }
         })
         .catch(() => {
@@ -218,7 +242,9 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     params: Record<string, unknown> = {},
   ): Promise<unknown> {
     const isIdeMutation = method === "ide.ensure" || method === "ide.hibernate";
-    const callMutationSeq = isIdeMutation ? ++latestMutationSeq : latestMutationSeq;
+    const isAgentMutation = method === "agent.ensure" || method === "agent.hibernate";
+    const callIdeSeq = isIdeMutation ? ++latestIdeMutationSeq : latestIdeMutationSeq;
+    const callAgentSeq = isAgentMutation ? ++latestAgentMutationSeq : latestAgentMutationSeq;
     let conn = await resolveConnection(false);
     let response: Response;
 
@@ -266,9 +292,13 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     }
 
     const result = payload.result;
-    if (isIdeMutation && callMutationSeq === latestMutationSeq) {
+    if (isIdeMutation && callIdeSeq === latestIdeMutationSeq) {
       lastIdeStatusJson = JSON.stringify(result) ?? "";
       emitEvent({ method: "ide.status", params: result });
+    }
+    if (isAgentMutation && callAgentSeq === latestAgentMutationSeq) {
+      lastAgentStatusJson = JSON.stringify(result) ?? "";
+      emitEvent({ method: "agent.status", params: result });
     }
     return result;
   }

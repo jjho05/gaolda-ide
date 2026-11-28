@@ -14,8 +14,13 @@ export const RPC_METHODS = [
   "ide.status",
   "ide.ensure",
   "ide.hibernate",
+  "agent.status",
+  "agent.ensure",
+  "agent.hibernate",
   "settings.get",
   "settings.set",
+  "editorSettings.get",
+  "editorSettings.set",
 ] as const;
 
 export const RpcMethodSchema = z.enum(RPC_METHODS);

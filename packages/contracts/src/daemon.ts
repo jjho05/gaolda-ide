@@ -43,6 +43,38 @@ export const UiPreferencesPatchSchema = UiPreferencesSchema.partial().strict();
 export type UiPreferencesPatch = z.infer<typeof UiPreferencesPatchSchema>;
 
 /**
+ * Real VS Code / Eclipse Theia `settings.json` keys surfaced directly in Gaolda Unified Settings.
+ */
+export const EditorSettingsSchema = z.object({
+  "files.autoSave": z
+    .enum(["off", "afterDelay", "onFocusChange", "onWindowChange"])
+    .default("afterDelay"),
+  "files.autoSaveDelay": z.number().int().min(100).max(60000).default(1000),
+  "editor.fontFamily": z.string().min(1).default("'JetBrains Mono', monospace"),
+  "editor.fontSize": z.number().int().min(8).max(36).default(13),
+  "editor.fontLigatures": z.boolean().default(true),
+  "editor.tabSize": z.number().int().min(1).max(8).default(2),
+  "editor.insertSpaces": z.boolean().default(true),
+  "editor.wordWrap": z.enum(["off", "on", "wordWrapColumn", "bounded"]).default("on"),
+  "editor.formatOnSave": z.boolean().default(true),
+  "editor.minimap.enabled": z.boolean().default(true),
+  "editor.lineNumbers": z.enum(["on", "off", "relative"]).default("on"),
+  "editor.cursorStyle": z.enum(["line", "block", "underline"]).default("line"),
+  "workbench.colorTheme": z.string().min(1).default("Gaolda Dark"),
+  "terminal.integrated.fontSize": z.number().int().min(8).max(32).default(12),
+  "terminal.integrated.cursorBlinking": z.boolean().default(true),
+  "git.autofetch": z.boolean().default(false),
+  "git.confirmSync": z.boolean().default(true),
+});
+export type EditorSettings = z.infer<typeof EditorSettingsSchema>;
+
+/**
+ * Strict partial patch payload accepted by `editorSettings.set`.
+ */
+export const EditorSettingsPatchSchema = EditorSettingsSchema.partial().strict();
+export type EditorSettingsPatch = z.infer<typeof EditorSettingsPatchSchema>;
+
+/**
  * Loopback daemon discovery file schema. Enforces a >=256-bit (64+ char) bearer token.
  */
 export const DaemonDiscoverySchema = z.object({
@@ -67,6 +99,18 @@ export const IdeHostStatusSchema = z.object({
 export type IdeHostStatus = z.infer<typeof IdeHostStatusSchema>;
 
 /**
+ * Lifecycle state of the lazy-started DeepSeek Harness (`dsh`) Agent host process.
+ */
+export const AgentHostStatusSchema = z.object({
+  state: z.enum(["hibernated", "booting", "ready", "stopping"]),
+  url: z.string().nullable(),
+  workspacePath: z.string().nullable().default(null),
+  pid: z.number().int().positive().nullable().default(null),
+  engine: z.literal("deepseek-harness").default("deepseek-harness"),
+});
+export type AgentHostStatus = z.infer<typeof AgentHostStatusSchema>;
+
+/**
  * Runtime status payload returned by `daemon.status`.
  */
 export const DaemonStatusSchema = z.object({
@@ -77,5 +121,6 @@ export const DaemonStatusSchema = z.object({
   mode: IdeModeSchema.default("app"),
   activeProfile: ResourceProfileSchema,
   ideHost: IdeHostStatusSchema.optional(),
+  agentHost: AgentHostStatusSchema.optional(),
 });
 export type DaemonStatus = z.infer<typeof DaemonStatusSchema>;
