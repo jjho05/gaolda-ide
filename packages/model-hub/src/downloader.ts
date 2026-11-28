@@ -7,11 +7,7 @@ import {
   type DownloadTarget,
 } from "@gaolda/contracts";
 import { ChecksumMismatchError, DownloadCancelledError, OfflineModeError } from "./errors.js";
-import {
-  destroyWriteStreamQuietly,
-  finalizeWriteStream,
-  writeChunkWithBackpressure,
-} from "./stream-utils.js";
+import { type TrackedFileWriter, createTrackedFileWriter } from "./stream-utils.js";
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
@@ -144,7 +140,7 @@ export async function downloadVerifiedFile(
 
   await fs.promises.mkdir(path.dirname(resolvedDest), { recursive: true });
 
-  let writeStream: fs.WriteStream | null = null;
+  let writer: TrackedFileWriter | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   let abortListener: (() => void) | null = null;
   let receivedBytes = 0;
@@ -171,14 +167,14 @@ export async function downloadVerifiedFile(
     });
 
     const hash = crypto.createHash("sha256");
-    writeStream = fs.createWriteStream(partPath, { flags: "w" });
+    writer = createTrackedFileWriter(partPath);
 
     if (response.body === null) {
       const buf = Buffer.from(await response.arrayBuffer());
       if (buf.byteLength > 0) {
         hash.update(buf);
         receivedBytes += buf.byteLength;
-        await writeChunkWithBackpressure(writeStream, buf);
+        await writer.write(buf);
         emitProgress(opts.onProgress, {
           downloadId,
           target,
@@ -214,7 +210,7 @@ export async function downloadVerifiedFile(
           const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
           hash.update(buf);
           receivedBytes += buf.byteLength;
-          await writeChunkWithBackpressure(writeStream, buf);
+          await writer.write(buf);
           emitProgress(opts.onProgress, {
             downloadId,
             target,
@@ -233,8 +229,8 @@ export async function downloadVerifiedFile(
       throw new DownloadCancelledError(fileName, { cause: opts.signal.reason });
     }
 
-    await finalizeWriteStream(writeStream);
-    writeStream = null;
+    await writer.finalize();
+    writer = null;
 
     if (contentEncoding === null && totalBytes !== null && receivedBytes < totalBytes) {
       throw new Error(
@@ -290,8 +286,10 @@ export async function downloadVerifiedFile(
       sha256: actualSha256,
     };
   } catch (err) {
-    await destroyWriteStreamQuietly(writeStream);
-    writeStream = null;
+    if (writer !== null) {
+      await writer.destroy();
+      writer = null;
+    }
     await fs.promises.rm(partPath, { force: true }).catch(() => {});
 
     const cancelled = isAbortLikeError(err, opts.signal);

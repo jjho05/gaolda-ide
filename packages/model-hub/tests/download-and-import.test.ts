@@ -296,6 +296,40 @@ describe("downloadVerifiedFile", () => {
       sha256: sha256Of(payload),
     });
   });
+
+  it("handles async WriteStream open failures (EISDIR on .part) across multi-chunk streams without crashing and preserves healthy destPath", async () => {
+    const tmp = makeTempDir("gaolda-dl-eisdir-");
+    const destPath = path.join(tmp, "model.gguf");
+    const originalHealthy = Buffer.from("GGUF-ORIGINAL-SAFE");
+    fs.writeFileSync(destPath, originalHealthy);
+    // Pre-create .part as a directory so fs.createWriteStream fails asynchronously with EISDIR
+    fs.mkdirSync(`${destPath}.part`);
+
+    const chunk1 = Buffer.from("GGUF-CHUNK-1-");
+    const chunk2 = Buffer.from("CHUNK-2");
+    const { baseUrl } = await startTestServer((_req, res) => {
+      res.writeHead(200, {
+        "Content-Length": String(chunk1.byteLength + chunk2.byteLength),
+      });
+      res.write(chunk1);
+      setTimeout(() => {
+        res.end(chunk2);
+      }, 20);
+    });
+
+    const events: DownloadProgressEvent[] = [];
+    await expect(
+      downloadVerifiedFile({
+        url: `${baseUrl}/eisdir.gguf`,
+        destPath,
+        offlineMode: false,
+        onProgress: (ev) => events.push(ev),
+      }),
+    ).rejects.toThrow(/EISDIR|directory/i);
+
+    expect(fs.readFileSync(destPath)).toEqual(originalHealthy);
+    expect(events.at(-1)?.state).toBe("failed");
+  });
 });
 
 describe("importLocalGguf & importLocalLlamaRuntime (USB Offline Importer)", () => {
@@ -418,5 +452,23 @@ describe("importLocalGguf & importLocalLlamaRuntime (USB Offline Importer)", () 
     await expect(
       importLocalLlamaRuntime({ sourcePath: emptyBin, runtimesDir, backend: "cpu" }),
     ).rejects.toThrow(/empty/i);
+  });
+
+  it("rejects cleanly without unhandled stream error crash when USB staging .part fails to open (EISDIR)", async () => {
+    const tmp = makeTempDir("gaolda-usb-eisdir-");
+    const usbDir = path.join(tmp, "usb");
+    const modelsDir = path.join(tmp, "models");
+    fs.mkdirSync(usbDir, { recursive: true });
+    fs.mkdirSync(modelsDir, { recursive: true });
+
+    const sourcePath = path.join(usbDir, "model-q4_k_m.gguf");
+    const ggufBytes = Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(256, 0x12)]);
+    fs.writeFileSync(sourcePath, ggufBytes);
+
+    // Block staging path by creating model-q4_k_m.gguf.part as a directory
+    fs.mkdirSync(path.join(modelsDir, "model-q4_k_m.gguf.part"));
+
+    await expect(importLocalGguf({ sourcePath, modelsDir })).rejects.toThrow(/EISDIR|directory/i);
+    expect(fs.readFileSync(sourcePath)).toEqual(ggufBytes);
   });
 });

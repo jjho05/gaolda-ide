@@ -11,11 +11,7 @@ import {
 } from "@gaolda/contracts";
 import { inferQuantizationFromFilename } from "./catalog.js";
 import { InvalidGgufError } from "./errors.js";
-import {
-  destroyWriteStreamQuietly,
-  finalizeWriteStream,
-  writeChunkWithBackpressure,
-} from "./stream-utils.js";
+import { type TrackedFileWriter, createTrackedFileWriter } from "./stream-utils.js";
 
 const GGUF_MAGIC = Buffer.from("GGUF", "ascii");
 
@@ -80,7 +76,9 @@ async function streamHashAndOptionalCopy(
 ): Promise<{ sha256: string; sizeBytes: number }> {
   const hash = crypto.createHash("sha256");
   const readStream = fs.createReadStream(sourcePath);
-  const writeStream = destPartPath ? fs.createWriteStream(destPartPath, { flags: "w" }) : null;
+  const writer: TrackedFileWriter | null = destPartPath
+    ? createTrackedFileWriter(destPartPath)
+    : null;
   let sizeBytes = 0;
 
   try {
@@ -88,13 +86,13 @@ async function streamHashAndOptionalCopy(
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       hash.update(buf);
       sizeBytes += buf.byteLength;
-      if (writeStream) {
-        await writeChunkWithBackpressure(writeStream, buf);
+      if (writer) {
+        await writer.write(buf);
       }
     }
 
-    if (writeStream) {
-      await finalizeWriteStream(writeStream);
+    if (writer) {
+      await writer.finalize();
     }
 
     return {
@@ -103,7 +101,9 @@ async function streamHashAndOptionalCopy(
     };
   } catch (err) {
     readStream.destroy();
-    await destroyWriteStreamQuietly(writeStream);
+    if (writer) {
+      await writer.destroy();
+    }
     if (destPartPath) {
       await fs.promises.rm(destPartPath, { force: true }).catch(() => {});
     }
