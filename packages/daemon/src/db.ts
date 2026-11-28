@@ -50,6 +50,16 @@ interface DbMigration {
   readonly up: (sqlite: Database.Database) => void;
 }
 
+const DEFAULT_ROUTING_CONFIG_JSON = JSON.stringify({
+  chatModel: null,
+  agentModel: null,
+  fimModel: null,
+  contextTokenBudget: 8192,
+  chatLightMode: true,
+  autoUnloadMinutes: 10,
+  lanHosts: [],
+});
+
 const MIGRATIONS: readonly DbMigration[] = [
   {
     version: 1,
@@ -73,6 +83,51 @@ const MIGRATIONS: readonly DbMigration[] = [
           updated_at TEXT NOT NULL
         );
       `);
+    },
+  },
+  {
+    version: 2,
+    name: "002_model_hub",
+    up: (sqlite) => {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS local_models (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          repo_id TEXT,
+          file_name TEXT NOT NULL,
+          quantization TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          sha256 TEXT NOT NULL,
+          local_path TEXT NOT NULL UNIQUE,
+          source TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_local_models_created_at
+          ON local_models (created_at);
+
+        CREATE TABLE IF NOT EXISTS provider_configs (
+          id TEXT PRIMARY KEY,
+          provider TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          base_url TEXT NOT NULL,
+          default_model TEXT NOT NULL,
+          has_api_key INTEGER NOT NULL DEFAULT 0,
+          key_hint TEXT,
+          prompt_cache_enabled INTEGER NOT NULL DEFAULT 1,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_provider_configs_provider
+          ON provider_configs (provider);
+      `);
+
+      sqlite
+        .prepare<[string, string, string]>(
+          "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+        )
+        .run("model_routing_config", DEFAULT_ROUTING_CONFIG_JSON, new Date().toISOString());
     },
   },
 ];

@@ -1,20 +1,42 @@
 import { describe, expect, it } from "vitest";
 import {
+  ActiveLocalModelStateSchema,
+  ActiveLocalModelStatusSchema,
+  CatalogModelEntrySchema,
+  CloudProviderConfigSchema,
+  CloudProviderKindSchema,
+  CloudProviderSaveParamsSchema,
   DaemonDiscoverySchema,
   DaemonStatusSchema,
+  DownloadProgressEventSchema,
+  DownloadStateSchema,
+  DownloadTargetSchema,
+  ExternalProviderDiscoverySchema,
+  ExternalProviderKindSchema,
+  ExternalProviderScopeSchema,
   GpuBackendSchema,
   HardwareSnapshotSchema,
+  HfModelResultSchema,
   IdeHostStatusSchema,
   IdeModeSchema,
   JsonRpcErrorSchema,
   JsonRpcRequestSchema,
   JsonRpcSuccessSchema,
+  LlamaRuntimeStatusSchema,
+  LocalModelEntrySchema,
+  LocalModelSourceSchema,
   LocaleSchema,
+  ModelRoutingConfigPatchSchema,
+  ModelRoutingConfigSchema,
   ProjectSchema,
+  RPC_METHODS,
+  RamEstimateSchema,
+  RamFitStatusSchema,
   ResourceProfileSchema,
   RpcMethodSchema,
   StartupModeSchema,
   ThemeSchema,
+  TurnTokenEstimateSchema,
   UiPreferencesPatchSchema,
   UiPreferencesSchema,
   deriveProjectId,
@@ -288,5 +310,367 @@ describe("contracts: UI preferences, locale, theme & startupMode (Paso 0.1)", ()
     expect(UiPreferencesPatchSchema.safeParse({ theme: "Gaolda Dark" }).success).toBe(false);
     expect(UiPreferencesPatchSchema.safeParse({ offlineMode: "true" }).success).toBe(false);
     expect(UiPreferencesPatchSchema.safeParse({ unknownKey: "x" }).success).toBe(false);
+  });
+});
+
+describe("contracts: Milestone 2 Model Hub schemas & RPC methods", () => {
+  it("validates RamFitStatusSchema and RamEstimateSchema and rejects invalid values", () => {
+    for (const fit of ["green", "yellow", "red"] as const) {
+      expect(RamFitStatusSchema.parse(fit)).toBe(fit);
+    }
+    expect(RamFitStatusSchema.safeParse("amber").success).toBe(false);
+
+    const green = RamEstimateSchema.parse({
+      ggufBytes: 2_000_000_000,
+      ctxTokens: 8192,
+      kvCacheBytes: 268_435_456,
+      estimatedRamBytes: 2_568_435_456,
+      estimatedRamMb: 2449,
+      freeRamBytes: 6_000_000_000,
+      freeRamMb: 5722,
+      ratio: 0.428,
+      fit: "green",
+      suggestedCtx: null,
+      requiresConfirmation: false,
+    });
+    expect(green.fit).toBe("green");
+    expect(green.suggestedCtx).toBeNull();
+
+    const red = RamEstimateSchema.parse({
+      ggufBytes: 5_000_000_000,
+      ctxTokens: 16384,
+      kvCacheBytes: 536_870_912,
+      estimatedRamBytes: 6_286_870_912,
+      estimatedRamMb: 5996,
+      freeRamBytes: 6_000_000_000,
+      freeRamMb: 5722,
+      ratio: 1.048,
+      fit: "red",
+      suggestedCtx: 8192,
+      requiresConfirmation: true,
+    });
+    expect(red.requiresConfirmation).toBe(true);
+    expect(red.suggestedCtx).toBe(8192);
+
+    expect(
+      RamEstimateSchema.safeParse({
+        ...green,
+        ggufBytes: -1,
+      }).success,
+    ).toBe(false);
+    expect(
+      RamEstimateSchema.safeParse({
+        ...green,
+        ctxTokens: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      RamEstimateSchema.safeParse({
+        ...green,
+        suggestedCtx: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      RamEstimateSchema.safeParse({
+        ...green,
+        ratio: -0.1,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates LocalModelEntrySchema, CatalogModelEntrySchema, and HfModelResultSchema", () => {
+    for (const source of ["catalog", "huggingface", "usb"] as const) {
+      expect(LocalModelSourceSchema.parse(source)).toBe(source);
+    }
+    expect(LocalModelSourceSchema.safeParse("s3").success).toBe(false);
+
+    const usbModel = LocalModelEntrySchema.parse({
+      id: "model-qwen-3b",
+      name: "Qwen 2.5 Coder 3B",
+      repoId: null,
+      fileName: "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+      quantization: "Q4_K_M",
+      sizeBytes: 2_100_000_000,
+      sha256: "a".repeat(64),
+      localPath: "/Users/dev/.gaolda/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+      source: "usb",
+      createdAt: "2026-11-28T19:00:00Z",
+    });
+    expect(usbModel.repoId).toBeNull();
+    expect(usbModel.source).toBe("usb");
+
+    expect(
+      LocalModelEntrySchema.safeParse({
+        ...usbModel,
+        sizeBytes: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      LocalModelEntrySchema.safeParse({
+        ...usbModel,
+        sha256: "",
+      }).success,
+    ).toBe(false);
+
+    const catalogEntry = CatalogModelEntrySchema.parse({
+      id: "qwen2.5-coder-3b-q4",
+      name: "Qwen 2.5 Coder 3B",
+      repoId: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+      fileName: "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+      quantization: "Q4_K_M",
+      parameterLabel: "3B",
+      sizeBytes: 2_100_000_000,
+      sha256: "b".repeat(64),
+      downloadUrl:
+        "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+      minProfile: "eco",
+      defaultCtx: 8192,
+      supportsFim: true,
+      description: "Fast local coding model",
+    });
+    expect(catalogEntry.supportsFim).toBe(true);
+    expect(
+      CatalogModelEntrySchema.safeParse({
+        ...catalogEntry,
+        downloadUrl: "not-a-url",
+      }).success,
+    ).toBe(false);
+
+    const hfResult = HfModelResultSchema.parse({
+      repoId: "bartowski/Llama-3.2-3B-Instruct-GGUF",
+      modelName: "Llama-3.2-3B-Instruct-GGUF",
+      fileName: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+      quantization: "Q4_K_M",
+      sizeBytes: 2_019_377_440,
+      downloadUrl:
+        "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+      downloads: 12000,
+      likes: 340,
+    });
+    expect(hfResult.downloads).toBe(12000);
+  });
+
+  it("validates LlamaRuntimeStatusSchema, ActiveLocalModelStatusSchema, and DownloadProgressEventSchema", () => {
+    const runtime = LlamaRuntimeStatusSchema.parse({
+      installed: true,
+      binaryPath: "/Users/dev/.gaolda/runtimes/llama-server",
+      backend: "metal",
+      version: "b4500",
+      sha256: "c".repeat(64),
+    });
+    expect(runtime.installed).toBe(true);
+
+    for (const state of ["unloaded", "loading", "ready", "unloading"] as const) {
+      expect(ActiveLocalModelStateSchema.parse(state)).toBe(state);
+    }
+
+    const activeReady = ActiveLocalModelStatusSchema.parse({
+      state: "ready",
+      modelId: "model-qwen-3b",
+      modelName: "Qwen 2.5 Coder 3B",
+      port: 49210,
+      baseUrl: "http://127.0.0.1:49210",
+      pid: 4242,
+      ctxSize: 8192,
+      estimatedRamMb: 2449,
+      tokensPerSec: 42.5,
+      lastUsedAt: "2026-11-28T19:05:00Z",
+    });
+    expect(activeReady.port).toBe(49210);
+    expect(
+      ActiveLocalModelStatusSchema.safeParse({
+        ...activeReady,
+        port: 70000,
+      }).success,
+    ).toBe(false);
+
+    expect(DownloadTargetSchema.parse("model")).toBe("model");
+    expect(DownloadTargetSchema.parse("runtime")).toBe("runtime");
+    for (const st of ["downloading", "verifying", "completed", "failed", "cancelled"] as const) {
+      expect(DownloadStateSchema.parse(st)).toBe(st);
+    }
+
+    const progress = DownloadProgressEventSchema.parse({
+      downloadId: "dl-1",
+      target: "model",
+      fileName: "qwen.gguf",
+      receivedBytes: 512,
+      totalBytes: 1024,
+      percent: 50,
+      state: "downloading",
+      error: null,
+    });
+    expect(progress.percent).toBe(50);
+    expect(
+      DownloadProgressEventSchema.safeParse({
+        ...progress,
+        percent: 101,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates ExternalProviderDiscoverySchema and rejects raw apiKey on CloudProviderConfigSchema", () => {
+    expect(ExternalProviderKindSchema.parse("ollama")).toBe("ollama");
+    expect(ExternalProviderKindSchema.parse("lmstudio")).toBe("lmstudio");
+    expect(ExternalProviderScopeSchema.parse("local")).toBe("local");
+    expect(ExternalProviderScopeSchema.parse("lan")).toBe("lan");
+
+    const discovered = ExternalProviderDiscoverySchema.parse({
+      id: "ollama-local",
+      kind: "ollama",
+      scope: "local",
+      baseUrl: "http://127.0.0.1:11434",
+      reachable: true,
+      models: ["qwen2.5-coder:7b"],
+      latencyMs: 4.2,
+    });
+    expect(discovered.reachable).toBe(true);
+
+    for (const kind of [
+      "anthropic",
+      "openai",
+      "deepseek",
+      "gemini",
+      "openrouter",
+      "custom",
+    ] as const) {
+      expect(CloudProviderKindSchema.parse(kind)).toBe(kind);
+    }
+
+    const providerCfg = CloudProviderConfigSchema.parse({
+      id: "anthropic-main",
+      provider: "anthropic",
+      displayName: "Anthropic",
+      baseUrl: "https://api.anthropic.com",
+      defaultModel: "claude-sonnet-4-20250514",
+      hasApiKey: true,
+      keyHint: "sk-ant-...99aa",
+      promptCacheEnabled: true,
+      enabled: true,
+      updatedAt: "2026-11-28T19:10:00Z",
+    });
+    expect(providerCfg.hasApiKey).toBe(true);
+
+    // Must explicitly reject raw apiKey or unknown fields via .strict()
+    expect(
+      CloudProviderConfigSchema.safeParse({
+        ...providerCfg,
+        apiKey: "sk-ant-raw-secret-must-never-appear",
+      }).success,
+    ).toBe(false);
+    expect(
+      CloudProviderConfigSchema.safeParse({
+        ...providerCfg,
+        secret: "nope",
+      }).success,
+    ).toBe(false);
+
+    const saveParams = CloudProviderSaveParamsSchema.parse({
+      id: "deepseek-main",
+      provider: "deepseek",
+      displayName: "DeepSeek",
+      baseUrl: "https://api.deepseek.com",
+      defaultModel: "deepseek-chat",
+      apiKey: "sk-ds-secret",
+    });
+    expect(saveParams.promptCacheEnabled).toBe(true);
+    expect(saveParams.enabled).toBe(true);
+    expect(
+      CloudProviderSaveParamsSchema.safeParse({
+        ...saveParams,
+        apiKey: "",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates ModelRoutingConfigSchema, ModelRoutingConfigPatchSchema, and TurnTokenEstimateSchema", () => {
+    expect(ModelRoutingConfigSchema.parse({})).toEqual({
+      chatModel: null,
+      agentModel: null,
+      fimModel: null,
+      contextTokenBudget: 8192,
+      chatLightMode: true,
+      autoUnloadMinutes: 10,
+      lanHosts: [],
+    });
+
+    expect(
+      ModelRoutingConfigSchema.safeParse({
+        contextTokenBudget: 512,
+      }).success,
+    ).toBe(false);
+    expect(
+      ModelRoutingConfigSchema.safeParse({
+        autoUnloadMinutes: 1441,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      ModelRoutingConfigPatchSchema.parse({
+        chatModel: "local/qwen2.5-coder-3b",
+        autoUnloadMinutes: 5,
+      }),
+    ).toEqual({
+      chatModel: "local/qwen2.5-coder-3b",
+      autoUnloadMinutes: 5,
+    });
+    expect(ModelRoutingConfigPatchSchema.parse({})).toEqual({});
+    expect(ModelRoutingConfigPatchSchema.safeParse({ unknownField: 123 }).success).toBe(false);
+
+    const tokenEst = TurnTokenEstimateSchema.parse({
+      mode: "chat",
+      systemTokens: 180,
+      toolSchemaTokens: 0,
+      promptTokens: 220,
+      estimatedInputTokens: 400,
+      promptCacheEnabled: true,
+      estimatedCacheSavingsPct: 75,
+    });
+    expect(tokenEst.estimatedInputTokens).toBe(400);
+    expect(
+      TurnTokenEstimateSchema.safeParse({
+        ...tokenEst,
+        estimatedCacheSavingsPct: 120,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("registers all Milestone 2 Model Hub, Provider, and Router RPC_METHODS", () => {
+    const expectedM2Methods = [
+      "models.catalog",
+      "models.searchHf",
+      "models.list",
+      "models.estimateRam",
+      "models.download",
+      "models.cancelDownload",
+      "models.importLocal",
+      "models.remove",
+      "models.runtimeStatus",
+      "models.installRuntime",
+      "models.importRuntime",
+      "models.load",
+      "models.unload",
+      "models.activeStatus",
+      "providers.discover",
+      "providers.list",
+      "providers.save",
+      "providers.deleteKey",
+      "providers.test",
+      "router.getConfig",
+      "router.setConfig",
+      "router.estimateTurnTokens",
+    ] as const;
+
+    for (const method of expectedM2Methods) {
+      expect(RPC_METHODS).toContain(method);
+      expect(RpcMethodSchema.parse(method)).toBe(method);
+      const req = JsonRpcRequestSchema.parse({
+        jsonrpc: "2.0",
+        id: `req-${method}`,
+        method,
+        params: {},
+      });
+      expect(req.method).toBe(method);
+    }
   });
 });

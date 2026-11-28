@@ -12,6 +12,7 @@ export * from "./auth.js";
 export * from "./db.js";
 export * from "./hardware-profiler.js";
 export * from "./lifecycle.js";
+export * from "./model-store.js";
 export * from "./project-registry.js";
 export * from "./server.js";
 

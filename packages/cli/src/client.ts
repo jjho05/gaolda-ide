@@ -1,15 +1,25 @@
 import {
+  type ActiveLocalModelStatus,
   type AgentHostStatus,
+  type CatalogModelEntry,
+  type CloudProviderConfig,
   type DaemonDiscovery,
   DaemonDiscoverySchema,
   type DaemonStatus,
   type EditorSettings,
+  type ExternalProviderDiscovery,
   type HardwareSnapshot,
+  type HfModelResult,
   type IdeHostStatus,
   JsonRpcErrorSchema,
   JsonRpcResponseSchema,
+  type LlamaRuntimeStatus,
+  type LocalModelEntry,
+  type ModelRoutingConfig,
   type Project,
+  type RamEstimate,
   type RpcMethod,
+  type TurnTokenEstimate,
   type UiPreferences,
 } from "@gaolda/contracts";
 
@@ -36,6 +46,28 @@ export interface RpcMethodResultMap {
   "settings.set": UiPreferences;
   "editorSettings.get": EditorSettings;
   "editorSettings.set": EditorSettings;
+  "models.catalog": CatalogModelEntry[];
+  "models.searchHf": HfModelResult[];
+  "models.list": LocalModelEntry[];
+  "models.estimateRam": RamEstimate;
+  "models.download": LocalModelEntry;
+  "models.cancelDownload": { cancelled: boolean };
+  "models.importLocal": LocalModelEntry;
+  "models.remove": { removed: boolean };
+  "models.runtimeStatus": LlamaRuntimeStatus;
+  "models.installRuntime": LlamaRuntimeStatus;
+  "models.importRuntime": LlamaRuntimeStatus;
+  "models.load": ActiveLocalModelStatus;
+  "models.unload": ActiveLocalModelStatus;
+  "models.activeStatus": ActiveLocalModelStatus;
+  "providers.discover": ExternalProviderDiscovery[];
+  "providers.list": CloudProviderConfig[];
+  "providers.save": CloudProviderConfig;
+  "providers.deleteKey": { deleted: boolean };
+  "providers.test": { ok: boolean; latencyMs: number | null; error?: string | null };
+  "router.getConfig": ModelRoutingConfig;
+  "router.setConfig": ModelRoutingConfig;
+  "router.estimateTurnTokens": TurnTokenEstimate;
 }
 
 /**
