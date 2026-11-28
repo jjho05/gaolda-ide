@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { type DaemonServerOptions, createDaemonServer } from "./server.js";
+
+export * from "./auth.js";
+export * from "./lifecycle.js";
+export * from "./server.js";
+
+function parseDaemonCliArgs(argv: string[]): DaemonServerOptions {
+  const opts: DaemonServerOptions = {};
+  const allowedOrigins: string[] = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    if (arg === "--run-dir" && next) {
+      opts.runDir = next;
+      i++;
+    } else if (arg === "--db-path" && next) {
+      opts.dbPath = next;
+      i++;
+    } else if (arg === "--allowed-origin" && next) {
+      allowedOrigins.push(next);
+      i++;
+    }
+  }
+
+  if (!opts.dbPath && process.env.GAOLDA_DB_PATH?.trim()) {
+    opts.dbPath = process.env.GAOLDA_DB_PATH.trim();
+  }
+  if (allowedOrigins.length > 0) {
+    opts.allowedOrigins = allowedOrigins;
+  } else if (process.env.GAOLDA_ALLOWED_ORIGINS?.trim()) {
+    opts.allowedOrigins = process.env.GAOLDA_ALLOWED_ORIGINS.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  return opts;
+}
+
+function isMainEntrypoint(): boolean {
+  const arg1 = process.argv[1];
+  if (!arg1) {
+    return false;
+  }
+  try {
+    const resolvedArg = fs.realpathSync(path.resolve(arg1));
+    const resolvedSelf = fs.realpathSync(fileURLToPath(import.meta.url));
+    return resolvedArg === resolvedSelf;
+  } catch {
+    return false;
+  }
+}
+
+async function runCliDaemon(): Promise<void> {
+  const opts = parseDaemonCliArgs(process.argv.slice(2));
+  const server = createDaemonServer(opts);
+
+  const handleSignal = () => {
+    void server.stop().catch(() => {
+      process.exitCode = 1;
+    });
+  };
+
+  process.once("SIGINT", handleSignal);
+  process.once("SIGTERM", handleSignal);
+
+  await server.start();
+}
+
+if (isMainEntrypoint()) {
+  runCliDaemon().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
