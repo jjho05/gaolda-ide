@@ -125,7 +125,7 @@ Install and activate all **5 exact extensions** from the Open VSX Extensions vie
   - **macOS / Linux:** `/tmp/proyecto con espacios` (and `/tmp/Proyecto José`)
   - Verify `gaolda projects list --json` and `[ IDE ]` explorer show the normalized path identically without duplicate project entries or broken file tree loading.
 - [ ] **Native menus & window lifecycle:** Verify native top menu bar / window controls (minimize, maximize, quit) work cleanly without leaving orphaned `gaolda-daemon` or Theia processes when not intended.
-- [ ] **Rapid `App ↔ IDE ↔ App` toggle + Hibernate:** Switch `[ App ] → [ IDE ] → [ App ]` **5 times in rapid succession**, then trigger **Hibernate IDE**. Confirm `gaolda status --json` reports `ide.state === "hibernated"` (`pid: null`), and switching back to `[ IDE ]` performs a clean single-flight relaunch.
+- [ ] **Rapid `App ↔ IDE ↔ App` toggle + Hibernate:** Switch `[ App ] → [ IDE ] → [ App ]` **5 times in rapid succession**, then trigger **Hibernate IDE**. Confirm `gaolda status --json` reports `ideHost.state === "hibernated"` (`pid: null`), and switching back to `[ IDE ]` performs a clean single-flight relaunch.
 
 **Notes / Observations:** `___________________________________________________________`
 
@@ -133,7 +133,9 @@ Install and activate all **5 exact extensions** from the Open VSX Extensions vie
 
 ### Criterion 5 — `pnpm bench:ram` RSS Measurements (Gaolda Own PIDs Only)
 
-Measure **only Gaolda's own processes** (`gaolda-daemon`, `gaolda-desktop` / `Gaolda IDE`, `packages/theia-ide` backend, and Gaolda-descendant `WebKitWebProcess` / `WKWebView` / `msedgewebview2` / `WebKitNetworkProcess`). Local LLM servers (`llama-server`, `ollama`, `lms`) and user language servers (`tsserver`, `rust-analyzer`, `pyright`, `clangd`, `gopls`, `jdtls`, `eslint_d`) are automatically excluded and reported separately.
+Measure **only Gaolda's own processes** (`gaolda-daemon`, `gaolda-desktop` / `Gaolda IDE`, `packages/theia-ide` backend, and Gaolda-descendant WebView helpers: Linux `WebKitWebProcess` / `WebKitNetworkProcess` / `WebKitGPUProcess`, Windows `msedgewebview2`, macOS `WKWebView` / `com.apple.WebKit.{WebContent,Networking,GPU}`). Local LLM servers (`llama-server`, `ollama`, `lms`) and user language servers (`tsserver`, `rust-analyzer`, `pyright`, `clangd`, `gopls`, `jdtls`, `eslint_d`) are automatically excluded and reported separately.
+
+> **macOS `launchd` (`ppid=1`) Caveat:** On macOS, `WKWebView` XPC helpers (`com.apple.WebKit.WebContent`, `com.apple.WebKit.Networking`, `com.apple.WebKit.GPU`) are launched by `launchd` (`ppid=1`) rather than as direct children of `Gaolda IDE`. `bench-ram.mjs` counts them automatically when their command arguments reference `com.gaolda.ide` or `Gaolda IDE`; if `ps` omits those identifiers, verify the `Gaolda IDE` WebContent/Networking/GPU XPC rows in **Activity Monitor → Memory** and add them to your measured RSS.
 
 #### Tauri v2 Eco Profile Thresholds (`--profile=eco`, default)
 

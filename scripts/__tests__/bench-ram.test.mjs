@@ -9,6 +9,7 @@ import {
   parseLinuxProcStatusRssKb,
   parsePosixPsOutput,
   parseWindowsProcessJson,
+  runBenchCli,
 } from "../bench-ram.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -305,4 +306,155 @@ test("bench-ram CLI returns exit code 2 on invalid arguments and 0 on --help", (
     encoding: "utf8",
   });
   assert.equal(invalidRes.status, 2);
+});
+
+test("runBenchCli fails with exit code 1 and no-processes when 0 Gaolda processes are running", () => {
+  const result = runBenchCli(["--mode=app", "--json"], {
+    platform: "linux",
+    sampleProcesses: () => [
+      { pid: 900, ppid: 1, rssKb: 10240, command: "/opt/homebrew/opt/ollama/bin/ollama serve" },
+    ],
+  });
+  assert.equal(result.exitCode, 1);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.status, "no-processes");
+  assert.equal(report.gaoldaProcessCount, 0);
+  assert.match(report.error, /no running gaolda/i);
+  assert.match(result.stderr, /no running gaolda/i);
+});
+
+test("runBenchCli fails with exit code 1 and missing-ide-host in --mode=ide without a Theia backend", () => {
+  const result = runBenchCli(["--mode=ide", "--json"], {
+    platform: "linux",
+    sampleProcesses: () => [
+      { pid: 100, ppid: 1, rssKb: 40 * 1024, command: "/opt/Gaolda/gaolda-desktop" },
+      {
+        pid: 101,
+        ppid: 1,
+        rssKb: 30 * 1024,
+        command: "node /repo/packages/daemon/dist/index.js",
+      },
+    ],
+  });
+  assert.equal(result.exitCode, 1);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.status, "missing-ide-host");
+  assert.equal(report.gaoldaProcessCount, 2);
+  assert.match(report.error, /theia/i);
+  assert.match(result.stderr, /theia/i);
+});
+
+test("runBenchCli passes when required processes are present within budget and emits darwin launchd caveat", () => {
+  const result = runBenchCli(["--mode=ide", "--json"], {
+    platform: "darwin",
+    sampleProcesses: () => [
+      {
+        pid: 100,
+        ppid: 1,
+        rssKb: 50 * 1024,
+        command: "/Applications/Gaolda IDE.app/Contents/MacOS/Gaolda IDE",
+      },
+      {
+        pid: 200,
+        ppid: 1,
+        rssKb: 150 * 1024,
+        command: "node /repo/packages/theia-ide/lib/backend/main.js --port=4000",
+      },
+    ],
+  });
+  assert.equal(result.exitCode, 0);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.status, "pass");
+  assert.equal(report.rssMb, 200);
+  assert.ok(Array.isArray(report.notes));
+  assert.ok(report.notes.some((note) => /launchd/i.test(note) && /WebKit/i.test(note)));
+});
+
+test("classifyProcesses handles macOS com.apple.WebKit.* XPC helpers and Linux WebKitGPUProcess accurately", () => {
+  const processes = [
+    {
+      pid: 100,
+      ppid: 1,
+      rssKb: 50 * 1024,
+      command: "/Applications/Gaolda IDE.app/Contents/MacOS/Gaolda IDE",
+    },
+    // Linux WebKitGPUProcess descendant
+    {
+      pid: 101,
+      ppid: 100,
+      rssKb: 20 * 1024,
+      command: "/usr/libexec/webkit2gtk-4.1/WebKitGPUProcess",
+    },
+    // macOS XPC helpers spawned by launchd (ppid=1) with explicit Gaolda identifier
+    {
+      pid: 102,
+      ppid: 1,
+      rssKb: 40 * 1024,
+      command:
+        "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent -NSApplicationBundleIdentifier com.gaolda.ide",
+    },
+    {
+      pid: 103,
+      ppid: 1,
+      rssKb: 12 * 1024,
+      command:
+        "/System/Library/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking --host-app Gaolda IDE",
+    },
+    {
+      pid: 104,
+      ppid: 100,
+      rssKb: 18 * 1024,
+      command:
+        "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU",
+    },
+    // Foreign launchd-parented com.apple.WebKit.WebContent without Gaolda identifier — must be ignored
+    {
+      pid: 500,
+      ppid: 1,
+      rssKb: 300 * 1024,
+      command:
+        "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent",
+    },
+  ];
+
+  const classified = classifyProcesses(processes);
+  assert.deepEqual(
+    classified.gaoldaProcesses.map((p) => p.pid).sort((a, b) => a - b),
+    [100, 101, 102, 103, 104],
+  );
+  assert.equal(classified.gaoldaRssMb, 50 + 20 + 40 + 12 + 18);
+});
+
+test("classifyProcesses does not misclassify unrelated dev tools inside a Gaolda IDE directory or referencing packages/theia-ide", () => {
+  const processes = [
+    {
+      pid: 700,
+      ppid: 1,
+      rssKb: 120 * 1024,
+      command: 'node "/Users/dev/Gaolda IDE/node_modules/.bin/vitest" run',
+    },
+    {
+      pid: 701,
+      ppid: 1,
+      rssKb: 90 * 1024,
+      command:
+        'node "/Users/dev/Gaolda IDE/node_modules/.bin/tsc" -p packages/theia-ide/tsconfig.json --noEmit',
+    },
+    {
+      pid: 702,
+      ppid: 1,
+      rssKb: 150 * 1024,
+      command: '/usr/bin/code "/Users/dev/Gaolda IDE/packages/theia-ide/src/index.ts"',
+    },
+    {
+      pid: 703,
+      ppid: 1,
+      rssKb: 10 * 1024,
+      command: 'cat "/Users/dev/Gaolda IDE/README.md"',
+    },
+  ];
+
+  const classified = classifyProcesses(processes);
+  assert.equal(classified.gaoldaProcesses.length, 0);
+  assert.equal(classified.gaoldaRssMb, 0);
 });

@@ -51,32 +51,51 @@ const EXCLUDED_WORKLOAD_PATTERNS = [
 ];
 
 const GAOLDA_DESKTOP_PATTERNS = [
-  /(?:^|[\s/\\"])gaolda-desktop(?:\.exe)?(?:\s|"|$)/i,
-  /(?:^|[\s/\\"])Gaolda IDE(?:\.app|\.exe)?(?:[/\\"\s]|$)/,
+  /^\s*"?(?:[^"\n]*[/\\])?gaolda-desktop(?:\.exe)?"?(?:\s|$)/i,
+  /^\s*"?[^"\n]*[/\\]Gaolda IDE\.app[/\\]Contents[/\\]MacOS[/\\]Gaolda IDE"?(?:\s|$)/,
+  /^\s*"?(?:[^"\n]*[/\\])?Gaolda IDE\.exe"?(?:\s|$)/,
 ];
 
+const NODE_EXECUTABLE_PREFIX = String.raw`^\s*"?(?:[^"\n]*[/\\])?node(?:\.exe)?"?(?:\s+--?[A-Za-z0-9_=-]+)*\s+`;
+
 const GAOLDA_CORE_PATTERNS = [
-  { label: "gaolda-daemon", regex: /(?:^|[\s/\\"])gaolda-daemon(?:\.exe)?(?:\s|"|$)/i },
   {
     label: "gaolda-daemon",
-    regex: /packages[/\\]daemon[/\\]dist[/\\]index\.js(?:\s|$)/i,
+    regex: /^\s*"?(?:[^"\n]*[/\\])?gaolda-daemon(?:\.exe)?"?(?:\s|$)/i,
   },
   {
-    label: "theia-ide",
-    regex: /packages[/\\]theia-ide(?:[/\\]|$)/i,
+    label: "gaolda-daemon",
+    regex: new RegExp(
+      `${NODE_EXECUTABLE_PREFIX}"?[^"\\n]*[/\\\\]packages[/\\\\]daemon[/\\\\]dist[/\\\\]index\\.js"?(?:\\s|$)`,
+      "i",
+    ),
   },
   {
     label: "theia-backend",
-    regex: /lib[/\\]backend[/\\]main\.js(?:\s|$)/i,
+    regex: new RegExp(
+      `${NODE_EXECUTABLE_PREFIX}"?[^"\\n]*[/\\\\](?:packages[/\\\\]theia-ide[/\\\\])?lib[/\\\\]backend[/\\\\](?:main|plugin-host)\\.js"?(?:\\s|$)`,
+      "i",
+    ),
   },
 ];
 
 const WEBVIEW_HELPER_PATTERNS = [
   /(?:^|[\s/\\"])WebKitWebProcess(?:\s|"|$)/i,
+  /(?:^|[\s/\\"])WebKitNetworkProcess(?:\s|"|$)/i,
+  /(?:^|[\s/\\"])WebKitGPUProcess(?:\s|"|$)/i,
   /(?:^|[\s/\\"])WKWebView(?:\s|"|$)/i,
   /(?:^|[\s/\\"])msedgewebview2(?:\.exe)?(?:\s|"|$)/i,
-  /(?:^|[\s/\\"])WebKitNetworkProcess(?:\s|"|$)/i,
+  /(?:^|[\s/\\"])com\.apple\.WebKit\.WebContent(?:\s|"|$)/i,
+  /(?:^|[\s/\\"])com\.apple\.WebKit\.Networking(?:\s|"|$)/i,
+  /(?:^|[\s/\\"])com\.apple\.WebKit\.GPU(?:\s|"|$)/i,
 ];
+
+const MACOS_WEBKIT_XPC_PATTERN =
+  /(?:^|[\s/\\"])com\.apple\.WebKit\.(?:WebContent|Networking|GPU)(?:\s|"|$)/i;
+const GAOLDA_APP_REF_PATTERN = /\bcom\.gaolda\.ide\b|Gaolda IDE/;
+
+const DARWIN_LAUNCHD_CAVEAT =
+  "macOS caveat: com.apple.WebKit.{WebContent,Networking,GPU} XPC helpers are normally spawned by launchd (ppid=1); unless their command arguments reference com.gaolda.ide or Gaolda IDE, confirm their RSS in Activity Monitor.";
 
 function roundMb(value) {
   return Math.round(value * 100) / 100;
@@ -330,11 +349,13 @@ export function classifyProcesses(processes) {
       continue;
     }
 
-    if (
-      isWebViewHelperCommand(proc.command) &&
-      hasGaoldaDesktopAncestor(proc, byPid, desktopPids)
-    ) {
-      gaoldaProcesses.push({ ...proc, category: "webview-helper" });
+    if (isWebViewHelperCommand(proc.command)) {
+      const isGaoldaDescendant = hasGaoldaDesktopAncestor(proc, byPid, desktopPids);
+      const isAttributedMacXpc =
+        MACOS_WEBKIT_XPC_PATTERN.test(proc.command) && GAOLDA_APP_REF_PATTERN.test(proc.command);
+      if (isGaoldaDescendant || isAttributedMacXpc) {
+        gaoldaProcesses.push({ ...proc, category: "webview-helper" });
+      }
     }
   }
 
@@ -524,31 +545,71 @@ function formatHumanReport(report) {
     );
   }
 
+  if (Array.isArray(report.notes)) {
+    for (const note of report.notes) {
+      lines.push(`Note: ${note}`);
+    }
+  }
+
   return `${lines.join("\n")}\n`;
 }
 
-const isMain =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-
-if (isMain) {
-  const parsed = parseCliArgs(process.argv.slice(2));
+/**
+ * Executes the bench-ram CLI logic against host or injected process samples.
+ *
+ * @param {string[]} argv
+ * @param {{ sampleProcesses?: (platform: NodeJS.Platform) => Array<{ pid: number, ppid: number, rssKb: number, rssMb?: number, command: string }>, platform?: NodeJS.Platform }} [deps]
+ * @returns {{ exitCode: number, stdout: string, stderr: string }}
+ */
+export function runBenchCli(argv, deps = {}) {
+  const parsed = parseCliArgs(argv);
   if (parsed.error) {
-    process.stderr.write(`Error: ${parsed.error}\n\n${CLI_USAGE}`);
-    process.exit(2);
+    return {
+      exitCode: 2,
+      stdout: "",
+      stderr: `Error: ${parsed.error}\n\n${CLI_USAGE}`,
+    };
   }
   if (parsed.help) {
-    process.stdout.write(CLI_USAGE);
-    process.exit(0);
+    return {
+      exitCode: 0,
+      stdout: CLI_USAGE,
+      stderr: "",
+    };
   }
 
-  const processes = sampleHostProcesses();
+  const platform = deps.platform ?? process.platform;
+  const sampleProcesses = deps.sampleProcesses ?? sampleHostProcesses;
+  const processes = sampleProcesses(platform);
   const classified = classifyProcesses(processes);
   const budget = evaluateRamBudget(parsed.mode, classified.gaoldaRssMb, parsed.profile);
 
+  let status = budget.status;
+  let errorMessage = null;
+
+  if (classified.gaoldaProcesses.length === 0) {
+    status = "no-processes";
+    errorMessage =
+      "No running Gaolda processes detected. Launch Gaolda IDE or gaolda-daemon before running bench:ram.";
+  } else if (
+    parsed.mode === "ide" &&
+    !classified.gaoldaProcesses.some(
+      (proc) => proc.category === "theia-ide" || proc.category === "theia-backend",
+    )
+  ) {
+    status = "missing-ide-host";
+    errorMessage =
+      "No running Eclipse Theia IDE backend process detected for --mode=ide. Switch Gaolda IDE into [ IDE ] mode before benchmarking.";
+  }
+
+  const notes = platform === "darwin" ? [DARWIN_LAUNCHD_CAVEAT] : [];
+
   const report = {
-    platform: process.platform,
+    platform,
     ...budget,
+    status,
+    ...(errorMessage ? { error: errorMessage } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
     gaoldaProcessCount: classified.gaoldaProcesses.length,
     excludedProcessCount: classified.excludedProcesses.length,
     excludedRssMb: classified.excludedRssMb,
@@ -556,11 +617,24 @@ if (isMain) {
     excludedProcesses: classified.excludedProcesses,
   };
 
-  if (parsed.json) {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-  } else {
-    process.stdout.write(formatHumanReport(report));
-  }
+  const exitCode = status === "pass" || status === "warn" ? 0 : 1;
+  const stdout = parsed.json ? `${JSON.stringify(report, null, 2)}\n` : formatHumanReport(report);
+  const stderr = errorMessage ? `Error: ${errorMessage}\n` : "";
 
-  process.exit(budget.status === "fail" ? 1 : 0);
+  return { exitCode, stdout, stderr };
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isMain) {
+  const result = runBenchCli(process.argv.slice(2));
+  if (result.stdout) {
+    process.stdout.write(result.stdout);
+  }
+  if (result.stderr) {
+    process.stderr.write(result.stderr);
+  }
+  process.exit(result.exitCode);
 }
