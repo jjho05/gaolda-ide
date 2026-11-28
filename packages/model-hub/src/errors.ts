@@ -1,3 +1,5 @@
+import type { RamEstimate } from "@gaolda/contracts";
+
 /**
  * Raised when a network-dependent operation is invoked while Offline Mode is active.
  */
@@ -54,5 +56,50 @@ export class InvalidGgufError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = "InvalidGgufError";
+  }
+}
+
+/**
+ * Raised when attempting to load a Red-fit (>75% free RAM) local model without explicit confirmation.
+ */
+export class OversizeModelError extends Error {
+  readonly code = "OVERSIZE_MODEL" as const;
+  readonly modelId: string;
+  readonly estimate: RamEstimate;
+
+  constructor(modelId: string, estimate: RamEstimate, message?: string) {
+    super(
+      message ??
+        `Model "${modelId}" requires ${estimate.estimatedRamMb} MiB (${(estimate.ratio * 100).toFixed(1)}% of ${estimate.freeRamMb} MiB free RAM, fit=${estimate.fit}). Pass confirmOversize: true to load anyway.`,
+    );
+    this.name = "OversizeModelError";
+    this.modelId = modelId;
+    this.estimate = estimate;
+  }
+}
+
+/**
+ * Raised when no executable local `llama-server` binary is installed or configured.
+ */
+export class LlamaRuntimeNotInstalledError extends Error {
+  readonly code = "RUNTIME_NOT_INSTALLED" as const;
+
+  constructor(
+    message = 'Local "llama-server" runtime is not installed. Download or import a runtime binary first.',
+  ) {
+    super(message);
+    this.name = "LlamaRuntimeNotInstalledError";
+  }
+}
+
+/**
+ * Raised when an in-flight or queued model load is aborted by `unload()` or `dispose()`.
+ */
+export class LlamaServerLoadAbortedError extends Error {
+  readonly code = "LLAMA_LOAD_ABORTED" as const;
+
+  constructor(message = "Local model load aborted", options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "LlamaServerLoadAbortedError";
   }
 }

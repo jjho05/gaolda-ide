@@ -13,8 +13,21 @@ export {
   ChecksumMismatchError,
   DownloadCancelledError,
   InvalidGgufError,
+  LlamaRuntimeNotInstalledError,
+  LlamaServerLoadAbortedError,
   OfflineModeError,
+  OversizeModelError,
 } from "./errors.js";
+export {
+  LlamaServerController,
+  type LlamaServerControllerOptions,
+  type LlamaServerProcess,
+  type LoadLlamaModelOptions,
+  type SpawnLlamaServerOptions,
+  buildLlamaServerArgs,
+  buildWindowsTaskkillArgs,
+  resolveGpuLayers,
+} from "./llama-server-controller.js";
 export {
   DEFAULT_KV_BYTES_PER_TOKEN,
   type EstimateModelRamOptions,
