@@ -635,4 +635,217 @@ describe("Gaolda Dual-Mode Shell", () => {
       ),
     );
   });
+
+  it("matches normalized workspacePath (slashes, trailing slashes, and '..') in LazyIdeFrame without stalling on Hydrating, while hiding stale iframes on switch", async () => {
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") {
+        return [
+          {
+            id: "1111111111111111",
+            name: "Proyecto",
+            path: "C:/Users/José/Proyecto",
+            lastOpenedAt: null,
+          },
+          {
+            id: "2222222222222222",
+            name: "Other",
+            path: "/tmp/other",
+            lastOpenedAt: null,
+          },
+        ];
+      }
+      if (method === "ide.status") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49701",
+          workspacePath: "C:\\Users\\José\\Sub\\..\\Proyecto\\",
+          pid: 9701,
+        };
+      }
+      if (method === "ide.ensure") {
+        if (params?.projectId === "2222222222222222") {
+          return {
+            state: "ready",
+            url: "http://127.0.0.1:49702",
+            workspacePath: "/tmp/a/../other/",
+            pid: 9702,
+          };
+        }
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49701",
+          workspacePath: "C:\\Users\\José\\Proyecto\\",
+          pid: 9701,
+        };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+    await waitFor(() => expect(screen.getByText("C:/Users/José/Proyecto")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    await waitFor(() => {
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49701",
+      );
+    });
+    expect(screen.queryByText(/Hydrating Eclipse Theia/i)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Active repository/i), {
+      target: { value: "2222222222222222" },
+    });
+    await waitFor(() => {
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49702",
+      );
+    });
+  });
+
+  it("does not falsely claim Hibernated when ide.hibernate fails and surfaces error cleanly", async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") {
+        return [{ id: "abc1234567890def", name: "demo", path: "/tmp/demo", lastOpenedAt: null }];
+      }
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "ide.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49710",
+          workspacePath: "/tmp/demo",
+          pid: 9710,
+        };
+      }
+      if (method === "ide.hibernate") {
+        throw new Error("Failed to terminate Theia host (EPERM)");
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    await waitFor(() => expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /Failed to terminate Theia host \(EPERM\)/i,
+      );
+    });
+    expect(screen.queryByText(/Eclipse Theia Hibernated/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 MiB IDE RAM/i)).not.toBeInTheDocument();
+    expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument();
+  });
+
+  it("preserves manual form inputs on failed projects.register and catches pickFolder() rejections cleanly", async () => {
+    const callManualFail = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "projects.register") {
+        throw new Error("Project path must exist on disk");
+      }
+      return {};
+    });
+
+    const { unmount } = render(<App client={{ call: callManualFail, onEvent: () => () => {} }} />);
+    await waitFor(() => expect(screen.getByText(/Eco · 8 GB/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /\+ Add Repository/i }));
+    const pathInput = screen.getByLabelText(/Repository path/i) as HTMLInputElement;
+    const nameInput = screen.getByLabelText(/Display name/i) as HTMLInputElement;
+    fireEvent.change(pathInput, { target: { value: "/tmp/nonexistent" } });
+    fireEvent.change(nameInput, { target: { value: "Broken Repo" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Register$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Project path must exist on disk/i);
+    });
+    expect(screen.getByLabelText(/Repository path/i)).toHaveValue("/tmp/nonexistent");
+    expect(screen.getByLabelText(/Display name/i)).toHaveValue("Broken Repo");
+    expect(screen.getByRole("button", { name: /^Register$/i })).toBeInTheDocument();
+
+    unmount();
+
+    const rejectingPickFolder = vi.fn(async () => {
+      throw new Error("Native folder picker unavailable");
+    });
+    const callPicker = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      return {};
+    });
+
+    render(
+      <App
+        client={{ call: callPicker, onEvent: () => () => {} }}
+        pickFolder={rejectingPickFolder}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText(/Eco · 8 GB/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /\+ Add Repository/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Native folder picker unavailable/i);
+    });
+  });
+
+  it("shows Booting when switching IDE -> Agents mid-boot and prevents out-of-order ide.ensure from overwriting newer hibernate", async () => {
+    let resolveSlowEnsure!: (val: unknown) => void;
+    const slowEnsurePromise = new Promise((resolve) => {
+      resolveSlowEnsure = resolve;
+    });
+
+    const call = vi.fn((method: string) => {
+      if (method === "hardware.snapshot") return Promise.resolve(makeEcoHardware());
+      if (method === "projects.list") {
+        return Promise.resolve([
+          { id: "abc1234567890def", name: "demo", path: "/tmp/demo", lastOpenedAt: null },
+        ]);
+      }
+      if (method === "ide.status") return Promise.resolve({ state: "hibernated", url: null });
+      if (method === "ide.ensure") return slowEnsurePromise;
+      if (method === "ide.hibernate") {
+        return Promise.resolve({ state: "hibernated", url: null, workspacePath: null, pid: null });
+      }
+      return Promise.resolve({});
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+    await waitFor(() => expect(screen.getByText("/tmp/demo")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" }),
+    );
+
+    // Switch back to Agents mid-boot: must show "Booting", not stale "Hibernated"
+    fireEvent.click(screen.getByRole("tab", { name: /^Agents$/i }));
+    expect(screen.getByText("Booting")).toBeInTheDocument();
+    expect(screen.queryByText("Hibernated")).not.toBeInTheDocument();
+
+    // Hibernate while slow ide.ensure is still pending
+    fireEvent.click(screen.getByRole("button", { name: /Hibernate IDE/i }));
+    await waitFor(() => expect(screen.getByText("Hibernated")).toBeInTheDocument());
+
+    // Now stale ide.ensure resolves out-of-order with "ready": must NOT overwrite "Hibernated"
+    await act(async () => {
+      resolveSlowEnsure({
+        state: "ready",
+        url: "http://127.0.0.1:49888",
+        workspacePath: "/tmp/demo",
+        pid: 9888,
+      });
+    });
+
+    expect(screen.getByText("Hibernated")).toBeInTheDocument();
+    expect(screen.queryByText("Ready")).not.toBeInTheDocument();
+  });
 });

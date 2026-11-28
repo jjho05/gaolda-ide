@@ -6,7 +6,7 @@
   "license": "MIT OR Apache-2.0",
   "scripts": {
     "dev": "tauri dev",
-    "build": "pnpm --filter @gaolda/app-ui build",
+    "build": "node -e \"Promise.all([import('node:fs'), import('node:path')]).then(([fs, path]) => { const conf = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8')); const distHtml = path.resolve('src-tauri', conf.build.frontendDist, 'index.html'); if (!fs.existsSync(distHtml)) throw new Error('Missing built frontendDist: ' + distHtml); })\"",
     "typecheck": "node -e \"import('node:fs').then(fs => JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8')))\"",
     "test": "node --test tests/*.test.mjs",
     "test:rust": "cd src-tauri && cargo check && cargo test"
@@ -15,6 +15,7 @@
     "@tauri-apps/api": "^2.5.0"
   },
   "devDependencies": {
+    "@gaolda/app-ui": "workspace:*",
     "@tauri-apps/cli": "^2.5.0"
   }
 }

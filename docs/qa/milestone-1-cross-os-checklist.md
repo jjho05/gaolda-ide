@@ -12,41 +12,16 @@ This checklist is the **mandatory Phase 0 Exit Gate** before unlocking **Plan 02
 
 ---
 
-## 0. Setup: Unsigned Installer First-Run & Local Dev Commands
+## 0. Setup: Milestone 1 Phase 0 Exit Gate (Source Build + Tauri Dev)
 
-### A. Unsigned Installer First-Run (Packaged Builds)
+> **Scope Note (Milestone 1 vs. Milestone 4):** Standalone zero-Node installers (bundling private Node.js 24 via `bundle.externalBin` and `daemon` / `theia-ide` via `bundle.resources`) belong to **Milestone 4 (`Plan 04`)**. For **Milestone 1 Phase 0 Exit Gate QA**, all macOS, Linux, and Windows testers MUST use the **Source Build + Tauri Dev** workflow below—do NOT download a prebuilt `.AppImage`/`.msi`/`.dmg` preview shell expecting standalone zero-Node boot in Milestone 1.
 
-#### macOS (`.dmg`)
-1. Open the `.dmg` and drag `Gaolda IDE.app` to `/Applications`.
-2. Clear the macOS Gatekeeper quarantine attribute before first launch:
-   ```bash
-   xattr -cr "/Applications/Gaolda IDE.app"
-   open "/Applications/Gaolda IDE.app"
-   ```
+### A. Primary Milestone 1 QA Run Steps (macOS / Linux / Windows)
 
-#### Linux (`.AppImage` / `.deb`)
-- **AppImage:**
-  ```bash
-  chmod +x Gaolda-IDE-*.AppImage
-  ./Gaolda-IDE-*.AppImage
-  ```
-- **Debian / Ubuntu `.deb`:**
-  ```bash
-  sudo dpkg -i gaolda-ide_*.deb
-  # If WebKitGTK dependencies are missing:
-  sudo apt-get install -f
-  ```
-
-#### Windows (`.msi` / `.exe`)
-1. If downloaded from GitHub/browser, unblock the installer first in PowerShell (optional):
-   ```powershell
-   Unblock-File .\Gaolda-IDE-*.msi
-   ```
-2. Double-click the `.msi` (or `.exe`). When **Windows Defender SmartScreen** shows *"Windows protected your PC"*, click **More info** → **Run anyway**.
-
----
-
-### B. Local Dev Run Steps (From Source)
+Prerequisites on each QA machine:
+- **Node.js 24 LTS** + **pnpm 10+** + **Rust (`rustup` / `cargo`)**
+- **Linux only:** `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`
+- **Windows only:** Microsoft Edge WebView2 Runtime + Visual Studio C++ Build Tools
 
 Run from the repository root on macOS, Linux, or Windows:
 
@@ -55,15 +30,18 @@ Run from the repository root on macOS, Linux, or Windows:
 pnpm install
 pnpm build
 
-# 2. Start and verify the Ring 2 persistent daemon
-gaolda daemon start
+# 2. Launch the Tauri v2 dual-mode desktop shell from source
+pnpm --filter @gaolda/desktop exec tauri dev
+```
+
+In a second terminal (while `tauri dev` is running), verify the Ring 2 daemon CLI and run the RAM benchmark:
+
+```bash
+# 3. Verify the Ring 2 persistent daemon status
 gaolda status
 gaolda status --json
 
-# 3. Launch the Tauri v2 dual-mode desktop shell (in a separate terminal)
-pnpm --filter @gaolda/desktop dev
-
-# 4. Benchmark RAM in App Mode (keep Gaolda in [ App ] mode)
+# 4. Benchmark RAM in App Mode (keep Gaolda in [ Agents ] / App mode)
 pnpm bench:ram -- --mode=app
 pnpm bench:ram -- --mode=app --json
 
@@ -72,7 +50,31 @@ pnpm bench:ram -- --mode=ide
 pnpm bench:ram -- --mode=ide --json
 ```
 
-> **Note:** If `gaolda` is not linked globally on `$PATH`, invoke it via `node packages/cli/dist/index.js daemon start` and `node packages/cli/dist/index.js status`.
+> **Note:** If `gaolda` is not linked globally on `$PATH`, invoke it via `node packages/cli/dist/index.js daemon start` and `node packages/cli/dist/index.js status`. On macOS GUI/dev launches where `nvm`/`fnm` is absent from `/usr/bin:/bin`, `GAOLDA_NODE_BIN` can override Node detection if needed; otherwise Gaolda automatically resolves `/opt/homebrew/bin/node` and `/usr/local/bin/node`.
+
+---
+
+### B. Prebuilt GitHub Release Artifacts (Milestone 4 Standalone Target — Preview Shells Only in M1)
+
+Prebuilt `.dmg` / `.AppImage` / `.deb` / `.msi` artifacts from `.github/workflows/release.yml` are **Milestone 1 Preview Shells only** until **Milestone 4 (`Plan 04`)** bundles private Node.js 24 (`bundle.externalBin`) and `daemon`/`theia-ide` (`bundle.resources`). They will NOT launch `gaolda-daemon` standalone without Node.js 24 + a built workspace (or running `gaolda daemon start` / setting `GAOLDA_DAEMON_BIN`).
+
+If explicitly smoke-testing an unsigned Milestone 1 preview shell on a machine that already has Node 24 + built workspace:
+
+- **macOS (`.dmg`)**: Clear Gatekeeper quarantine before launch:
+  ```bash
+  xattr -cr "/Applications/Gaolda IDE.app"
+  open "/Applications/Gaolda IDE.app"
+  ```
+- **Linux (`.AppImage` / `.deb`)**:
+  ```bash
+  chmod +x Gaolda-IDE-*.AppImage && ./Gaolda-IDE-*.AppImage
+  # or: sudo dpkg -i gaolda-ide_*.deb && sudo apt-get install -f
+  ```
+- **Windows (`.msi` / `.exe`)**:
+  ```powershell
+  Unblock-File .\Gaolda-IDE-*.msi
+  ```
+  When **Windows Defender SmartScreen** shows *"Windows protected your PC"*, click **More info** → **Run anyway**.
 
 ---
 

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { normalizeRepoPath } from "@gaolda/contracts";
 import { createDaemonServer, readValidDiscovery, stopDaemon } from "@gaolda/daemon";
 import { afterEach, describe, expect, it } from "vitest";
 import { GaoldaRpcClient, GaoldaRpcError } from "../src/client.js";
@@ -237,5 +238,33 @@ describe("gaolda CLI headless commands", () => {
     expect(IndexClient).toBe(GaoldaRpcClient);
     expect(IndexError).toBe(GaoldaRpcError);
     expect(indexRunCli).toBe(runCli);
+  });
+
+  it("resolves relative paths like '.' against cwd for projects add while preserving Windows drive and UNC paths", async () => {
+    const runDir = makeTempRunDir();
+    srv = createDaemonServer({ runDir, dbPath: path.join(runDir, "gaolda.sqlite") });
+    await srv.start();
+
+    const expectedCwd = normalizeRepoPath(process.cwd());
+    const expectedName = path.posix.basename(expectedCwd) || expectedCwd;
+    const dotRes = await runCli(["projects", "add", ".", "--json"], { runDir });
+    expect(dotRes.exitCode).toBe(0);
+    const dotProject = JSON.parse(dotRes.stdout) as { id: string; name: string; path: string };
+    expect(dotProject.path).toBe(expectedCwd);
+    expect(dotProject.path).not.toBe(".");
+    expect(dotProject.name).toBe(expectedName);
+
+    const relTarget = path.join("nested", "..", "cli-rel-demo");
+    const relRes = await runCli(["projects", "add", relTarget, "--json"], { runDir });
+    expect(relRes.exitCode).toBe(0);
+    const relProject = JSON.parse(relRes.stdout) as { path: string };
+    expect(relProject.path).toBe(normalizeRepoPath(path.resolve(relTarget)));
+
+    const winRes = await runCli(["projects", "add", "C:\\Users\\José\\..\\Proyecto\\", "--json"], {
+      runDir,
+    });
+    expect(winRes.exitCode).toBe(0);
+    const winProject = JSON.parse(winRes.stdout) as { path: string };
+    expect(winProject.path).toBe("C:/Users/Proyecto");
   });
 });

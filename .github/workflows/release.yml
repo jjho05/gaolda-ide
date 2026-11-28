@@ -1,13 +1,17 @@
-name: Release Desktop Installers
+name: Release Desktop Preview Shells (M1 Preview — Standalone Zero-Node in M4)
 
+# NOTE (Milestone 1 Controller Ruling):
+# Standalone zero-Node desktop installers (bundling private Node.js 24 via `bundle.externalBin`
+# plus `@gaolda/daemon` and `@gaolda/theia-ide` via `bundle.resources`) belong to Milestone 4 (Plan 04).
+# Automatic `push.tags` publishing is intentionally gated to manual `workflow_dispatch` until M4 so
+# Milestone 1 QA teammates do not download preview bundles expecting zero-Node standalone execution.
+# Milestone 1 preview bundles require Node.js 24 LTS + a built workspace (or `gaolda daemon start`).
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  # Re-enable `push.tags: ["v*.*.*"]` in Milestone 4 (Plan 04) once private Node 24 sidecars are bundled.
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (e.g. v0.1.0-alpha.1)"
+        description: "Preview release tag (e.g. v0.1.0-alpha.1)"
         required: true
         type: string
 
@@ -89,13 +93,15 @@ jobs:
         with:
           projectPath: apps/desktop
           tagName: ${{ inputs.tag_name || github.ref_name }}
-          releaseName: "Gaolda IDE ${{ inputs.tag_name || github.ref_name }}"
+          releaseName: "Gaolda IDE ${{ inputs.tag_name || github.ref_name }} (M1 Preview Shell — Requires Node 24 + Built Workspace)"
           releaseBody: |
-            ## Gaolda IDE — Cross-OS Build
+            ## Gaolda IDE — Milestone 1 Preview Shell Build (Not Standalone Zero-Node)
 
-            Unsigned development/QA build generated automatically across macOS, Linux, and Windows.
+            > **Important:** Standalone zero-Node installers (bundling private Node.js 24 via `bundle.externalBin` and `daemon`/`theia-ide` via `bundle.resources`) belong to **Milestone 4 (Plan 04)**.
+            > For **Milestone 1 Phase 0 Exit Gate QA**, run the source build directly (`pnpm install && pnpm build && pnpm --filter @gaolda/desktop exec tauri dev`) as documented in [`docs/qa/milestone-1-cross-os-checklist.md`](docs/qa/milestone-1-cross-os-checklist.md).
+            > These unsigned preview shell artifacts require **Node.js 24 LTS** and a built workspace (or running `gaolda daemon start` / setting `GAOLDA_DAEMON_BIN`) to boot `gaolda-daemon` and Eclipse Theia.
 
-            ### First-run notes (unsigned binaries)
+            ### First-run notes (unsigned preview shells)
             - **macOS (`.dmg`)**: If Gatekeeper blocks launch, run `xattr -cr "/Applications/Gaolda IDE.app"` or right-click → **Open**.
             - **Linux (`.AppImage` / `.deb`)**: Run `chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage` or `sudo apt install ./gaolda-ide*.deb`.
             - **Windows (`.msi` / `.exe`)**: On SmartScreen, click **More info → Run anyway**.

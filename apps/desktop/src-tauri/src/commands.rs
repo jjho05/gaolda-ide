@@ -36,6 +36,41 @@ pub fn validate_loopback_host(host: &str) -> Result<(), String> {
     }
 }
 
+fn non_empty_trimmed(val: Option<&str>) -> Option<&str> {
+    val.map(str::trim).filter(|s| !s.is_empty())
+}
+
+pub fn resolve_home_dir_from_env(
+    is_windows: bool,
+    userprofile: Option<&str>,
+    homedrive: Option<&str>,
+    homepath: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    if is_windows {
+        if let Some(up) = non_empty_trimmed(userprofile) {
+            return Some(PathBuf::from(up));
+        }
+        if let (Some(drive), Some(path_part)) =
+            (non_empty_trimmed(homedrive), non_empty_trimmed(homepath))
+        {
+            return Some(PathBuf::from(format!("{drive}{path_part}")));
+        }
+        if let Some(h) = non_empty_trimmed(home) {
+            return Some(PathBuf::from(h));
+        }
+        None
+    } else {
+        if let Some(h) = non_empty_trimmed(home) {
+            return Some(PathBuf::from(h));
+        }
+        if let Some(up) = non_empty_trimmed(userprofile) {
+            return Some(PathBuf::from(up));
+        }
+        None
+    }
+}
+
 pub fn resolve_run_dir() -> Result<PathBuf, String> {
     if let Ok(override_dir) = std::env::var("GAOLDA_RUN_DIR") {
         let trimmed = override_dir.trim();
@@ -44,14 +79,21 @@ pub fn resolve_run_dir() -> Result<PathBuf, String> {
         }
     }
 
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map_err(|_| "Could not determine user home directory for ~/.gaolda/run".to_string())?;
-    let trimmed_home = home.trim();
-    if trimmed_home.is_empty() {
-        return Err("User home directory environment variable is empty".to_string());
-    }
-    Ok(PathBuf::from(trimmed_home).join(".gaolda").join("run"))
+    let userprofile = std::env::var("USERPROFILE").ok();
+    let homedrive = std::env::var("HOMEDRIVE").ok();
+    let homepath = std::env::var("HOMEPATH").ok();
+    let home = std::env::var("HOME").ok();
+
+    let home_dir = resolve_home_dir_from_env(
+        cfg!(windows),
+        userprofile.as_deref(),
+        homedrive.as_deref(),
+        homepath.as_deref(),
+        home.as_deref(),
+    )
+    .ok_or_else(|| "Could not determine user home directory for ~/.gaolda/run".to_string())?;
+
+    Ok(home_dir.join(".gaolda").join("run"))
 }
 
 pub fn parse_discovery_json(raw: &str) -> Result<DaemonConnection, String> {
@@ -128,21 +170,124 @@ pub fn read_valid_discovery_in(run_dir: &Path) -> Option<DaemonConnection> {
     }
 }
 
-fn find_workspace_daemon_entrypoint() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.to_path_buf());
-        }
-    }
-    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
-        candidates.push(PathBuf::from(manifest_dir));
+pub fn resolve_node_executable_with<F>(
+    env_override: Option<&str>,
+    path_env: Option<&str>,
+    exe_dir: Option<&Path>,
+    is_windows: bool,
+    file_exists: F,
+) -> String
+where
+    F: Fn(&Path) -> bool,
+{
+    if let Some(explicit) = non_empty_trimmed(env_override) {
+        return explicit.to_string();
     }
 
-    for base in candidates {
+    let node_bin_name = if is_windows { "node.exe" } else { "node" };
+    let sidecar_bin_name = if is_windows {
+        "gaolda-node.exe"
+    } else {
+        "gaolda-node"
+    };
+
+    if let Some(dir) = exe_dir {
+        let mut bundled_candidates = vec![dir.join(sidecar_bin_name), dir.join(node_bin_name)];
+        if !is_windows {
+            if let Some(contents_dir) = dir.parent() {
+                bundled_candidates.push(
+                    contents_dir
+                        .join("Resources")
+                        .join("node")
+                        .join("bin")
+                        .join("node"),
+                );
+            }
+            bundled_candidates.push(dir.join("resources").join("node").join("bin").join("node"));
+        } else {
+            bundled_candidates.push(dir.join("resources").join("node").join("node.exe"));
+        }
+
+        for candidate in bundled_candidates {
+            if file_exists(&candidate) {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    if let Some(path_str) = non_empty_trimmed(path_env) {
+        let sep = if is_windows { ';' } else { ':' };
+        for entry in path_str.split(sep).map(str::trim).filter(|s| !s.is_empty()) {
+            let candidate = Path::new(entry).join(node_bin_name);
+            if file_exists(&candidate) {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    let fallback_locations: &[&str] = if is_windows {
+        &[
+            "C:\\Program Files\\nodejs\\node.exe",
+            "C:\\Program Files (x86)\\nodejs\\node.exe",
+        ]
+    } else {
+        &["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
+    };
+
+    for candidate in fallback_locations {
+        if file_exists(Path::new(candidate)) {
+            return (*candidate).to_string();
+        }
+    }
+
+    "node".to_string()
+}
+
+fn resolve_node_executable() -> String {
+    let env_override = std::env::var("GAOLDA_NODE_BIN").ok();
+    let path_env = std::env::var("PATH").ok();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+
+    resolve_node_executable_with(
+        env_override.as_deref(),
+        path_env.as_deref(),
+        exe_dir.as_deref(),
+        cfg!(windows),
+        |path| path.is_file(),
+    )
+}
+
+pub fn find_daemon_entrypoint_with(
+    exe_dir: Option<&Path>,
+    workspace_search_roots: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(dir) = exe_dir {
+        let mut resource_roots = vec![dir.to_path_buf(), dir.join("resources")];
+        if let Some(parent) = dir.parent() {
+            resource_roots.push(parent.join("Resources"));
+            resource_roots.push(parent.join("lib").join("Gaolda IDE"));
+            resource_roots.push(parent.join("lib").join("gaolda-ide"));
+        }
+
+        for root in resource_roots {
+            let candidates = [
+                root.join("packages")
+                    .join("daemon")
+                    .join("dist")
+                    .join("index.js"),
+                root.join("daemon").join("dist").join("index.js"),
+            ];
+            for candidate in candidates {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    for base in workspace_search_roots {
         for ancestor in base.ancestors() {
             let dist_entry = ancestor
                 .join("packages")
@@ -155,6 +300,25 @@ fn find_workspace_daemon_entrypoint() -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn find_workspace_daemon_entrypoint() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
+    if let Some(ref dir) = exe_dir {
+        candidates.push(dir.clone());
+    }
+    if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
+        candidates.push(PathBuf::from(manifest_dir));
+    }
+
+    find_daemon_entrypoint_with(exe_dir.as_deref(), &candidates)
 }
 
 fn resolve_daemon_command(run_dir: &Path) -> (String, Vec<String>) {
@@ -172,7 +336,7 @@ fn resolve_daemon_command(run_dir: &Path) -> (String, Vec<String>) {
 
     if let Some(entrypoint) = find_workspace_daemon_entrypoint() {
         return (
-            "node".to_string(),
+            resolve_node_executable(),
             vec![
                 entrypoint.to_string_lossy().to_string(),
                 "--run-dir".to_string(),
@@ -181,10 +345,37 @@ fn resolve_daemon_command(run_dir: &Path) -> (String, Vec<String>) {
         );
     }
 
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let sidecar_name = if cfg!(windows) {
+                "gaolda-daemon.exe"
+            } else {
+                "gaolda-daemon"
+            };
+            let sidecar_path = exe_dir.join(sidecar_name);
+            if sidecar_path.is_file() {
+                return (
+                    sidecar_path.to_string_lossy().to_string(),
+                    vec!["--run-dir".to_string(), run_dir_str],
+                );
+            }
+        }
+    }
+
     (
         "gaolda-daemon".to_string(),
         vec!["--run-dir".to_string(), run_dir_str],
     )
+}
+
+fn reap_child_in_background(maybe_child: Option<std::process::Child>) {
+    if let Some(mut child) = maybe_child {
+        let _ = std::thread::Builder::new()
+            .name("gaolda-daemon-reaper".to_string())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
 }
 
 fn daemon_ensure_lock() -> &'static Mutex<()> {
@@ -215,6 +406,7 @@ where
     let deadline = Instant::now() + Duration::from_millis(DAEMON_POLL_TIMEOUT_MS);
     loop {
         if let Some(conn) = read_valid_discovery_in(run_dir) {
+            reap_child_in_background(maybe_child.take());
             return Ok(conn);
         }
 
@@ -230,12 +422,14 @@ where
                 }
                 Ok(None) => {}
                 Err(err) => {
+                    reap_child_in_background(maybe_child.take());
                     return Err(format!("Failed polling gaolda-daemon process: {err}"));
                 }
             }
         }
 
         if Instant::now() >= deadline {
+            reap_child_in_background(maybe_child.take());
             return Err(format!(
                 "Timed out waiting for gaolda-daemon discovery in {} after {}ms",
                 run_dir.display(),
@@ -256,11 +450,18 @@ pub fn ensure_daemon_connection_in(run_dir: &Path) -> Result<DaemonConnection, S
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
         }
 
         cmd.spawn()
@@ -858,5 +1059,226 @@ mod tests {
 
         assert_eq!(result["workspacePath"], "C:/Users/José/Mi Proyecto");
         server_thread.join().expect("server thread joins cleanly");
+    }
+
+    #[test]
+    fn resolves_home_dir_with_platform_precedence() {
+        // Windows: USERPROFILE -> HOMEDRIVE+HOMEPATH -> HOME
+        assert_eq!(
+            resolve_home_dir_from_env(
+                true,
+                Some("C:\\Users\\WinProfile"),
+                Some("D:"),
+                Some("\\Users\\DrivePath"),
+                Some("/home/unix"),
+            ),
+            Some(PathBuf::from("C:\\Users\\WinProfile"))
+        );
+        assert_eq!(
+            resolve_home_dir_from_env(
+                true,
+                Some("   "),
+                Some("D:"),
+                Some("\\Users\\DrivePath"),
+                Some("/home/unix"),
+            ),
+            Some(PathBuf::from("D:\\Users\\DrivePath"))
+        );
+        assert_eq!(
+            resolve_home_dir_from_env(true, None, None, Some("\\Users\\Only"), Some("C:\\Fallback")),
+            Some(PathBuf::from("C:\\Fallback"))
+        );
+
+        // Unix: HOME -> USERPROFILE
+        assert_eq!(
+            resolve_home_dir_from_env(
+                false,
+                Some("/Users/winprofile"),
+                Some("C:"),
+                Some("/ignored"),
+                Some("/Users/jesus"),
+            ),
+            Some(PathBuf::from("/Users/jesus"))
+        );
+        assert_eq!(
+            resolve_home_dir_from_env(false, Some("/Users/fallback"), None, None, None),
+            Some(PathBuf::from("/Users/fallback"))
+        );
+        assert_eq!(
+            resolve_home_dir_from_env(false, Some(""), Some("C:"), Some("/x"), Some("   ")),
+            None
+        );
+    }
+
+    #[test]
+    fn resolves_node_executable_with_env_override_path_and_macos_linux_fallbacks() {
+        use std::collections::HashSet;
+
+        let make_exists = |paths: &[&str]| {
+            let set: HashSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            move |p: &Path| set.contains(p)
+        };
+
+        // 1. Explicit GAOLDA_NODE_BIN override always wins
+        let resolved_override = resolve_node_executable_with(
+            Some("  /custom/bin/node24  "),
+            Some("/usr/bin"),
+            Some(Path::new("/Applications/Gaolda IDE.app/Contents/MacOS")),
+            false,
+            make_exists(&["/opt/homebrew/bin/node"]),
+        );
+        assert_eq!(resolved_override, "/custom/bin/node24");
+
+        // 2. Bundled sidecar next to exe wins over PATH/system when present (M4 readiness)
+        let resolved_bundled = resolve_node_executable_with(
+            None,
+            Some("/usr/local/bin"),
+            Some(Path::new("/Applications/Gaolda IDE.app/Contents/MacOS")),
+            false,
+            make_exists(&[
+                "/Applications/Gaolda IDE.app/Contents/MacOS/node",
+                "/usr/local/bin/node",
+            ]),
+        );
+        assert_eq!(resolved_bundled, "/Applications/Gaolda IDE.app/Contents/MacOS/node");
+
+        // 3. Active node on $PATH wins over standard fallbacks when present
+        let resolved_path = resolve_node_executable_with(
+            None,
+            Some("/Users/dev/.nvm/versions/node/v24.0.0/bin:/usr/bin"),
+            None,
+            false,
+            make_exists(&[
+                "/Users/dev/.nvm/versions/node/v24.0.0/bin/node",
+                "/opt/homebrew/bin/node",
+            ]),
+        );
+        assert_eq!(
+            resolved_path,
+            "/Users/dev/.nvm/versions/node/v24.0.0/bin/node"
+        );
+
+        // 4. GUI macOS/Linux launch with minimal $PATH (/usr/bin:/bin) falls back to /opt/homebrew/bin/node then /usr/local/bin/node
+        let resolved_homebrew = resolve_node_executable_with(
+            None,
+            Some("/usr/bin:/bin:/usr/sbin:/sbin"),
+            None,
+            false,
+            make_exists(&["/opt/homebrew/bin/node", "/usr/local/bin/node"]),
+        );
+        assert_eq!(resolved_homebrew, "/opt/homebrew/bin/node");
+
+        let resolved_usr_local = resolve_node_executable_with(
+            None,
+            Some("/usr/bin:/bin"),
+            None,
+            false,
+            make_exists(&["/usr/local/bin/node"]),
+        );
+        assert_eq!(resolved_usr_local, "/usr/local/bin/node");
+
+        // 5. Final fallback when nothing exists
+        let resolved_fallback = resolve_node_executable_with(
+            None,
+            Some("/usr/bin"),
+            None,
+            false,
+            make_exists(&[]),
+        );
+        assert_eq!(resolved_fallback, "node");
+    }
+
+    #[test]
+    fn finds_daemon_entrypoint_in_bundled_resources_and_workspace_ancestors() {
+        let base = std::env::temp_dir().join(format!("gaolda-tauri-res-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // Bundled macOS Contents/Resources layout
+        let mac_exe_dir = base.join("app/Contents/MacOS");
+        let mac_res_entry = base.join("app/Contents/Resources/packages/daemon/dist/index.js");
+        fs::create_dir_all(&mac_exe_dir).expect("create mac exe dir");
+        fs::create_dir_all(mac_res_entry.parent().unwrap()).expect("create mac res dir");
+        fs::write(&mac_res_entry, "// bundled daemon").expect("write bundled daemon");
+
+        // Also create a workspace ancestor elsewhere so bundled resources are verified to take priority
+        let ws_root = base.join("ws");
+        let ws_entry = ws_root.join("packages/daemon/dist/index.js");
+        fs::create_dir_all(ws_entry.parent().unwrap()).expect("create ws daemon dir");
+        fs::write(&ws_entry, "// workspace daemon").expect("write ws daemon");
+
+        let found_bundled =
+            find_daemon_entrypoint_with(Some(&mac_exe_dir), &[ws_root.clone()]);
+        assert_eq!(found_bundled, Some(mac_res_entry));
+
+        // When no bundled resource exists near exe_dir, falls back to workspace ancestors
+        let dev_exe_dir = base.join("ws/apps/desktop/src-tauri/target/debug");
+        fs::create_dir_all(&dev_exe_dir).expect("create dev exe dir");
+        let found_ws = find_daemon_entrypoint_with(Some(&dev_exe_dir), &[dev_exe_dir.clone()]);
+        assert_eq!(found_ws, Some(ws_entry));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reaps_spawned_daemon_child_process_without_leaving_zombie() {
+        let dir = std::env::temp_dir().join(format!("gaolda-tauri-reap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp reap dir");
+
+        let stop_marker = dir.join("exit.flag");
+        let marker_arg = stop_marker.to_string_lossy().to_string();
+
+        let conn = ensure_daemon_connection_with(&dir, |d| {
+            let child = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "while [ ! -f \"$1\" ]; do sleep 0.02; done",
+                    "sh",
+                    &marker_arg,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|err| format!("Failed to spawn test child: {err}"))?;
+
+            let token = "z".repeat(64);
+            let payload = format!(
+                r#"{{
+                    "pid": {},
+                    "host": "127.0.0.1",
+                    "port": 49666,
+                    "token": "{token}",
+                    "startedAt": "2026-11-27T00:00:00.000Z",
+                    "protocolVersion": "1.0"
+                }}"#,
+                child.id()
+            );
+            fs::write(d.join("daemon.json"), payload).expect("write daemon.json");
+            Ok(Some(child))
+        })
+        .expect("ensure_daemon_connection_with should succeed");
+
+        assert!(is_pid_alive(conn.pid));
+
+        // Allow child to exit cleanly, then assert reaper thread reaps it so it does not stay a zombie
+        fs::write(&stop_marker, "bye").expect("create stop marker");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < wait_deadline && is_pid_alive(conn.pid) {
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        let alive_after_exit = is_pid_alive(conn.pid);
+        let discovery_after_exit = read_valid_discovery_in(&dir);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(
+            !alive_after_exit,
+            "Spawned daemon child PID {} stayed alive/zombie after exit",
+            conn.pid
+        );
+        assert!(discovery_after_exit.is_none());
     }
 }

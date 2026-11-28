@@ -1,6 +1,59 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { IdeHostStatus, Project } from "../services/daemonClient.js";
 
+function collapseDotSegments(segments: readonly string[], allowLeadingParent: boolean): string[] {
+  const stack: string[] = [];
+  for (const segment of segments) {
+    if (segment === "" || segment === ".") {
+      continue;
+    }
+    if (segment === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else if (allowLeadingParent) {
+        stack.push("..");
+      }
+      continue;
+    }
+    stack.push(segment);
+  }
+  return stack;
+}
+
+function normalizeComparablePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  const nfc = trimmed.normalize("NFC").replaceAll("\\", "/");
+  if (/^\/\/[^/]/.test(nfc)) {
+    const collapsed = `//${nfc.slice(2).replace(/\/{2,}/g, "/")}`;
+    const parts = collapsed.slice(2).split("/").filter(Boolean);
+    if (parts.length <= 1) {
+      return parts.length === 1 ? `//${parts[0]}` : "//";
+    }
+    const uncRoot = `//${parts[0]}/${parts[1]}`;
+    const rest = collapseDotSegments(parts.slice(2), false);
+    return rest.length > 0 ? `${uncRoot}/${rest.join("/")}` : uncRoot;
+  }
+
+  const collapsed = nfc.replace(/\/{2,}/g, "/");
+  const driveAbsMatch = /^([A-Za-z]:)\/(.*)$/.exec(collapsed);
+  if (driveAbsMatch) {
+    const drive = driveAbsMatch[1] ?? "";
+    const rest = collapseDotSegments((driveAbsMatch[2] ?? "").split("/"), false);
+    return rest.length > 0 ? `${drive}/${rest.join("/")}` : `${drive}/`;
+  }
+
+  if (collapsed.startsWith("/")) {
+    const rest = collapseDotSegments(collapsed.slice(1).split("/"), false);
+    return rest.length > 0 ? `/${rest.join("/")}` : "/";
+  }
+
+  const rest = collapseDotSegments(collapsed.split("/"), true);
+  return rest.length > 0 ? rest.join("/") : ".";
+}
+
 export interface LazyIdeFrameProps {
   activeProject: Project | null;
   ideStatus: IdeHostStatus;
@@ -21,6 +74,10 @@ export function LazyIdeFrame({
   const [ensuredProjectId, setEnsuredProjectId] = useState<string | null>(null);
   const [hibernating, setHibernating] = useState(false);
   const [bootErrorState, setBootErrorState] = useState<{
+    projectId: string;
+    message: string;
+  } | null>(null);
+  const [hibernateErrorState, setHibernateErrorState] = useState<{
     projectId: string;
     message: string;
   } | null>(null);
@@ -50,12 +107,15 @@ export function LazyIdeFrame({
     setHibernatedForProjectId((curr) => (curr === activeProjectId ? curr : null));
     setEnsuredProjectId((curr) => (curr === activeProjectId ? curr : null));
     setBootErrorState((curr) => (curr?.projectId === activeProjectId ? curr : null));
+    setHibernateErrorState((curr) => (curr?.projectId === activeProjectId ? curr : null));
     lastRequestedProjectIdRef.current = null;
   }, [activeProjectId]);
 
   useEffect(() => {
     if (ideStatus.state !== "hibernated") {
       setHibernatedForProjectId(null);
+    } else {
+      setHibernateErrorState(null);
     }
   }, [ideStatus.state]);
 
@@ -64,13 +124,21 @@ export function LazyIdeFrame({
     activeProjectId !== null && bootErrorState?.projectId === activeProjectId
       ? bootErrorState.message
       : null;
+  const hibernateError =
+    activeProjectId !== null && hibernateErrorState?.projectId === activeProjectId
+      ? hibernateErrorState.message
+      : null;
   const isBusy = ensuringProjectId !== null || hibernating;
+
+  const normalizedActivePath = activeProject ? normalizeComparablePath(activeProject.path) : null;
+  const normalizedIdeWorkspace =
+    ideStatus.workspacePath !== null ? normalizeComparablePath(ideStatus.workspacePath) : null;
 
   const workspaceMatchesActive =
     activeProject !== null &&
-    (ideStatus.workspacePath === null
+    (normalizedIdeWorkspace === null
       ? ensuredProjectId === activeProject.id
-      : ideStatus.workspacePath === activeProject.path);
+      : normalizedIdeWorkspace === normalizedActivePath);
 
   const isReadyForActiveProject =
     !hibernatedManually &&
@@ -86,6 +154,7 @@ export function LazyIdeFrame({
       lastRequestedProjectIdRef.current = projectId;
       setEnsuringProjectId(projectId);
       setBootErrorState(null);
+      setHibernateErrorState(null);
       void onEnsureIde(projectId)
         .then(() => {
           if (
@@ -125,8 +194,8 @@ export function LazyIdeFrame({
     const alreadyMatchedByPath =
       ideStatus.state === "ready" &&
       ideStatus.url !== null &&
-      ideStatus.workspacePath !== null &&
-      ideStatus.workspacePath === activeProject.path;
+      normalizedIdeWorkspace !== null &&
+      normalizedIdeWorkspace === normalizedActivePath;
 
     const alreadyRequestedThisProject = lastRequestedProjectIdRef.current === activeProject.id;
 
@@ -141,7 +210,8 @@ export function LazyIdeFrame({
     hibernating,
     ideStatus.state,
     ideStatus.url,
-    ideStatus.workspacePath,
+    normalizedActivePath,
+    normalizedIdeWorkspace,
     startEnsure,
   ]);
 
@@ -149,12 +219,20 @@ export function LazyIdeFrame({
     if (isBusy) return;
     setHibernating(true);
     setBootErrorState(null);
+    setHibernateErrorState(null);
     try {
       await onHibernateIde();
       if (mountedRef.current) {
         setHibernatedForProjectId(activeProjectId);
         setEnsuredProjectId(null);
         lastRequestedProjectIdRef.current = null;
+      }
+    } catch (err) {
+      if (mountedRef.current && activeProjectId !== null) {
+        setHibernateErrorState({
+          projectId: activeProjectId,
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
     } finally {
       if (mountedRef.current) {
@@ -241,10 +319,17 @@ export function LazyIdeFrame({
             </button>
           </div>
         </div>
+        {hibernateError && (
+          <div className="gaolda-banner-error" role="alert">
+            {hibernateError}
+          </div>
+        )}
         <iframe src={ideStatus.url} title="Gaolda IDE Workspace" className="gaolda-ide-frame" />
       </section>
     );
   }
+
+  const displayError = bootError ?? hibernateError;
 
   return (
     <section className="gaolda-ide-placeholder" aria-label="IDE hydration status">
@@ -255,9 +340,9 @@ export function LazyIdeFrame({
             : `Hydrating Eclipse Theia for ${activeProject.name}…`}
         </h2>
         <span className="gaolda-mono">{activeProject.path}</span>
-        {bootError && ensuringProjectId === null ? (
+        {displayError && ensuringProjectId === null ? (
           <div className="gaolda-banner-error" role="alert">
-            {bootError}
+            {displayError}
           </div>
         ) : (
           <p className="gaolda-subtitle" style={{ margin: 0 }}>

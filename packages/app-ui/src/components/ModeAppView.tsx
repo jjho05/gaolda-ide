@@ -10,7 +10,7 @@ export interface ModeAppViewProps {
   errorMessage: string | null;
   onSelectProject: (projectId: string) => void;
   onOpenInIde: (projectId: string) => void;
-  onRegisterProject: (path: string, name?: string) => Promise<void>;
+  onRegisterProject: (path: string, name?: string) => Promise<boolean>;
   onRemoveProject: (projectId: string) => Promise<void>;
   onHibernateIde: () => Promise<void>;
   onOpenModelHub: () => void;
@@ -53,9 +53,13 @@ export function ModeAppView({
   async function handleAddClick(): Promise<void> {
     setLocalError(null);
     if (pickFolder) {
-      const selected = await pickFolder();
-      if (selected && selected.trim().length > 0) {
-        await onRegisterProject(selected.trim());
+      try {
+        const selected = await pickFolder();
+        if (selected && selected.trim().length > 0) {
+          await onRegisterProject(selected.trim());
+        }
+      } catch (err) {
+        setLocalError(err instanceof Error ? err.message : String(err));
       }
       return;
     }
@@ -71,10 +75,19 @@ export function ModeAppView({
     }
     setLocalError(null);
     const trimmedName = manualName.trim();
-    await onRegisterProject(trimmedPath, trimmedName.length > 0 ? trimmedName : undefined);
-    setManualPath("");
-    setManualName("");
-    setShowManualForm(false);
+    try {
+      const ok = await onRegisterProject(
+        trimmedPath,
+        trimmedName.length > 0 ? trimmedName : undefined,
+      );
+      if (ok) {
+        setManualPath("");
+        setManualName("");
+        setShowManualForm(false);
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
@@ -256,7 +269,11 @@ export function ModeAppView({
               <button
                 type="button"
                 className="gaolda-btn gaolda-btn--danger"
-                onClick={() => void onHibernateIde()}
+                onClick={() => {
+                  void onHibernateIde().catch(() => {
+                    // App.tsx surfaces errorMessage banner on hibernate failure
+                  });
+                }}
                 disabled={busy}
               >
                 Hibernate IDE

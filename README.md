@@ -34,19 +34,26 @@ pnpm test
 pnpm build
 ```
 
-## Cross-OS QA Releases (Unsigned Builds)
+## Cross-OS QA & Packaging Scope
 
-Tagged releases (`v*.*.*`) automatically build native installers via GitHub Actions (`.github/workflows/release.yml`):
+### Milestone 1 Phase 0 Exit Gate QA (Source Build + Tauri Dev)
 
-- **macOS (`.dmg`)**: If Gatekeeper warns about an unsigned app, right-click → **Open** or run:
-  ```bash
-  xattr -cr "/Applications/Gaolda IDE.app"
-  ```
-- **Linux (`.AppImage` / `.deb`)**:
-  ```bash
-  chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage
-  ```
-- **Windows (`.msi` / `.exe`)**: In Windows Defender SmartScreen, click **More info → Run anyway**.
+Run the dual-mode desktop shell from source on macOS, Linux, and Windows (see [`docs/qa/milestone-1-cross-os-checklist.md`](docs/qa/milestone-1-cross-os-checklist.md)):
+
+```bash
+pnpm install
+pnpm build
+pnpm --filter @gaolda/desktop exec tauri dev
+```
+
+### Prebuilt Installers & Milestone 4 Standalone Packaging
+
+- **Standalone zero-Node installers** (bundling private Node.js 24 via `bundle.externalBin` plus `packages/daemon` and `packages/theia-ide` via `bundle.resources`) are scheduled for **Milestone 4 (`Plan 04`)**.
+- Until Milestone 4 lands, `.github/workflows/release.yml` is gated to manual `workflow_dispatch` and produces **unsigned preview shell artifacts** that still require **Node.js 24 LTS** and a built workspace (or `GAOLDA_DAEMON_BIN` / running `gaolda daemon start`) on the host machine.
+- Unsigned preview shell first-run notes:
+  - **macOS (`.dmg`)**: If Gatekeeper warns about an unsigned app, right-click → **Open** or run `xattr -cr "/Applications/Gaolda IDE.app"`.
+  - **Linux (`.AppImage` / `.deb`)**: Run `chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage` (or `sudo apt install ./gaolda-ide*.deb`).
+  - **Windows (`.msi` / `.exe`)**: In Windows Defender SmartScreen, click **More info → Run anyway**.
 
 ## Documentation
 

@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   type DaemonDiscovery,
   type DaemonStatus,
@@ -8,6 +9,7 @@ import {
   ProjectSchema,
   type ResourceProfile,
   ResourceProfileSchema,
+  normalizeRepoPath,
 } from "@gaolda/contracts";
 import {
   ensureDaemonRunning,
@@ -251,6 +253,22 @@ function parseCommandArgs(argv: string[]): ParsedCommand {
   }
 }
 
+function isWindowsDriveOrUncPath(value: string): boolean {
+  return /^[A-Za-z]:/.test(value) || value.startsWith("\\\\") || /^\/\/[^/]/.test(value);
+}
+
+function resolveCliProjectPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    return rawPath;
+  }
+  if (isWindowsDriveOrUncPath(trimmed)) {
+    return normalizeRepoPath(trimmed);
+  }
+  const resolved = path.isAbsolute(trimmed) ? trimmed : path.resolve(trimmed);
+  return normalizeRepoPath(resolved);
+}
+
 function formatJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
@@ -471,7 +489,9 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
 
       case "projects_add": {
         const res = await withLiveClient(runDir, deps, async (client) => {
-          const params: Record<string, unknown> = { path: parsed.path };
+          const params: Record<string, unknown> = {
+            path: resolveCliProjectPath(parsed.path),
+          };
           if (parsed.name !== undefined) {
             params.name = parsed.name;
           }

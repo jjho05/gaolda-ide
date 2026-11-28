@@ -312,6 +312,12 @@ describe("LazyIdeHostController (Review Focus #4)", () => {
     const rel = await ctrl.ensureRunning("./relative-ws/");
     expect(rel.workspacePath).toBe(path.resolve("./relative-ws").replaceAll("\\", "/"));
     expect(spawnFn).toHaveBeenCalledTimes(3);
+
+    const dotDot = await ctrl.ensureRunning("/tmp/a/../repo-norm/");
+    expect(dotDot.workspacePath).toBe("/tmp/repo-norm");
+    const directNorm = await ctrl.ensureRunning("/tmp/repo-norm");
+    expect(directNorm).toEqual(dotDot);
+    expect(spawnFn).toHaveBeenCalledTimes(4);
   });
 });
 

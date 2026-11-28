@@ -37,3 +37,15 @@ test("capabilities/default.json enables core and dialog permissions for main win
   assert.ok(cap.permissions.includes("core:default"));
   assert.ok(cap.permissions.includes("dialog:default"));
 });
+
+test("desktop package.json depends on @gaolda/app-ui and avoids racing parallel vite build", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
+  assert.equal(pkg.devDependencies?.["@gaolda/app-ui"], "workspace:*");
+  const buildScript = String(pkg.scripts?.build ?? "");
+  assert.ok(buildScript.length > 0);
+  assert.equal(
+    /vite\s+build|@gaolda\/app-ui\s+build/.test(buildScript),
+    false,
+    `desktop build script must not invoke vite build directly: ${buildScript}`,
+  );
+});

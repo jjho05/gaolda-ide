@@ -793,23 +793,52 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new Error("Daemon is shutting down");
     }
 
-    const nextStatus = IdeHostStatusSchema.parse(await ideController.ensureRunning(workspacePath));
-    if (stopping) {
-      if (ideController.status().state !== "hibernated") {
-        await ideController.hibernate().catch(() => undefined);
-      }
-      throw new Error("Daemon is shutting down");
-    }
+    const ensurePromise = ideController.ensureRunning(workspacePath);
+    const initiatedStatus = IdeHostStatusSchema.parse(ideController.status());
+    broadcastEvent({
+      method: "ide.status",
+      params:
+        initiatedStatus.state === "hibernated"
+          ? IdeHostStatusSchema.parse({
+              state: "booting",
+              url: null,
+              workspacePath,
+              pid: null,
+            })
+          : initiatedStatus,
+    });
 
-    broadcastEvent({ method: "ide.status", params: nextStatus });
-    return nextStatus;
+    try {
+      await ensurePromise;
+      if (stopping) {
+        if (ideController.status().state !== "hibernated") {
+          await ideController.hibernate().catch(() => undefined);
+        }
+        throw new Error("Daemon is shutting down");
+      }
+
+      const liveStatus = IdeHostStatusSchema.parse(ideController.status());
+      broadcastEvent({ method: "ide.status", params: liveStatus });
+      return liveStatus;
+    } catch (err) {
+      if (!stopping) {
+        const liveStatus = IdeHostStatusSchema.parse(ideController.status());
+        broadcastEvent({ method: "ide.status", params: liveStatus });
+      }
+      throw err;
+    }
   });
 
   handlers.set("ide.hibernate", async () => {
-    await ideController.hibernate();
-    const nextStatus = IdeHostStatusSchema.parse(ideController.status());
-    broadcastEvent({ method: "ide.status", params: nextStatus });
-    return nextStatus;
+    try {
+      await ideController.hibernate();
+    } finally {
+      if (!stopping) {
+        const liveStatus = IdeHostStatusSchema.parse(ideController.status());
+        broadcastEvent({ method: "ide.status", params: liveStatus });
+      }
+    }
+    return IdeHostStatusSchema.parse(ideController.status());
   });
 
   return {

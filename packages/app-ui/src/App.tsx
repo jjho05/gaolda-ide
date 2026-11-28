@@ -1,5 +1,5 @@
 import type { IdeMode } from "@gaolda/contracts";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HardwareHubView } from "./components/HardwareHubView.js";
 import { LazyIdeFrame } from "./components/LazyIdeFrame.js";
 import { ModeAppView } from "./components/ModeAppView.js";
@@ -85,6 +85,9 @@ export function App({
   const [ideStatus, setIdeStatus] = useState<IdeHostStatus>(HIBERNATED_STATUS);
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const ideMutationSeqRef = useRef(0);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -94,6 +97,7 @@ export function App({
     let active = true;
 
     async function hydrate(): Promise<void> {
+      const hydrateSeq = ideMutationSeqRef.current;
       const [hwRes, projRes, ideRes] = await Promise.allSettled([
         client.call("hardware.snapshot", {}),
         client.call("projects.list", {}),
@@ -126,7 +130,7 @@ export function App({
         );
       }
 
-      if (ideRes.status === "fulfilled") {
+      if (ideRes.status === "fulfilled" && ideMutationSeqRef.current === hydrateSeq) {
         setIdeStatus(normalizeIdeStatus(ideRes.value));
       }
     }
@@ -151,7 +155,7 @@ export function App({
   );
 
   const handleRegisterProject = useCallback(
-    async (path: string, name?: string) => {
+    async (path: string, name?: string): Promise<boolean> => {
       setBusy(true);
       setErrorMessage(null);
       try {
@@ -160,20 +164,24 @@ export function App({
           params.name = name;
         }
         const registered = await client.call("projects.register", params);
-        if (isProject(registered)) {
-          setProjects((prev) => {
-            const existingIdx = prev.findIndex((p) => p.id === registered.id);
-            if (existingIdx >= 0) {
-              const next = [...prev];
-              next[existingIdx] = registered;
-              return next;
-            }
-            return [...prev, registered];
-          });
-          setActiveProjectId(registered.id);
+        if (!isProject(registered)) {
+          setErrorMessage("Daemon returned an invalid project payload.");
+          return false;
         }
+        setProjects((prev) => {
+          const existingIdx = prev.findIndex((p) => p.id === registered.id);
+          if (existingIdx >= 0) {
+            const next = [...prev];
+            next[existingIdx] = registered;
+            return next;
+          }
+          return [...prev, registered];
+        });
+        setActiveProjectId(registered.id);
+        return true;
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : String(err));
+        return false;
       } finally {
         setBusy(false);
       }
@@ -241,16 +249,32 @@ export function App({
 
   const handleEnsureIde = useCallback(
     async (projectId: string) => {
+      const seq = ++ideMutationSeqRef.current;
       setErrorMessage(null);
+      const targetProject = projectsRef.current.find((p) => p.id === projectId);
+      setIdeStatus({
+        state: "booting",
+        url: null,
+        workspacePath: targetProject?.path ?? null,
+        pid: null,
+      });
       try {
         const nextStatus = await client.call("ide.ensure", { projectId });
-        setIdeStatus(normalizeIdeStatus(nextStatus));
+        if (ideMutationSeqRef.current === seq) {
+          setIdeStatus(normalizeIdeStatus(nextStatus));
+        }
       } catch (err) {
-        try {
-          const refreshed = await client.call("ide.status", {});
-          setIdeStatus(normalizeIdeStatus(refreshed));
-        } catch {
-          setIdeStatus(HIBERNATED_STATUS);
+        if (ideMutationSeqRef.current === seq) {
+          try {
+            const refreshed = await client.call("ide.status", {});
+            if (ideMutationSeqRef.current === seq) {
+              setIdeStatus(normalizeIdeStatus(refreshed));
+            }
+          } catch {
+            if (ideMutationSeqRef.current === seq) {
+              setIdeStatus(HIBERNATED_STATUS);
+            }
+          }
         }
         throw err;
       }
@@ -259,13 +283,17 @@ export function App({
   );
 
   const handleHibernateIde = useCallback(async () => {
+    const seq = ++ideMutationSeqRef.current;
     setBusy(true);
     setErrorMessage(null);
     try {
       const nextStatus = await client.call("ide.hibernate", {});
-      setIdeStatus(normalizeIdeStatus(nextStatus));
+      if (ideMutationSeqRef.current === seq) {
+        setIdeStatus(normalizeIdeStatus(nextStatus));
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
+      throw err;
     } finally {
       setBusy(false);
     }

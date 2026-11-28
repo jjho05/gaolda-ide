@@ -1220,6 +1220,109 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
     }
     expect(timeline).toEqual(["hibernate:start", "hibernate:end"]);
   });
+
+  it("broadcasts booting ide.status immediately when ide.ensure starts and never broadcasts stale superseded results", async () => {
+    const runDir = makeTempDir("gaolda-srv-ide-seq-");
+    let currentState = {
+      state: "hibernated" as "hibernated" | "booting" | "ready" | "stopping",
+      url: null as string | null,
+      workspacePath: null as string | null,
+      pid: null as number | null,
+    };
+
+    let resolveEnsureA!: (val: typeof currentState) => void;
+    const ensureRunning = vi.fn((workspacePath: string) => {
+      if (workspacePath === "/tmp/ws-a") {
+        currentState = {
+          state: "booting",
+          url: null,
+          workspacePath: "/tmp/ws-a",
+          pid: null,
+        };
+        return new Promise<typeof currentState>((resolve) => {
+          resolveEnsureA = resolve;
+        });
+      }
+      currentState = {
+        state: "ready",
+        url: "http://127.0.0.1:49902",
+        workspacePath,
+        pid: 52525,
+      };
+      return Promise.resolve({ ...currentState });
+    });
+
+    const hibernate = vi.fn(async () => {
+      currentState = {
+        state: "hibernated",
+        url: null,
+        workspacePath: null,
+        pid: null,
+      };
+    });
+
+    const srv = createDaemonServer({
+      runDir,
+      ideController: {
+        ensureRunning,
+        hibernate,
+        retargetWorkspace: ensureRunning,
+        status: () => ({ ...currentState }),
+      },
+    });
+    activeServer = srv;
+    const info = await srv.start();
+
+    const events: Array<{ method?: string; params?: Record<string, unknown> }> = [];
+    const ws = await new Promise<WebSocket>((resolve, reject) => {
+      const socket = new WebSocket(`ws://${info.host}:${info.port}/ws`, {
+        headers: { Authorization: `Bearer ${info.token}` },
+      });
+      socket.on("open", () => resolve(socket));
+      socket.on("error", reject);
+    });
+    ws.on("message", (buf) => {
+      events.push(
+        JSON.parse(buf.toString()) as { method?: string; params?: Record<string, unknown> },
+      );
+    });
+
+    try {
+      const ensureAPromise = callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/ws-a" });
+
+      await vi.waitFor(() => {
+        expect(
+          events.some(
+            (e) =>
+              e.method === "ide.status" &&
+              e.params?.state === "booting" &&
+              e.params?.workspacePath === "/tmp/ws-a",
+          ),
+        ).toBe(true);
+      });
+
+      await callDaemonRpc(info, "ide.hibernate", {});
+
+      resolveEnsureA({
+        state: "ready",
+        url: "http://127.0.0.1:49901",
+        workspacePath: "/tmp/ws-a",
+        pid: 51515,
+      });
+      await ensureAPromise;
+      await new Promise((r) => setTimeout(r, 30));
+
+      const ideEvents = events.filter((e) => e.method === "ide.status");
+      expect(ideEvents.at(-1)?.params).toEqual({
+        state: "hibernated",
+        url: null,
+        workspacePath: null,
+        pid: null,
+      });
+    } finally {
+      ws.close();
+    }
+  });
 });
 
 describe("daemon WebView CORS preflight & Tauri origin handling (Task 7)", () => {

@@ -123,6 +123,7 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   const listeners = new Set<(event: DaemonEvent) => void>();
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let lastIdeStatusJson = "";
+  let latestMutationSeq = 0;
 
   async function resolveConnection(forceRefresh = false): Promise<DaemonConnection> {
     if (forceRefresh || !cachedConnPromise) {
@@ -197,6 +198,8 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     method: RpcMethod | string,
     params: Record<string, unknown> = {},
   ): Promise<unknown> {
+    const isIdeMutation = method === "ide.ensure" || method === "ide.hibernate";
+    const callMutationSeq = isIdeMutation ? ++latestMutationSeq : latestMutationSeq;
     let conn = await resolveConnection(false);
     let response: Response;
 
@@ -244,11 +247,11 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     }
 
     const result = payload.result;
-    if (method === "ide.ensure" || method === "ide.hibernate" || method === "ide.status") {
+    if (isIdeMutation && callMutationSeq === latestMutationSeq) {
       lastIdeStatusJson = JSON.stringify(result);
-      if (method === "ide.ensure" || method === "ide.hibernate") {
-        emitEvent({ method: "ide.status", params: result });
-      }
+      emitEvent({ method: "ide.status", params: result });
+    } else if (method === "ide.status" && callMutationSeq === latestMutationSeq) {
+      lastIdeStatusJson = JSON.stringify(result);
     }
     return result;
   }

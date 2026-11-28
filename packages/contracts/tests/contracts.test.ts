@@ -43,6 +43,29 @@ describe("contracts: cross-OS path normalization & projectId", () => {
     expect(normalizeRepoPath("\\\\server\\share\\folder\\\\")).toBe("//server/share/folder");
   });
 
+  it("collapses '.' and '..' segments across POSIX, Windows drive, UNC, and relative paths while preserving roots and NFC accents", () => {
+    expect(normalizeRepoPath("/tmp/a/../b")).toBe("/tmp/b");
+    expect(normalizeRepoPath("/tmp/./a/b/../")).toBe("/tmp/a");
+    expect(normalizeRepoPath("/tmp/..")).toBe("/");
+    expect(normalizeRepoPath("/../../tmp")).toBe("/tmp");
+
+    expect(normalizeRepoPath("C:/Users/José/../Proyecto")).toBe("C:/Users/Proyecto");
+    expect(normalizeRepoPath("C:\\Users\\Jose\u0301\\..\\Proyecto\\")).toBe("C:/Users/Proyecto");
+    expect(normalizeRepoPath("C:\\Users\\Jose\u0301\\.\\Proyecto\\")).toBe(
+      "C:/Users/Jos\u00e9/Proyecto",
+    );
+    expect(normalizeRepoPath("C:/../..")).toBe("C:/");
+
+    expect(normalizeRepoPath("//server/share/a/../b")).toBe("//server/share/b");
+    expect(normalizeRepoPath("\\\\server\\share\\.\\a\\..\\")).toBe("//server/share");
+    expect(normalizeRepoPath("//server/share/../../x")).toBe("//server/share/x");
+
+    expect(normalizeRepoPath("a/./b/../c")).toBe("a/c");
+    expect(deriveProjectId(normalizeRepoPath("/tmp/a/../b"))).toBe(
+      deriveProjectId(normalizeRepoPath("/tmp/b")),
+    );
+  });
+
   it("validates ProjectSchema with deterministic 16-hex id", () => {
     const path = normalizeRepoPath("/tmp/gaolda-repo/");
     const id = deriveProjectId(path);
