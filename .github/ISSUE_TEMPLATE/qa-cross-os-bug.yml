@@ -1,0 +1,56 @@
+name: "QA Cross-OS Bug / Exit Gate Report"
+description: "Reportar hallazgos en macOS, Linux (WebKitGTK) o Windows (WebView2) durante QA"
+title: "[QA][OS] "
+labels: ["qa", "cross-os"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Sistema Operativo
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x64)
+        - Linux (Ubuntu / Debian)
+        - Linux (Fedora / Arch / otro)
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: RAM Total y GPU
+      placeholder: "Ej. 8 GB RAM, Intel Iris Xe / Apple M1 / RTX 3060"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Modo afectado
+      options:
+        - Modo App (Agent Manager)
+        - Modo IDE (Eclipse Theia)
+        - Model Hub / Hardware Profiler
+        - gaolda CLI / Daemon
+        - Instalador / Empaquetado
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Pasos para reproducir
+      placeholder: |
+        1. Abrir Gaolda IDE...
+        2. Cambiar a [ IDE ]...
+        3. Resultado observado vs. esperado
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Salida de `gaolda status --json` y `pnpm bench:ram` (si aplica)
+      render: shell

@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+lib/
+build/
+out/
+.turbo/
+*.tsbuildinfo
+
+# Rust / Tauri
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/schemas/
+
+# Local runtime & databases
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+coverage/
+*.log
+
+# Superpowers & worktree scratch
+.superpowers/
+.worktrees/
+worktrees/
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+*.swp
+.env
+.env.local

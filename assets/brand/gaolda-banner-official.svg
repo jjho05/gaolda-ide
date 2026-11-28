@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 810" width="1440" height="810" fill="none">
+  <title>Gaolda IDE — Official Editorial Banner 16:9 (Cámara Abierta · Esmeralda → Teal)</title>
+  <defs>
+    <linearGradient id="bsq" x1="260" y1="220" x2="260" y2="570" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#122423"/><stop offset="100%" stop-color="#091212"/>
+    </linearGradient>
+    <linearGradient id="brim" x1="260" y1="220" x2="260" y2="570" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="gp_bn" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#6EE7B7"/><stop offset="50%" stop-color="#10B981"/><stop offset="100%" stop-color="#0F766E"/></linearGradient><linearGradient id="gc_bn" x1="9" y1="9" x2="15" y2="15" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7DD3FC"/><stop offset="55%" stop-color="#06B6D4"/><stop offset="100%" stop-color="#0369A1"/></linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="520" height="810" fill="#F4F3EF"/>
+  <rect x="520" y="0" width="920" height="810" fill="#091212"/>
+
+  <!-- Top architectural hairline -->
+  <line x1="48" y1="68" x2="472" y2="68" stroke="#0E1111" stroke-opacity="0.16" stroke-width="1"/>
+  <line x1="598" y1="68" x2="1376" y2="68" stroke="#F8FAFC" stroke-opacity="0.14" stroke-width="1"/>
+
+  <text x="48" y="48" fill="#0E1111" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700" letter-spacing="2">GAOLDA · SYSTEM 01</text>
+  <text x="472" y="48" text-anchor="end" fill="#475569" font-family="'JetBrains Mono', monospace" font-size="12" letter-spacing="1.5">v1.0</text>
+  <text x="598" y="48" fill="#64748B" font-family="'JetBrains Mono', monospace" font-size="12" letter-spacing="2">MULTI-AGENT DEVELOPMENT ENVIRONMENT</text>
+  <text x="1376" y="48" text-anchor="end" fill="#34D399" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700" letter-spacing="1.8">MAC · LINUX · WIN</text>
+
+  <!-- Left Monumental App Icon (340x340 squircle centered at 260, 400) -->
+  <rect x="90" y="230" width="340" height="340" rx="82" fill="url(#bsq)"/>
+  <rect x="91.5" y="231.5" width="337" height="337" rx="80.5" stroke="url(#brim)" stroke-width="2.5"/>
+  <g transform="translate(120.000,260.000) scale(11.66670)"><path d="M 14.2 3.2 L 8.2 3.2 A 5.0 5.0 0 0 0 3.2 8.2 L 3.2 15.8 A 5.0 5.0 0 0 0 8.2 20.8 L 15.8 20.8 A 5.0 5.0 0 0 0 20.8 15.8 L 20.8 9.8 L 17.6 9.8 L 17.6 15.8 A 1.8 1.8 0 0 1 15.8 17.6 L 8.2 17.6 A 1.8 1.8 0 0 1 6.4 15.8 L 6.4 8.2 A 1.8 1.8 0 0 1 8.2 6.4 L 14.2 6.4 Z" fill="url(#gp_bn)"/><path d="M 10.8500 9.5000 L 13.1500 9.5000 A 1.3500 1.3500 0 0 1 14.5000 10.8500 L 14.5000 13.1500 A 1.3500 1.3500 0 0 1 13.1500 14.5000 L 10.8500 14.5000 A 1.3500 1.3500 0 0 1 9.5000 13.1500 L 9.5000 10.8500 A 1.3500 1.3500 0 0 1 10.8500 9.5000 Z" fill="url(#gc_bn)"/></g>
+
+  <!-- Left colophon -->
+  <line x1="48" y1="694" x2="472" y2="694" stroke="#0E1111" stroke-opacity="0.16" stroke-width="1"/>
+  <text x="48" y="728" fill="#0E1111" font-family="'Plus Jakarta Sans', sans-serif" font-size="14" font-weight="700">Cámara Abierta</text>
+  <text x="48" y="752" fill="#475569" font-family="'JetBrains Mono', monospace" font-size="11.5">Retícula 24u · Esmeralda → Teal · 135°</text>
+
+  <!-- Right Editorial Wordmark & Statement -->
+  <g transform="translate(598.000,396.000) scale(0.128859)"><path d="M425 12Q345 12 277.0 -17.0Q209 -46 158.0 -98.0Q107 -150 78.5 -220.0Q50 -290 50 -373Q50 -456 77.5 -526.5Q105 -597 155.5 -648.5Q206 -700 274.0 -728.5Q342 -757 422 -757Q502 -757 565.5 -730.0Q629 -703 673.0 -658.5Q717 -614 736 -561L615 -503Q594 -561 544.0 -597.0Q494 -633 422 -633Q352 -633 298.5 -600.0Q245 -567 215.5 -509.0Q186 -451 186 -373Q186 -295 216.5 -236.5Q247 -178 301.0 -145.0Q355 -112 425 -112Q482 -112 530.0 -134.5Q578 -157 607.0 -198.5Q636 -240 636 -297V-354L698 -300H422V-415H772V-340Q772 -254 743.0 -188.0Q714 -122 664.5 -77.5Q615 -33 553.0 -10.5Q491 12 425 12Z" transform="translate(0.00,0)" fill="#F8FAFC"/><path d="M226 12Q169 12 127.0 -7.0Q85 -26 62.0 -61.5Q39 -97 39 -144Q39 -189 59.0 -224.5Q79 -260 121.0 -284.0Q163 -308 227 -318L405 -347V-247L252 -221Q213 -214 194.0 -196.0Q175 -178 175 -149Q175 -121 196.5 -104.5Q218 -88 250 -88Q291 -88 322.5 -105.5Q354 -123 371.5 -154.0Q389 -185 389 -222V-362Q389 -397 361.5 -420.5Q334 -444 289 -444Q247 -444 214.5 -421.5Q182 -399 167 -362L60 -414Q76 -457 110.5 -488.5Q145 -520 192.0 -538.0Q239 -556 294 -556Q361 -556 412.0 -531.5Q463 -507 491.5 -463.5Q520 -420 520 -362V0H396V-93L424 -95Q403 -60 374.0 -36.5Q345 -13 308.0 -0.5Q271 12 226 12Z" transform="translate(782.00,0)" fill="#F8FAFC"/><path d="M327 12Q247 12 181.5 -25.0Q116 -62 77.5 -126.0Q39 -190 39 -272Q39 -354 77.5 -418.0Q116 -482 181.0 -519.0Q246 -556 327 -556Q407 -556 472.0 -519.0Q537 -482 575.5 -418.5Q614 -355 614 -272Q614 -190 575.0 -126.0Q536 -62 471.0 -25.0Q406 12 327 12ZM327 -108Q371 -108 404.5 -129.0Q438 -150 457.5 -187.5Q477 -225 477 -272Q477 -320 457.5 -356.5Q438 -393 404.5 -414.5Q371 -436 327 -436Q282 -436 248.0 -414.5Q214 -393 194.5 -356.5Q175 -320 175 -272Q175 -225 194.5 -187.5Q214 -150 248.0 -129.0Q282 -108 327 -108Z" transform="translate(1340.00,0)" fill="#F8FAFC"/><path d="M61 0.0V-745.0H192V0.0Z" transform="translate(1984.00,0)" fill="#F8FAFC"/><path d="M314 12Q235 12 173.0 -25.5Q111 -63 75.0 -128.0Q39 -193 39 -272Q39 -352 75.0 -416.0Q111 -480 173.5 -518.0Q236 -556 313 -556Q375 -556 423.5 -531.5Q472 -507 500 -463L480 -436V-757H611V0H487V-105L501 -79Q473 -35 423.0 -11.5Q373 12 314 12ZM328 -108Q373 -108 407.0 -129.0Q441 -150 460.5 -187.0Q480 -224 480 -272Q480 -319 460.5 -356.5Q441 -394 407.0 -415.0Q373 -436 328 -436Q284 -436 249.0 -414.5Q214 -393 194.5 -356.5Q175 -320 175 -272Q175 -224 194.5 -187.0Q214 -150 249.0 -129.0Q284 -108 328 -108Z" transform="translate(2228.00,0)" fill="#F8FAFC"/><path d="M226 12Q169 12 127.0 -7.0Q85 -26 62.0 -61.5Q39 -97 39 -144Q39 -189 59.0 -224.5Q79 -260 121.0 -284.0Q163 -308 227 -318L405 -347V-247L252 -221Q213 -214 194.0 -196.0Q175 -178 175 -149Q175 -121 196.5 -104.5Q218 -88 250 -88Q291 -88 322.5 -105.5Q354 -123 371.5 -154.0Q389 -185 389 -222V-362Q389 -397 361.5 -420.5Q334 -444 289 -444Q247 -444 214.5 -421.5Q182 -399 167 -362L60 -414Q76 -457 110.5 -488.5Q145 -520 192.0 -538.0Q239 -556 294 -556Q361 -556 412.0 -531.5Q463 -507 491.5 -463.5Q520 -420 520 -362V0H396V-93L424 -95Q403 -60 374.0 -36.5Q345 -13 308.0 -0.5Q271 12 226 12Z" transform="translate(2882.00,0)" fill="#F8FAFC"/></g><g transform="translate(1073.748,396.000) scale(0.110819)"><path d="M83 0V-745H181V0Z" transform="translate(0.00,0)" fill="#94A3B8"/><path d="M83 0V-745H327Q440 -745 524.0 -699.0Q608 -653 654.0 -569.5Q700 -486 700 -373Q700 -261 654.0 -177.0Q608 -93 524.0 -46.5Q440 0 327 0ZM181 -90H328Q411 -90 471.5 -125.0Q532 -160 565.0 -223.5Q598 -287 598 -373Q598 -460 564.5 -523.0Q531 -586 470.5 -620.5Q410 -655 328 -655H181Z" transform="translate(312.00,0)" fill="#94A3B8"/><path d="M83 0V-745H568V-655H181V-419H548V-329H181V-90H568V0Z" transform="translate(1101.00,0)" fill="#94A3B8"/></g>
+  <text x="600" y="468" fill="#94A3B8" font-family="'Plus Jakarta Sans', sans-serif" font-size="24" font-weight="500" letter-spacing="-0.3">IDE multiplataforma con extensiones VS Code, modelos locales</text>
+  <text x="600" y="502" fill="#94A3B8" font-family="'Plus Jakarta Sans', sans-serif" font-size="24" font-weight="500" letter-spacing="-0.3">y orquestación multi-agente diseñada para bajos recursos.</text>
+
+  <!-- Swiss 3-Column Hairline Index (Zero pills, zero glow) -->
+  <line x1="598" y1="594" x2="1376" y2="594" stroke="#F8FAFC" stroke-opacity="0.14" stroke-width="1"/>
+
+  <text x="598" y="628" fill="#34D399" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700">01</text>
+  <text x="598" y="652" fill="#F8FAFC" font-family="'Plus Jakarta Sans', sans-serif" font-size="14.5" font-weight="600">Extensiones VS Code</text>
+  <text x="598" y="674" fill="#64748B" font-family="'JetBrains Mono', monospace" font-size="11">Open VSX + Theia / Tauri</text>
+
+  <text x="864" y="628" fill="#34D399" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700">02</text>
+  <text x="864" y="652" fill="#F8FAFC" font-family="'Plus Jakarta Sans', sans-serif" font-size="14.5" font-weight="600">Local Model Hub</text>
+  <text x="864" y="674" fill="#64748B" font-family="'JetBrains Mono', monospace" font-size="11">GGUF / llama.cpp + Ollama</text>
+
+  <text x="1130" y="628" fill="#38BDF8" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700">03</text>
+  <text x="1130" y="652" fill="#F8FAFC" font-family="'Plus Jakarta Sans', sans-serif" font-size="14.5" font-weight="600">Flotas Multi-Agente</text>
+  <text x="1130" y="674" fill="#64748B" font-family="'JetBrains Mono', monospace" font-size="11">Worktrees + Perfil Eco 8GB</text>
+
+  <line x1="598" y1="742" x2="1376" y2="742" stroke="#F8FAFC" stroke-opacity="0.10" stroke-width="1"/>
+  <text x="598" y="770" fill="#475569" font-family="'JetBrains Mono', monospace" font-size="11">GAOLDA IDE · FERIA DE SISTEMAS · VECTOR MASTER</text>
+  <text x="1376" y="770" text-anchor="end" fill="#475569" font-family="'JetBrains Mono', monospace" font-size="11">LÁMINA 05 / 05</text>
+</svg>

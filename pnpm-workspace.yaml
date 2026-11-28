@@ -1,0 +1,9 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+
+onlyBuiltDependencies:
+  - "@biomejs/biome"
+  - "better-sqlite3"
+  - "esbuild"
+

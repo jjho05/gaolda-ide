@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none">
+  <title>Gaolda IDE — Pixel-Snapped 16px Micro-Mark</title>
+  <defs>
+    <linearGradient id="fbg" x1="8" y1="0" x2="8" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#122423"/><stop offset="100%" stop-color="#091212"/>
+    </linearGradient>
+    <linearGradient id="fp" x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#6EE7B7"/><stop offset="50%" stop-color="#10B981"/><stop offset="100%" stop-color="#0F766E"/></linearGradient>
+    <linearGradient id="fc" x1="6" y1="6" x2="10" y2="10" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7DD3FC"/><stop offset="55%" stop-color="#06B6D4"/><stop offset="100%" stop-color="#0369A1"/></linearGradient>
+  </defs>
+  <rect width="16" height="16" rx="3.5" fill="url(#fbg)"/>
+  <path d="M 9 2 L 5 2 A 3 3 0 0 0 2 5 L 2 11 A 3 3 0 0 0 5 14 L 11 14 A 3 3 0 0 0 14 11 L 14 7 L 12 7 L 12 11 A 1 1 0 0 1 11 12 L 5 12 A 1 1 0 0 1 4 11 L 4 5 A 1 1 0 0 1 5 4 L 9 4 Z" fill="url(#fp)"/>
+  <rect x="6" y="6" width="4" height="4" rx="1" fill="url(#fc)"/>
+</svg>
