@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DaemonStatusSchema, JSON_RPC_ERROR_CODES } from "@gaolda/contracts";
@@ -6,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { DaemonSecurityError, generateBearerToken, writeDiscoveryFile } from "../src/auth.js";
 import * as daemonEntrypoint from "../src/index.js";
-import { ensureDaemonRunning, stopDaemon } from "../src/lifecycle.js";
+import { ensureDaemonRunning, resolveSpawnInvocation, stopDaemon } from "../src/lifecycle.js";
 import { createDaemonServer } from "../src/server.js";
 
 const tempDirs: string[] = [];
@@ -267,6 +268,146 @@ describe("daemon server auth & origin guard (Review Focus #2 & #5)", () => {
     const srv = createDaemonServer({ runDir: path.join(blockerFile, "run") });
     await expect(srv.start()).rejects.toBeInstanceOf(DaemonSecurityError);
   });
+
+  it("allows restart after stop() and retry after failed start() with working WebSocket /ws", async () => {
+    const base = makeTempDir("gaolda-srv-restart-");
+    const blockerPath = path.join(base, "slot");
+    fs.writeFileSync(blockerPath, "not-a-dir");
+
+    const srv = createDaemonServer({ runDir: path.join(blockerPath, "run") });
+    activeServer = srv;
+
+    // 1. Failed start() followed by retry on the same server instance
+    await expect(srv.start()).rejects.toBeInstanceOf(DaemonSecurityError);
+    fs.rmSync(blockerPath, { force: true });
+
+    const info1 = await srv.start();
+    const wsReply1 = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const ws = new WebSocket(`ws://${info1.host}:${info1.port}/ws`, {
+        headers: { Authorization: `Bearer ${info1.token}` },
+      });
+      ws.on("open", () =>
+        ws.send(JSON.stringify({ jsonrpc: "2.0", id: "r1", method: "daemon.status", params: {} })),
+      );
+      ws.on("message", (buf) => {
+        ws.close();
+        resolve(JSON.parse(buf.toString()) as Record<string, unknown>);
+      });
+      ws.on("error", reject);
+    });
+    expect(wsReply1.id).toBe("r1");
+
+    // 2. stop() followed by start() again
+    await srv.stop();
+    const info2 = await srv.start();
+    const wsReply2 = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const ws = new WebSocket(`ws://${info2.host}:${info2.port}/ws`, {
+        headers: { Authorization: `Bearer ${info2.token}` },
+      });
+      ws.on("open", () =>
+        ws.send(JSON.stringify({ jsonrpc: "2.0", id: "r2", method: "daemon.status", params: {} })),
+      );
+      ws.on("message", (buf) => {
+        ws.close();
+        resolve(JSON.parse(buf.toString()) as Record<string, unknown>);
+      });
+      ws.on("error", reject);
+    });
+    expect(wsReply2.id).toBe("r2");
+  });
+
+  it("handles unserializable RPC results (BigInt / circular) and aborted upgrade sockets safely", async () => {
+    const runDir = makeTempDir("gaolda-srv-serialize-");
+    activeServer = createDaemonServer({ runDir });
+    activeServer.registerMethod("test.bigint", () => ({ value: 42n }));
+    activeServer.registerMethod("test.circular", () => {
+      const obj: Record<string, unknown> = {};
+      obj.self = obj;
+      return obj;
+    });
+    const info = await activeServer.start();
+
+    // HTTP BigInt -> clean -32603 JSON-RPC error instead of hanging/crashing
+    const bigRes = await fetch(`http://${info.host}:${info.port}/rpc`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${info.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "b1", method: "test.bigint", params: {} }),
+      signal: AbortSignal.timeout(1500),
+    });
+    expect(bigRes.status).toBe(200);
+    const bigJson = (await bigRes.json()) as { id: string; error: { code: number } };
+    expect(bigJson.id).toBe("b1");
+    expect(bigJson.error.code).toBe(JSON_RPC_ERROR_CODES.INTERNAL_ERROR);
+
+    // WS circular -> clean -32603 JSON-RPC error
+    const wsCirc = await new Promise<{ id: string; error: { code: number } }>((resolve, reject) => {
+      const ws = new WebSocket(`ws://${info.host}:${info.port}/ws`, {
+        headers: { Authorization: `Bearer ${info.token}` },
+      });
+      ws.on("open", () =>
+        ws.send(JSON.stringify({ jsonrpc: "2.0", id: "c1", method: "test.circular", params: {} })),
+      );
+      ws.on("message", (buf) => {
+        ws.close();
+        resolve(JSON.parse(buf.toString()) as { id: string; error: { code: number } });
+      });
+      ws.on("error", reject);
+    });
+    expect(wsCirc.id).toBe("c1");
+    expect(wsCirc.error.code).toBe(JSON_RPC_ERROR_CODES.INTERNAL_ERROR);
+
+    // Aborted raw upgrade socket after sending disallowed Origin must not crash server
+    await new Promise<void>((resolve) => {
+      const sock = net.createConnection({ host: info.host, port: info.port }, () => {
+        sock.write(
+          [
+            "GET /ws HTTP/1.1",
+            `Host: ${info.host}:${info.port}`,
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+            "Sec-WebSocket-Version: 13",
+            "Origin: https://evil.example",
+            "",
+            "",
+          ].join("\r\n"),
+        );
+        sock.resetAndDestroy?.();
+        if (!sock.resetAndDestroy) {
+          sock.destroy();
+        }
+        setTimeout(resolve, 30);
+      });
+      sock.on("error", () => resolve());
+    });
+
+    // Server remains healthy after aborted upgrade
+    const ping = await fetch(`http://${info.host}:${info.port}/rpc`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${info.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "ok", method: "daemon.status", params: {} }),
+    });
+    expect(ping.status).toBe(200);
+  });
+
+  it("cleans up discovery file and transports when stop() races with in-flight start()", async () => {
+    const runDir = makeTempDir("gaolda-srv-start-stop-race-");
+    for (const delayMs of [0, 1, 3]) {
+      const srv = createDaemonServer({ runDir });
+      const startP = srv.start();
+      const stopP = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          void srv.stop().then(resolve);
+        }, delayMs);
+      });
+
+      await stopP;
+      await Promise.allSettled([startP]);
+
+      expect(srv.getDiscovery()).toBeNull();
+      expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(false);
+    }
+  });
 });
 
 describe("daemon lifecycle & entrypoint isolation (Review Focus #1)", () => {
@@ -330,5 +471,33 @@ describe("daemon lifecycle & entrypoint isolation (Review Focus #1)", () => {
     const startedAt = Date.now();
     await expect(ensureDaemonRunning(blockedRunDir, { timeoutMs: 3000 })).rejects.toThrow();
     expect(Date.now() - startedAt).toBeLessThan(2000);
+  });
+
+  it("prioritizes sibling src/index.ts over stale ../dist/index.js when running from src/", () => {
+    const root = makeTempDir("gaolda-spawn-order-");
+    const srcDir = path.join(root, "src");
+    const distDir = path.join(root, "dist");
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(srcDir, "index.ts"), "// src");
+    fs.writeFileSync(path.join(distDir, "index.js"), "// dist");
+
+    // 1. Running from src/ (sibling index.ts exists alongside ../dist/index.js) -> prefers src/index.ts
+    const fromSrc = resolveSpawnInvocation(["--run-dir", "/tmp/x"], { moduleDir: srcDir });
+    expect(fromSrc.args).toContain(path.join(srcDir, "index.ts"));
+    expect(fromSrc.args).not.toContain(path.join(distDir, "index.js"));
+
+    // 2. Running from dist/ (sibling index.js exists) -> uses dist/index.js
+    const fromDist = resolveSpawnInvocation(["--run-dir", "/tmp/x"], { moduleDir: distDir });
+    expect(fromDist.args).toContain(path.join(distDir, "index.js"));
+
+    // 3. Fallback to ../dist/index.js only when sibling index.ts is absent
+    fs.rmSync(path.join(srcDir, "index.ts"));
+    const fallbackDist = resolveSpawnInvocation(["--run-dir", "/tmp/x"], { moduleDir: srcDir });
+    expect(fallbackDist.args).toContain(path.join(distDir, "index.js"));
+
+    // 4. Actual packages/daemon/src/lifecycle.ts invocation resolves src/index.ts even when dist exists
+    const realInv = resolveSpawnInvocation(["--run-dir", "/tmp/x"]);
+    expect(realInv.args.some((a) => a.endsWith(path.join("src", "index.ts")))).toBe(true);
   });
 });

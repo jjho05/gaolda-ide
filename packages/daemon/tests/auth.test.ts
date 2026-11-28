@@ -140,6 +140,45 @@ describe("daemon auth & discovery (Review Focus #1 & #5)", () => {
     expect(fs.existsSync(file)).toBe(false);
   });
 
+  it("does not delete a newly replaced daemon.json during concurrent readValidDiscovery", async () => {
+    const runDir = makeTempDir("gaolda-race-");
+    const oldToken = generateBearerToken();
+    const newToken = generateBearerToken();
+    const file = await writeDiscoveryFile(runDir, {
+      pid: 999999,
+      host: "127.0.0.1",
+      port: 41001,
+      token: oldToken,
+      startedAt: new Date().toISOString(),
+      protocolVersion: "1.0",
+    });
+
+    const res = await readValidDiscovery(runDir, () => {
+      // Simulate concurrent Process B atomically replacing stale daemon.json before unlink
+      const tmp = path.join(runDir, ".concurrent-new.tmp");
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({
+          pid: process.pid,
+          host: "127.0.0.1",
+          port: 41099,
+          token: newToken,
+          startedAt: new Date().toISOString(),
+          protocolVersion: "1.0",
+        }),
+        { mode: 0o600 },
+      );
+      fs.renameSync(tmp, file);
+      return false;
+    });
+
+    expect(res).toBeNull();
+    expect(fs.existsSync(file)).toBe(true);
+    const preserved = JSON.parse(fs.readFileSync(file, "utf8")) as { token: string; pid: number };
+    expect(preserved.token).toBe(newToken);
+    expect(preserved.pid).toBe(process.pid);
+  });
+
   it("cleans up corrupt or schema-invalid daemon.json and returns null", async () => {
     const runDir = makeTempDir("gaolda-corrupt-");
     const file = path.join(runDir, "daemon.json");

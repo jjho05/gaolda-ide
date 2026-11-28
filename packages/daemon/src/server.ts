@@ -30,6 +30,16 @@ const PROTOCOL_VERSION = "1.0";
 const DAEMON_HOST = "127.0.0.1";
 
 /**
+ * Error raised when `start()` is aborted because `stop()` was called concurrently.
+ */
+export class DaemonStartupAbortedError extends Error {
+  constructor() {
+    super("Daemon startup aborted by concurrent stop()");
+    this.name = "DaemonStartupAbortedError";
+  }
+}
+
+/**
  * Configuration options accepted by `createDaemonServer`.
  * Includes `dbPath` for Task 4 compatibility without breaking signature changes.
  */
@@ -160,13 +170,39 @@ function getRequestPathname(rawUrl: string | undefined): string {
   }
 }
 
-function writeHttpJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
-  const payload = JSON.stringify(body);
+function serializeRpcResponse(response: JsonRpcResponse): string {
+  try {
+    return JSON.stringify(response);
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? `Failed to serialize RPC response: ${err.message}`
+        : "Failed to serialize RPC response";
+    return JSON.stringify(makeRpcError(response.id, JSON_RPC_ERROR_CODES.INTERNAL_ERROR, message));
+  }
+}
+
+function writeSerializedHttpJson(
+  res: http.ServerResponse,
+  statusCode: number,
+  payload: string,
+): void {
+  if (res.writableEnded || res.destroyed) {
+    return;
+  }
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
   });
   res.end(payload);
+}
+
+function writeHttpJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
+  try {
+    writeSerializedHttpJson(res, statusCode, JSON.stringify(body));
+  } catch {
+    writeSerializedHttpJson(res, 500, '{"error":"Internal Server Error"}');
+  }
 }
 
 function writeUpgradeRejection(
@@ -175,6 +211,13 @@ function writeUpgradeRejection(
   reason: string,
   extraHeader?: string,
 ): void {
+  socket.on("error", () => {
+    // Ignore EPIPE/ECONNRESET if peer drops mid-handshake rejection
+  });
+  if (socket.destroyed || !socket.writable) {
+    socket.destroy();
+    return;
+  }
   const headers = [
     `HTTP/1.1 ${statusCode} ${reason}`,
     "Connection: close",
@@ -183,8 +226,7 @@ function writeUpgradeRejection(
     "",
     `${reason}\n`,
   ];
-  socket.write(headers.join("\r\n"));
-  socket.destroy();
+  socket.end(headers.join("\r\n"));
 }
 
 /**
@@ -201,14 +243,11 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   let boundPort = 0;
   let startedAtMs = 0;
   let startedAtIso = "";
+  let generation = 0;
   let startPromise: Promise<DaemonDiscovery> | null = null;
   let stopPromise: Promise<void> | null = null;
   let shutdownTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const wss = new WebSocketServer({
-    noServer: true,
-    maxPayload: MAX_PAYLOAD_BYTES,
-  });
+  let wss: WebSocketServer | null = null;
 
   async function dispatchJsonRpc(rawText: string): Promise<JsonRpcResponse> {
     let parsed: unknown;
@@ -289,7 +328,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return { ok: true, status: 200, reason: "OK" };
   }
 
-  const httpServer = http.createServer(async (req, res) => {
+  async function handleHttpRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
     const authResult = isAuthorizedRequest(req);
     if (!authResult.ok) {
       if (authResult.extraHeader) {
@@ -324,8 +366,45 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     }
 
     const response = await dispatchJsonRpc(rawBody);
-    writeHttpJson(res, 200, response);
+    writeSerializedHttpJson(res, 200, serializeRpcResponse(response));
+  }
+
+  const httpServer = http.createServer((req, res) => {
+    void handleHttpRequest(req, res).catch(() => {
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+        writeHttpJson(res, 500, { error: "Internal Server Error" });
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    });
   });
+
+  function createBoundWss(): WebSocketServer {
+    const wsServer = new WebSocketServer({
+      noServer: true,
+      maxPayload: MAX_PAYLOAD_BYTES,
+    });
+
+    wsServer.on("connection", (ws) => {
+      ws.on("error", () => {
+        // ignore transient client socket errors
+      });
+
+      ws.on("message", (raw) => {
+        void (async () => {
+          const response = await dispatchJsonRpc(rawDataToString(raw));
+          const serialized = serializeRpcResponse(response);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(serialized);
+          }
+        })().catch(() => {
+          // ensure unexpected async errors never become unhandled rejections
+        });
+      });
+    });
+
+    return wsServer;
+  }
 
   httpServer.on("upgrade", (req, socket, head) => {
     const authResult = isAuthorizedRequest(req);
@@ -339,46 +418,44 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       return;
     }
 
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit("connection", ws, req);
-    });
-  });
+    const activeWss = wss;
+    if (!activeWss) {
+      writeUpgradeRejection(socket, 503, "Service Unavailable");
+      return;
+    }
 
-  wss.on("connection", (ws) => {
-    ws.on("error", () => {
-      // ignore transient client socket errors
-    });
-
-    ws.on("message", async (raw) => {
-      const response = await dispatchJsonRpc(rawDataToString(raw));
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(response));
-      }
+    activeWss.handleUpgrade(req, socket, head, (ws) => {
+      activeWss.emit("connection", ws, req);
     });
   });
 
   async function closeTransports(): Promise<void> {
-    for (const client of wss.clients) {
-      try {
-        client.close(1001, "Daemon shutting down");
-      } catch {
-        client.terminate();
-      }
-    }
+    const activeWss = wss;
+    wss = null;
 
-    await new Promise<void>((resolve) => {
-      const forceTimer = setTimeout(() => {
-        for (const client of wss.clients) {
+    if (activeWss) {
+      for (const client of activeWss.clients) {
+        try {
+          client.close(1001, "Daemon shutting down");
+        } catch {
           client.terminate();
         }
-        resolve();
-      }, 150);
-      forceTimer.unref?.();
-      wss.close(() => {
-        clearTimeout(forceTimer);
-        resolve();
+      }
+
+      await new Promise<void>((resolve) => {
+        const forceTimer = setTimeout(() => {
+          for (const client of activeWss.clients) {
+            client.terminate();
+          }
+          resolve();
+        }, 150);
+        forceTimer.unref?.();
+        activeWss.close(() => {
+          clearTimeout(forceTimer);
+          resolve();
+        });
       });
-    });
+    }
 
     httpServer.closeIdleConnections?.();
     await new Promise<void>((resolve) => {
@@ -398,14 +475,21 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     });
   }
 
-  async function stop(): Promise<void> {
+  function stop(): Promise<void> {
     if (stopPromise) {
       return stopPromise;
     }
+    generation++;
+    const inFlightStart = startPromise;
     stopPromise = (async () => {
       if (shutdownTimer !== null) {
         clearTimeout(shutdownTimer);
         shutdownTimer = null;
+      }
+      if (inFlightStart) {
+        await inFlightStart.catch(() => {
+          // startup aborted or failed cleanly; continue ensuring full teardown
+        });
       }
       const tokenToMatch = discovery?.token ?? activeToken ?? undefined;
       discovery = null;
@@ -445,22 +529,26 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   });
 
   return {
-    async start(): Promise<DaemonDiscovery> {
+    start(): Promise<DaemonDiscovery> {
       if (discovery) {
-        return discovery;
+        return Promise.resolve(discovery);
       }
       if (startPromise) {
         return startPromise;
       }
 
       stopPromise = null;
+      const myGeneration = ++generation;
       startPromise = (async () => {
         const token = generateBearerToken();
         activeToken = token;
         startedAtMs = Date.now();
         startedAtIso = new Date(startedAtMs).toISOString();
+        let wroteDiscovery = false;
 
         try {
+          wss = createBoundWss();
+
           await new Promise<void>((resolve, reject) => {
             const onError = (err: Error) => {
               httpServer.off("error", onError);
@@ -472,6 +560,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
               resolve();
             });
           });
+
+          if (generation !== myGeneration) {
+            throw new DaemonStartupAbortedError();
+          }
 
           const addr = httpServer.address();
           if (!addr || typeof addr === "string" || addr.port <= 0) {
@@ -489,11 +581,21 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
           };
 
           await writeDiscoveryFile(runDir, nextDiscovery);
+          wroteDiscovery = true;
+
+          if (generation !== myGeneration) {
+            throw new DaemonStartupAbortedError();
+          }
+
           discovery = nextDiscovery;
           return nextDiscovery;
         } catch (err) {
+          discovery = null;
           activeToken = null;
           boundPort = 0;
+          if (wroteDiscovery) {
+            await removeDiscoveryFile(runDir, token);
+          }
           await closeTransports();
           throw err;
         } finally {
@@ -511,6 +613,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     },
 
     broadcastEvent(event: Record<string, unknown>): void {
+      if (!wss) {
+        return;
+      }
       const payload = JSON.stringify(event);
       for (const client of wss.clients) {
         if (client.readyState === WebSocket.OPEN) {

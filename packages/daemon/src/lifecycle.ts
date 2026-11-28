@@ -47,23 +47,29 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-function resolveSpawnInvocation(
+export interface ResolveSpawnOptions {
+  entrypointPath?: string;
+  moduleDir?: string;
+}
+
+/**
+ * Resolves the command and arguments used to spawn `gaolda-daemon`.
+ * Prefers sibling `index.js` when running compiled `dist/`, sibling `index.ts` when
+ * running from source `src/`, and falls back to `../dist/index.js` only if `src/index.ts`
+ * is absent.
+ */
+export function resolveSpawnInvocation(
   daemonArgs: string[],
-  entrypointPath?: string,
+  opts: ResolveSpawnOptions = {},
 ): { command: string; args: string[] } {
-  if (entrypointPath) {
-    return { command: process.execPath, args: [entrypointPath, ...daemonArgs] };
+  if (opts.entrypointPath) {
+    return { command: process.execPath, args: [opts.entrypointPath, ...daemonArgs] };
   }
 
-  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const currentDir = opts.moduleDir ?? path.dirname(fileURLToPath(import.meta.url));
   const siblingJs = path.join(currentDir, "index.js");
   if (fs.existsSync(siblingJs)) {
     return { command: process.execPath, args: [siblingJs, ...daemonArgs] };
-  }
-
-  const distJs = path.resolve(currentDir, "../dist/index.js");
-  if (fs.existsSync(distJs)) {
-    return { command: process.execPath, args: [distJs, ...daemonArgs] };
   }
 
   const siblingTs = path.join(currentDir, "index.ts");
@@ -73,6 +79,11 @@ function resolveSpawnInvocation(
       command: process.execPath,
       args: ["--experimental-strip-types", "--import", hookUrl, siblingTs, ...daemonArgs],
     };
+  }
+
+  const distJs = path.resolve(currentDir, "../dist/index.js");
+  if (fs.existsSync(distJs)) {
+    return { command: process.execPath, args: [distJs, ...daemonArgs] };
   }
 
   return { command: "gaolda-daemon", args: daemonArgs };
@@ -126,7 +137,9 @@ export async function ensureDaemonRunning(
     const timeoutMs = opts.timeoutMs ?? DEFAULT_ENSURE_TIMEOUT_MS;
     const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     const daemonArgs = buildDaemonCliArgs(resolvedRunDir, opts);
-    const { command, args } = resolveSpawnInvocation(daemonArgs, opts.entrypointPath);
+    const { command, args } = resolveSpawnInvocation(daemonArgs, {
+      entrypointPath: opts.entrypointPath,
+    });
 
     const state: {
       spawnError: Error | null;

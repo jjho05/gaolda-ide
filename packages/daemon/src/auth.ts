@@ -183,38 +183,83 @@ export async function writeDiscoveryFile(runDir: string, info: DaemonDiscovery):
   }
 }
 
+async function removeFileIfUnchanged(
+  filePath: string,
+  expectedRaw: string,
+  expectedStat: fs.Stats,
+): Promise<void> {
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    handle = await fs.promises.open(filePath, "r");
+    const currentStat = await handle.stat();
+    if (currentStat.dev !== expectedStat.dev || currentStat.ino !== expectedStat.ino) {
+      return;
+    }
+    const currentRaw = await handle.readFile("utf8");
+    if (currentRaw !== expectedRaw) {
+      return;
+    }
+    await handle.close();
+    handle = null;
+    await fs.promises.rm(filePath, { force: true });
+  } catch {
+    // file was already replaced or removed concurrently
+  } finally {
+    if (handle !== null) {
+      try {
+        await handle.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+}
+
 /**
  * Reads and validates `daemon.json` in `runDir`. Automatically deletes stale or
- * malformed discovery files and returns `null` when no live daemon is present.
+ * malformed discovery files (only if unchanged since read) and returns `null` when
+ * no live daemon is present.
  */
 export async function readValidDiscovery(
   runDir: string,
   checkPidAlive: (pid: number) => boolean = (pid) => isPidAlive(pid),
 ): Promise<DaemonDiscovery | null> {
   const filePath = getDiscoveryFilePath(runDir);
+  let handle: fs.promises.FileHandle | null = null;
+  let initialStat: fs.Stats;
   let raw: string;
   try {
-    raw = await fs.promises.readFile(filePath, "utf8");
+    handle = await fs.promises.open(filePath, "r");
+    initialStat = await handle.stat();
+    raw = await handle.readFile("utf8");
   } catch {
     return null;
+  } finally {
+    if (handle !== null) {
+      try {
+        await handle.close();
+      } catch {
+        // ignore close errors
+      }
+    }
   }
 
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(raw);
   } catch {
-    await removeFileQuietly(filePath);
+    await removeFileIfUnchanged(filePath, raw, initialStat);
     return null;
   }
 
   const parsed = DaemonDiscoverySchema.safeParse(parsedJson);
   if (!parsed.success) {
-    await removeFileQuietly(filePath);
+    await removeFileIfUnchanged(filePath, raw, initialStat);
     return null;
   }
 
   if (!checkPidAlive(parsed.data.pid)) {
-    await removeFileQuietly(filePath);
+    await removeFileIfUnchanged(filePath, raw, initialStat);
     return null;
   }
 

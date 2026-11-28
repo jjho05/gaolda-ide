@@ -2,7 +2,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type DaemonServerOptions, createDaemonServer } from "./server.js";
+import {
+  type DaemonServerOptions,
+  DaemonStartupAbortedError,
+  createDaemonServer,
+} from "./server.js";
 
 export * from "./auth.js";
 export * from "./lifecycle.js";
@@ -58,8 +62,10 @@ function isMainEntrypoint(): boolean {
 async function runCliDaemon(): Promise<void> {
   const opts = parseDaemonCliArgs(process.argv.slice(2));
   const server = createDaemonServer(opts);
+  let stoppingBySignal = false;
 
   const handleSignal = () => {
+    stoppingBySignal = true;
     void server.stop().catch(() => {
       process.exitCode = 1;
     });
@@ -68,7 +74,14 @@ async function runCliDaemon(): Promise<void> {
   process.once("SIGINT", handleSignal);
   process.once("SIGTERM", handleSignal);
 
-  await server.start();
+  try {
+    await server.start();
+  } catch (err) {
+    if (stoppingBySignal && err instanceof DaemonStartupAbortedError) {
+      return;
+    }
+    throw err;
+  }
 }
 
 if (isMainEntrypoint()) {
