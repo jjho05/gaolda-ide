@@ -1,0 +1,84 @@
+import { z } from "zod";
+
+/**
+ * Frozen Ring 2 JSON-RPC 2.0 method names exposed by `@gaolda/daemon`.
+ */
+export const RPC_METHODS = [
+  "daemon.status",
+  "daemon.shutdown",
+  "hardware.snapshot",
+  "hardware.setProfile",
+  "projects.list",
+  "projects.register",
+  "projects.remove",
+  "ide.status",
+  "ide.ensure",
+  "ide.hibernate",
+] as const;
+
+export const RpcMethodSchema = z.enum(RPC_METHODS);
+export type RpcMethod = z.infer<typeof RpcMethodSchema>;
+
+/**
+ * Standard JSON-RPC 2.0 request identifier schema.
+ */
+export const JsonRpcIdSchema = z.union([z.string(), z.number()]);
+export type JsonRpcId = z.infer<typeof JsonRpcIdSchema>;
+
+/**
+ * JSON-RPC 2.0 request envelope constrained to the frozen Ring 2 `RpcMethod` union.
+ */
+export const JsonRpcRequestSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: JsonRpcIdSchema,
+  method: RpcMethodSchema,
+  params: z.record(z.string(), z.unknown()).default({}),
+});
+export type JsonRpcRequest = z.infer<typeof JsonRpcRequestSchema>;
+
+/**
+ * JSON-RPC 2.0 success response envelope.
+ */
+export const JsonRpcSuccessSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: JsonRpcIdSchema,
+  result: z.unknown(),
+});
+export type JsonRpcSuccess = z.infer<typeof JsonRpcSuccessSchema>;
+
+/**
+ * JSON-RPC 2.0 error detail object.
+ */
+export const JsonRpcErrorObjectSchema = z.object({
+  code: z.number().int(),
+  message: z.string(),
+  data: z.unknown().optional(),
+});
+export type JsonRpcErrorObject = z.infer<typeof JsonRpcErrorObjectSchema>;
+
+/**
+ * JSON-RPC 2.0 error response envelope.
+ */
+export const JsonRpcErrorSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: JsonRpcIdSchema.nullable(),
+  error: JsonRpcErrorObjectSchema,
+});
+export type JsonRpcError = z.infer<typeof JsonRpcErrorSchema>;
+
+/**
+ * Discriminated union of valid JSON-RPC 2.0 responses.
+ */
+export const JsonRpcResponseSchema = z.union([JsonRpcSuccessSchema, JsonRpcErrorSchema]);
+export type JsonRpcResponse = z.infer<typeof JsonRpcResponseSchema>;
+
+/**
+ * Standard JSON-RPC 2.0 error codes.
+ */
+export const JSON_RPC_ERROR_CODES = {
+  PARSE_ERROR: -32700,
+  INVALID_REQUEST: -32600,
+  METHOD_NOT_FOUND: -32601,
+  INVALID_PARAMS: -32602,
+  INTERNAL_ERROR: -32603,
+} as const;
