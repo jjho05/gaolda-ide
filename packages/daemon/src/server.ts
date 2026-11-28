@@ -5,6 +5,7 @@ import {
   type DaemonDiscovery,
   DaemonStatusSchema,
   type HardwareSnapshot,
+  IdeHostStatusSchema,
   JSON_RPC_ERROR_CODES,
   type JsonRpcError,
   JsonRpcErrorSchema,
@@ -17,6 +18,7 @@ import {
   ResourceProfileSchema,
   type RpcMethod,
 } from "@gaolda/contracts";
+import { type IdeHostController, LazyIdeHostController } from "@gaolda/theia-ide";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import {
@@ -61,6 +63,15 @@ const RemoveProjectParamsSchema = z.object({
     }),
 });
 
+const IdeEnsureParamsSchema = z
+  .object({
+    projectId: z.string().trim().min(1).optional(),
+    workspacePath: z.string().trim().min(1).optional(),
+  })
+  .refine((value) => value.projectId !== undefined || value.workspacePath !== undefined, {
+    message: "ide.ensure requires either projectId or workspacePath",
+  });
+
 /**
  * Error raised when `start()` is aborted because `stop()` was called concurrently.
  */
@@ -93,6 +104,7 @@ export interface DaemonServerOptions {
   dbPath?: string;
   allowedOrigins?: string[];
   hardwareProbe?: Partial<HardwareProbeIO>;
+  ideController?: IdeHostController;
 }
 
 /**
@@ -283,6 +295,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   const runDir = opts.runDir ? path.resolve(opts.runDir) : getDefaultRunDir();
   const dbPath = opts.dbPath ? path.resolve(opts.dbPath) : path.join(runDir, "gaolda.sqlite");
   const allowedOrigins = [...(opts.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS)];
+  const ideController: IdeHostController = opts.ideController ?? new LazyIdeHostController();
   const handlers = new Map<string, RpcMethodHandler>();
 
   let discovery: DaemonDiscovery | null = null;
@@ -297,6 +310,18 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   let wss: WebSocketServer | null = null;
   let db: GaoldaDb | null = null;
   let registry: ProjectRegistry | null = null;
+
+  function broadcastEvent(event: Record<string, unknown>): void {
+    if (!wss) {
+      return;
+    }
+    const payload = JSON.stringify(event);
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+      }
+    }
+  }
 
   function requireDb(): GaoldaDb {
     if (!db || !db.isOpen) {
@@ -597,6 +622,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
         if (tokenToMatch !== undefined) {
           await removeDiscoveryFile(runDir, tokenToMatch);
         }
+        await ideController.hibernate().catch(() => {
+          // Ensure daemon teardown completes even if IDE host teardown throws
+        });
         await closeTransports();
         registry = null;
         if (db !== null) {
@@ -614,10 +642,11 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return myStop;
   }
 
-  // Register built-in Ring 2 daemon lifecycle, hardware profiler, and project registry handlers
+  // Register built-in Ring 2 daemon lifecycle, hardware profiler, project registry, and IDE host handlers
   handlers.set("daemon.status", async () => {
     const persistedProfile = getPersistedProfile();
     const activeProfile = persistedProfile ?? (await buildHardwareSnapshot()).activeProfile;
+    const ideHost = IdeHostStatusSchema.parse(ideController.status());
     const status = {
       pid: process.pid,
       port: discovery?.port ?? boundPort,
@@ -625,8 +654,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       startedAt: startedAtIso || new Date().toISOString(),
       uptimeMs: startedAtMs > 0 ? Math.max(0, Date.now() - startedAtMs) : 0,
       protocolVersion: PROTOCOL_VERSION,
-      mode: "app" as const,
+      mode: ideHost.state === "ready" ? ("ide" as const) : ("app" as const),
       activeProfile,
+      ideHost,
     };
     DaemonStatusSchema.parse(status);
     return status;
@@ -669,6 +699,44 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new RpcParamsError("Invalid params for projects.remove", parsed.error.flatten());
     }
     return { removed: requireRegistry().remove(parsed.data.id) };
+  });
+
+  handlers.set("ide.status", () => IdeHostStatusSchema.parse(ideController.status()));
+
+  handlers.set("ide.ensure", async (params) => {
+    const parsed = IdeEnsureParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcParamsError("Invalid params for ide.ensure", parsed.error.flatten());
+    }
+
+    let workspacePath = parsed.data.workspacePath;
+    if (parsed.data.projectId !== undefined) {
+      const project = requireRegistry().getById(parsed.data.projectId);
+      if (!project) {
+        throw new RpcParamsError(`Unknown projectId: ${parsed.data.projectId}`);
+      }
+      if (workspacePath !== undefined && workspacePath !== project.path) {
+        throw new RpcParamsError(
+          `Conflicting workspacePath for projectId ${parsed.data.projectId}`,
+        );
+      }
+      workspacePath = project.path;
+    }
+
+    if (!workspacePath) {
+      throw new RpcParamsError("ide.ensure requires either projectId or workspacePath");
+    }
+
+    const nextStatus = IdeHostStatusSchema.parse(await ideController.ensureRunning(workspacePath));
+    broadcastEvent({ method: "ide.status", params: nextStatus });
+    return nextStatus;
+  });
+
+  handlers.set("ide.hibernate", async () => {
+    await ideController.hibernate();
+    const nextStatus = IdeHostStatusSchema.parse(ideController.status());
+    broadcastEvent({ method: "ide.status", params: nextStatus });
+    return nextStatus;
   });
 
   return {
@@ -781,17 +849,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       handlers.set(method, handler);
     },
 
-    broadcastEvent(event: Record<string, unknown>): void {
-      if (!wss) {
-        return;
-      }
-      const payload = JSON.stringify(event);
-      for (const client of wss.clients) {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(payload);
-        }
-      }
-    },
+    broadcastEvent,
 
     getDiscovery(): DaemonDiscovery | null {
       return discovery;

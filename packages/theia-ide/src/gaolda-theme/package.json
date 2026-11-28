@@ -1,0 +1,28 @@
+{
+  "name": "gaolda-theme",
+  "displayName": "Gaolda Official Brand Theme",
+  "description": "Official Gaolda IDE Dark & Light color themes (Brand Manual v3.0)",
+  "version": "0.1.0",
+  "publisher": "gaolda",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Themes"],
+  "contributes": {
+    "themes": [
+      {
+        "id": "Gaolda Dark",
+        "label": "Gaolda Dark",
+        "uiTheme": "vs-dark",
+        "path": "./gaolda-dark-color-theme.json"
+      },
+      {
+        "id": "Gaolda Light",
+        "label": "Gaolda Light",
+        "uiTheme": "vs",
+        "path": "./gaolda-light-color-theme.json"
+      }
+    ]
+  }
+}

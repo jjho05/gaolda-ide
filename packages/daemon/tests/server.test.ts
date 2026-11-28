@@ -198,7 +198,7 @@ describe("daemon server auth & origin guard (Review Focus #2 & #5)", () => {
     const missingRes = await fetch(`http://${info.host}:${info.port}/rpc`, {
       method: "POST",
       headers: { Authorization: `Bearer ${info.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "ide.status", params: {} }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "nonexistent.method", params: {} }),
     });
     const missingJson = (await missingRes.json()) as { error: { code: number } };
     expect(missingJson.error.code).toBe(JSON_RPC_ERROR_CODES.METHOD_NOT_FOUND);
@@ -883,5 +883,116 @@ describe("daemon hardware & project registry RPC wiring (Task 4)", () => {
     });
     await expect(secSrv.start()).rejects.toBeInstanceOf(DaemonSecurityError);
     expect(fs.existsSync(unusedDbPath)).toBe(false);
+  });
+});
+
+describe("daemon IDE host RPC wiring (Task 6)", () => {
+  it("wires ide.status, ide.ensure (by projectId and workspacePath), ide.hibernate, daemon.status.mode, and stop() cleanup", async () => {
+    const runDir = makeTempDir("gaolda-srv-ide-");
+    let currentState = {
+      state: "hibernated" as "hibernated" | "booting" | "ready" | "stopping",
+      url: null as string | null,
+      workspacePath: null as string | null,
+      pid: null as number | null,
+    };
+
+    const ensureRunning = vi.fn(async (workspacePath: string) => {
+      currentState = {
+        state: "ready",
+        url: "http://127.0.0.1:49888",
+        workspacePath,
+        pid: 42424,
+      };
+      return { ...currentState };
+    });
+    const hibernate = vi.fn(async () => {
+      currentState = {
+        state: "hibernated",
+        url: null,
+        workspacePath: null,
+        pid: null,
+      };
+    });
+    const retargetWorkspace = vi.fn(async (workspacePath: string) => ensureRunning(workspacePath));
+    const status = vi.fn(() => ({ ...currentState }));
+
+    const srv = createDaemonServer({
+      runDir,
+      ideController: {
+        ensureRunning,
+        hibernate,
+        retargetWorkspace,
+        status,
+      },
+    });
+    activeServer = srv;
+    const info = await srv.start();
+
+    // 1. Initial ide.status is hibernated and daemon.status reports mode = "app"
+    const initialIde = await callDaemonRpc(info, "ide.status");
+    expect(initialIde.status).toBe(200);
+    expect(initialIde.body.result).toEqual({
+      state: "hibernated",
+      url: null,
+      workspacePath: null,
+      pid: null,
+    });
+    const statusBefore = await callDaemonRpc<{ mode: string }>(info, "daemon.status");
+    expect(statusBefore.body.result?.mode).toBe("app");
+
+    // 2. Register a project and ensure IDE by projectId
+    const reg = await callDaemonRpc<{ id: string; path: string }>(info, "projects.register", {
+      path: "/tmp/gaolda-ide-proj",
+      name: "IDE Proj",
+    });
+    const project = ProjectSchema.parse(reg.body.result);
+
+    const ensuredByProject = await callDaemonRpc(info, "ide.ensure", { projectId: project.id });
+    expect(ensuredByProject.status).toBe(200);
+    expect(ensureRunning).toHaveBeenCalledWith(project.path);
+    expect(ensuredByProject.body.result).toEqual({
+      state: "ready",
+      url: "http://127.0.0.1:49888",
+      workspacePath: project.path,
+      pid: 42424,
+    });
+
+    const statusWhileReady = await callDaemonRpc<{
+      mode: string;
+      ideHost?: { state: string; workspacePath: string | null };
+    }>(info, "daemon.status");
+    expect(statusWhileReady.body.result?.mode).toBe("ide");
+    expect(statusWhileReady.body.result?.ideHost?.state).toBe("ready");
+
+    // 3. Invalid params / unknown projectId -> -32602 INVALID_PARAMS
+    const missingParams = await callDaemonRpc(info, "ide.ensure", {});
+    expect(missingParams.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+
+    const unknownProject = await callDaemonRpc(info, "ide.ensure", {
+      projectId: "deadbeefdeadbeef",
+    });
+    expect(unknownProject.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+
+    // 4. ide.hibernate resets state and flips daemon.status mode back to "app"
+    const hibernated = await callDaemonRpc(info, "ide.hibernate", {});
+    expect(hibernated.status).toBe(200);
+    expect(hibernate).toHaveBeenCalledTimes(1);
+    expect(hibernated.body.result).toEqual({
+      state: "hibernated",
+      url: null,
+      workspacePath: null,
+      pid: null,
+    });
+
+    const statusAfterHibernate = await callDaemonRpc<{ mode: string }>(info, "daemon.status");
+    expect(statusAfterHibernate.body.result?.mode).toBe("app");
+
+    // 5. ide.ensure with direct workspacePath works, and server.stop() hibernates IDE
+    await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/direct-ws" });
+    expect(ensureRunning).toHaveBeenCalledWith("/tmp/direct-ws");
+
+    await srv.stop();
+    activeServer = null;
+    expect(hibernate).toHaveBeenCalledTimes(2);
   });
 });

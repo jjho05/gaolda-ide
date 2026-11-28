@@ -1,0 +1,5 @@
+src-gen/
+gen-esbuild.browser.mjs
+gen-esbuild.node.mjs
+esbuild.mjs
+.webpack-cache/

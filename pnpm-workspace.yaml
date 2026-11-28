@@ -4,6 +4,10 @@ packages:
 
 onlyBuiltDependencies:
   - "@biomejs/biome"
+  - "@parcel/watcher"
   - "better-sqlite3"
+  - "drivelist"
   - "esbuild"
-
+  - "keytar"
+  - "msgpackr-extract"
+  - "node-pty"

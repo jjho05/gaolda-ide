@@ -1,0 +1,677 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { type IdeHostStatus, IdeHostStatusSchema } from "@gaolda/contracts";
+
+const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
+const DEFAULT_PROBE_INTERVAL_MS = 75;
+const DEFAULT_STOP_GRACE_MS = 1_500;
+
+/**
+ * Explicit finite state machine states for the lazy-started Eclipse Theia IDE host.
+ */
+export type IdeHostState = IdeHostStatus["state"];
+
+/**
+ * Handle to a spawned Eclipse Theia backend host process.
+ */
+export interface IdeHostProcess {
+  pid: number;
+  port: number;
+  ready: Promise<void>;
+  kill: (signal?: NodeJS.Signals | number) => void | Promise<void>;
+  onExit?: (
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ) => (() => void) | undefined;
+}
+
+/**
+ * Contract consumed by `@gaolda/daemon` to manage the Ring 3 Eclipse Theia host lazily.
+ */
+export interface IdeHostController {
+  ensureRunning(workspacePath: string): Promise<IdeHostStatus>;
+  hibernate(): Promise<void>;
+  retargetWorkspace(workspacePath: string): Promise<IdeHostStatus>;
+  status(): IdeHostStatus;
+}
+
+/**
+ * Configuration options for `LazyIdeHostController`.
+ */
+export interface LazyIdeHostControllerOptions {
+  spawnHost?: (workspacePath: string) => IdeHostProcess | Promise<IdeHostProcess>;
+  backendMainPath?: string;
+  pluginsDir?: string;
+  bootTimeoutMs?: number;
+  theme?: string;
+}
+
+interface ManagedProcess {
+  epoch: number;
+  proc: IdeHostProcess | null;
+  spawnPromise: Promise<IdeHostProcess> | null;
+  killed: boolean;
+  killPromise: Promise<void> | null;
+  unsubscribeExit?: (() => void) | undefined;
+}
+
+interface ActiveBoot {
+  epoch: number;
+  workspacePath: string;
+  promise: Promise<IdeHostStatus>;
+  aborted: boolean;
+  resolveAborted: () => void;
+}
+
+function makeHibernatedStatus(): IdeHostStatus {
+  return {
+    state: "hibernated",
+    url: null,
+    workspacePath: null,
+    pid: null,
+  };
+}
+
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "then" in value &&
+    typeof (value as PromiseLike<T>).then === "function"
+  );
+}
+
+function resolvePackageRoot(): string {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(currentDir, "..");
+}
+
+function allocateEphemeralPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string" || address.port <= 0) {
+        server.close(() => reject(new Error("Failed to allocate ephemeral localhost port")));
+        return;
+      }
+      const { port } = address;
+      server.close((err) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve(port);
+      });
+    });
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function createDefaultSpawnHost(
+  opts: LazyIdeHostControllerOptions,
+): (workspacePath: string) => Promise<IdeHostProcess> {
+  const packageRoot = resolvePackageRoot();
+  const backendMainPath =
+    opts.backendMainPath ?? path.join(packageRoot, "lib", "backend", "main.js");
+  const builtPluginsDir = path.join(packageRoot, "lib", "plugins");
+  const pluginsDir =
+    opts.pluginsDir ??
+    (fs.existsSync(builtPluginsDir) ? builtPluginsDir : path.join(packageRoot, "src"));
+  const bootTimeoutMs = opts.bootTimeoutMs ?? DEFAULT_BOOT_TIMEOUT_MS;
+  const defaultTheme = opts.theme ?? process.env.GAOLDA_THEME ?? "Gaolda Dark";
+
+  return async (workspacePath: string): Promise<IdeHostProcess> => {
+    if (!fs.existsSync(backendMainPath)) {
+      throw new Error(
+        `Eclipse Theia backend bundle not found at "${backendMainPath}". Run "pnpm --filter @gaolda/theia-ide build" first.`,
+      );
+    }
+
+    const ovsxRouterConfigPath = path.join(packageRoot, "ovsx-router-config.json");
+    const port = await allocateEphemeralPort();
+    const args = [
+      backendMainPath,
+      workspacePath,
+      "--hostname=127.0.0.1",
+      `--port=${port}`,
+      `--plugins=local-dir:${pluginsDir}`,
+      ...(fs.existsSync(ovsxRouterConfigPath)
+        ? [`--ovsx-router-config=${ovsxRouterConfigPath}`]
+        : []),
+    ];
+
+    const child = spawn(process.execPath, args, {
+      cwd: packageRoot,
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        GAOLDA_THEME: defaultTheme,
+        THEIA_DEFAULT_THEME: process.env.THEIA_DEFAULT_THEME ?? defaultTheme,
+        VSX_REGISTRY_URL: process.env.VSX_REGISTRY_URL ?? "https://open-vsx.org",
+        THEIA_MINI_BROWSER_HOST_PATTERN: "{{hostname}}",
+      },
+    });
+
+    const stderrChunks: string[] = [];
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      stderrChunks.push(text);
+      if (stderrChunks.length > 20) {
+        stderrChunks.shift();
+      }
+    });
+
+    const probeAbort = new AbortController();
+    const procState: {
+      exited: boolean;
+      exitCode: number | null;
+      exitSignal: NodeJS.Signals | null;
+      spawnError: Error | null;
+    } = {
+      exited: false,
+      exitCode: null,
+      exitSignal: null,
+      spawnError: null,
+    };
+
+    const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>();
+
+    child.once("error", (err) => {
+      procState.spawnError = err;
+    });
+    child.once("exit", (code, signal) => {
+      procState.exited = true;
+      procState.exitCode = code;
+      procState.exitSignal = signal;
+      probeAbort.abort();
+      for (const listener of exitListeners) {
+        listener(code, signal);
+      }
+    });
+
+    const ready = (async () => {
+      const deadline = Date.now() + bootTimeoutMs;
+      const probeUrl = `http://127.0.0.1:${port}/`;
+
+      while (!probeAbort.signal.aborted && Date.now() <= deadline) {
+        if (procState.spawnError) {
+          throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
+            cause: procState.spawnError,
+          });
+        }
+        if (procState.exited) {
+          const tail = stderrChunks.join("").trim();
+          throw new Error(
+            `Theia backend exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
+          );
+        }
+
+        try {
+          const res = await fetch(probeUrl, {
+            method: "GET",
+            signal: AbortSignal.any([probeAbort.signal, AbortSignal.timeout(500)]),
+          });
+          if (res.ok || (res.status >= 200 && res.status < 400)) {
+            await res.body?.cancel().catch(() => undefined);
+            return;
+          }
+          await res.body?.cancel().catch(() => undefined);
+        } catch {
+          // Backend listener is not up yet; keep polling until deadline or abort
+        }
+
+        await delay(DEFAULT_PROBE_INTERVAL_MS);
+      }
+
+      if (probeAbort.signal.aborted) {
+        if (procState.spawnError) {
+          throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
+            cause: procState.spawnError,
+          });
+        }
+        if (procState.exited) {
+          const tail = stderrChunks.join("").trim();
+          throw new Error(
+            `Theia backend exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
+          );
+        }
+        throw new Error("Theia backend boot aborted");
+      }
+
+      throw new Error(
+        `Timed out waiting for Theia backend on port ${port} after ${bootTimeoutMs}ms`,
+      );
+    })();
+
+    const kill = async (signal: NodeJS.Signals | number = "SIGTERM"): Promise<void> => {
+      probeAbort.abort();
+      if (procState.exited || child.killed) {
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(forceTimer);
+          child.off("exit", finish);
+          resolve();
+        };
+
+        const forceTimer = setTimeout(() => {
+          try {
+            if (!procState.exited) {
+              child.kill("SIGKILL");
+            }
+          } catch {
+            // Process may have exited concurrently
+          }
+          finish();
+        }, DEFAULT_STOP_GRACE_MS);
+        forceTimer.unref?.();
+
+        child.once("exit", finish);
+        try {
+          child.kill(signal);
+        } catch {
+          finish();
+        }
+      });
+    };
+
+    const pid = child.pid ?? 0;
+    if (pid <= 0) {
+      await kill("SIGKILL");
+      throw new Error("Failed to obtain child PID for spawned Theia backend");
+    }
+
+    return {
+      pid,
+      port,
+      ready,
+      kill,
+      onExit: (listener) => {
+        exitListeners.add(listener);
+        return () => {
+          exitListeners.delete(listener);
+        };
+      },
+    };
+  };
+}
+
+/**
+ * Single-flight lazy lifecycle controller for the Ring 3 Eclipse Theia host process.
+ * Guarantees concurrent boot deduplication, clean workspace retargeting, and zero-zombie teardown.
+ */
+export class LazyIdeHostController implements IdeHostController {
+  private readonly spawnHost: (workspacePath: string) => IdeHostProcess | Promise<IdeHostProcess>;
+  private state: IdeHostState = "hibernated";
+  private currentUrl: string | null = null;
+  private currentWorkspacePath: string | null = null;
+  private currentPid: number | null = null;
+  private epoch = 0;
+  private intentSeq = 0;
+  private activeProcess: ManagedProcess | null = null;
+  private activeBoot: ActiveBoot | null = null;
+  private activeStop: Promise<void> | null = null;
+  private pendingRetarget: { workspacePath: string; promise: Promise<IdeHostStatus> } | null = null;
+
+  constructor(opts: LazyIdeHostControllerOptions = {}) {
+    this.spawnHost = opts.spawnHost ?? createDefaultSpawnHost(opts);
+  }
+
+  /**
+   * Returns a validated snapshot of the current IDE host lifecycle state.
+   */
+  status(): IdeHostStatus {
+    return IdeHostStatusSchema.parse({
+      state: this.state,
+      url: this.currentUrl,
+      workspacePath: this.currentWorkspacePath,
+      pid: this.currentPid,
+    });
+  }
+
+  /**
+   * Ensures the Eclipse Theia host is running for `workspacePath`, deduplicating concurrent
+   * calls for the same workspace and retargeting cleanly if a different workspace is active.
+   */
+  ensureRunning(workspacePath: string): Promise<IdeHostStatus> {
+    let targetWorkspace: string;
+    try {
+      targetWorkspace = this.validateWorkspacePath(workspacePath);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+
+    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace) {
+      return Promise.resolve(this.status());
+    }
+
+    if (
+      this.state === "booting" &&
+      this.activeBoot !== null &&
+      this.activeBoot.workspacePath === targetWorkspace
+    ) {
+      return this.activeBoot.promise;
+    }
+
+    if (
+      this.state === "hibernated" &&
+      this.activeStop === null &&
+      this.activeProcess === null &&
+      this.activeBoot === null
+    ) {
+      const intent = ++this.intentSeq;
+      return this.startBoot(targetWorkspace, intent);
+    }
+
+    return this.retargetWorkspace(targetWorkspace);
+  }
+
+  /**
+   * Transitions the IDE host to `hibernated`, invalidating any in-flight boot by `epoch`
+   * and immediately killing the spawned child process so no zombie processes survive.
+   */
+  hibernate(): Promise<void> {
+    this.intentSeq++;
+    this.pendingRetarget = null;
+    return this.hibernateInternal();
+  }
+
+  /**
+   * Cleanly hibernates any active/booting IDE host and starts a fresh host for `workspacePath`.
+   */
+  retargetWorkspace(workspacePath: string): Promise<IdeHostStatus> {
+    let targetWorkspace: string;
+    try {
+      targetWorkspace = this.validateWorkspacePath(workspacePath);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+
+    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace) {
+      return Promise.resolve(this.status());
+    }
+
+    if (
+      this.state === "booting" &&
+      this.activeBoot !== null &&
+      this.activeBoot.workspacePath === targetWorkspace
+    ) {
+      return this.activeBoot.promise;
+    }
+
+    if (this.pendingRetarget?.workspacePath === targetWorkspace) {
+      return this.pendingRetarget.promise;
+    }
+
+    this.pendingRetarget = null;
+    const myIntent = ++this.intentSeq;
+    let task: Promise<IdeHostStatus> | null = null;
+    task = (async (): Promise<IdeHostStatus> => {
+      try {
+        if (
+          this.state !== "hibernated" ||
+          this.activeStop !== null ||
+          this.activeProcess !== null
+        ) {
+          await this.hibernateInternal();
+        }
+        if (this.intentSeq !== myIntent) {
+          return makeHibernatedStatus();
+        }
+        return await this.startBoot(targetWorkspace, myIntent);
+      } finally {
+        if (this.pendingRetarget?.promise === task) {
+          this.pendingRetarget = null;
+        }
+      }
+    })();
+
+    this.pendingRetarget = { workspacePath: targetWorkspace, promise: task };
+    return task;
+  }
+
+  private validateWorkspacePath(workspacePath: string): string {
+    if (typeof workspacePath !== "string" || workspacePath.trim().length === 0) {
+      throw new Error("workspacePath must be a non-empty string");
+    }
+    return workspacePath.trim();
+  }
+
+  private async killManagedProcess(managed: ManagedProcess): Promise<void> {
+    if (managed.killPromise) {
+      return managed.killPromise;
+    }
+
+    managed.killPromise = (async () => {
+      managed.unsubscribeExit?.();
+      managed.unsubscribeExit = undefined;
+
+      if (!managed.proc && managed.spawnPromise) {
+        try {
+          managed.proc = await managed.spawnPromise;
+        } catch {
+          return;
+        }
+      }
+
+      if (managed.proc && !managed.killed) {
+        managed.killed = true;
+        await Promise.resolve(managed.proc.kill());
+      }
+    })();
+
+    return managed.killPromise;
+  }
+
+  private hibernateInternal(): Promise<void> {
+    if (
+      this.state === "hibernated" &&
+      this.activeStop === null &&
+      this.activeProcess === null &&
+      this.activeBoot === null
+    ) {
+      return Promise.resolve();
+    }
+
+    if (this.state === "stopping" && this.activeStop !== null && this.activeBoot === null) {
+      return this.activeStop;
+    }
+
+    const stopEpoch = ++this.epoch;
+    this.state = "stopping";
+    this.currentUrl = null;
+    this.currentWorkspacePath = null;
+    this.currentPid = null;
+
+    const procToStop = this.activeProcess;
+    this.activeProcess = null;
+
+    const bootToAbort = this.activeBoot;
+    this.activeBoot = null;
+    if (bootToAbort) {
+      bootToAbort.aborted = true;
+      bootToAbort.resolveAborted();
+    }
+
+    const priorStop = this.activeStop;
+
+    let myStop: Promise<void> | null = null;
+    myStop = (async () => {
+      try {
+        if (priorStop) {
+          await priorStop;
+        }
+        if (procToStop) {
+          await this.killManagedProcess(procToStop);
+        }
+      } finally {
+        if (this.epoch === stopEpoch) {
+          this.state = "hibernated";
+          this.currentUrl = null;
+          this.currentWorkspacePath = null;
+          this.currentPid = null;
+        }
+        if (this.activeStop === myStop) {
+          this.activeStop = null;
+        }
+      }
+    })();
+
+    this.activeStop = myStop;
+    return myStop;
+  }
+
+  private startBoot(workspacePath: string, expectedIntent: number): Promise<IdeHostStatus> {
+    const bootEpoch = ++this.epoch;
+    this.state = "booting";
+    this.currentUrl = null;
+    this.currentWorkspacePath = workspacePath;
+    this.currentPid = null;
+
+    const managed: ManagedProcess = {
+      epoch: bootEpoch,
+      proc: null,
+      spawnPromise: null,
+      killed: false,
+      killPromise: null,
+    };
+    this.activeProcess = managed;
+
+    let resolveAborted!: () => void;
+    const abortSignalPromise = new Promise<"aborted">((resolve) => {
+      resolveAborted = () => resolve("aborted");
+    });
+
+    const bootRecord: ActiveBoot = {
+      epoch: bootEpoch,
+      workspacePath,
+      promise: Promise.resolve(makeHibernatedStatus()),
+      aborted: false,
+      resolveAborted,
+    };
+    this.activeBoot = bootRecord;
+
+    const clearBootState = () => {
+      if (this.activeBoot === bootRecord) {
+        this.activeBoot = null;
+      }
+      if (this.activeProcess === managed) {
+        this.activeProcess = null;
+      }
+      if (this.epoch === bootEpoch) {
+        this.state = "hibernated";
+        this.currentUrl = null;
+        this.currentWorkspacePath = null;
+        this.currentPid = null;
+      }
+    };
+
+    const bootPromise = (async (): Promise<IdeHostStatus> => {
+      try {
+        const spawnResult = this.spawnHost(workspacePath);
+        let proc: IdeHostProcess;
+        if (isPromiseLike(spawnResult)) {
+          managed.spawnPromise = spawnResult;
+          proc = await spawnResult;
+          managed.proc = proc;
+        } else {
+          proc = spawnResult;
+          managed.proc = proc;
+        }
+
+        if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
+          await this.killManagedProcess(managed);
+          return makeHibernatedStatus();
+        }
+
+        this.currentPid = proc.pid > 0 ? proc.pid : null;
+
+        if (proc.onExit) {
+          const unsub = proc.onExit(() => {
+            if (
+              this.state === "ready" &&
+              this.epoch === bootEpoch &&
+              this.activeProcess === managed
+            ) {
+              this.epoch++;
+              managed.unsubscribeExit?.();
+              managed.unsubscribeExit = undefined;
+              this.activeProcess = null;
+              this.state = "hibernated";
+              this.currentUrl = null;
+              this.currentWorkspacePath = null;
+              this.currentPid = null;
+            }
+          });
+          if (typeof unsub === "function") {
+            managed.unsubscribeExit = unsub;
+          }
+        }
+
+        // Prevent unhandled rejections if child errors after hibernate() invalidated this epoch
+        const guardedReady = proc.ready.then(
+          () => ({ kind: "ready" as const }),
+          (err: unknown) => ({ kind: "error" as const, err }),
+        );
+
+        const outcome = await Promise.race([
+          guardedReady,
+          abortSignalPromise.then(() => ({ kind: "aborted" as const })),
+        ]);
+
+        if (
+          outcome.kind === "aborted" ||
+          bootRecord.aborted ||
+          this.epoch !== bootEpoch ||
+          this.intentSeq !== expectedIntent
+        ) {
+          await this.killManagedProcess(managed);
+          return makeHibernatedStatus();
+        }
+
+        if (outcome.kind === "error") {
+          await this.killManagedProcess(managed);
+          clearBootState();
+          throw outcome.err;
+        }
+
+        this.state = "ready";
+        this.currentUrl = `http://127.0.0.1:${proc.port}`;
+        this.currentWorkspacePath = workspacePath;
+        this.currentPid = proc.pid;
+        if (this.activeBoot === bootRecord) {
+          this.activeBoot = null;
+        }
+
+        return this.status();
+      } catch (err) {
+        if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
+          await this.killManagedProcess(managed);
+          return makeHibernatedStatus();
+        }
+        await this.killManagedProcess(managed);
+        clearBootState();
+        throw err;
+      }
+    })();
+
+    bootRecord.promise = bootPromise;
+    return bootPromise;
+  }
+}

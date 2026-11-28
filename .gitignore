@@ -7,6 +7,11 @@ dist/
 lib/
 build/
 out/
+src-gen/
+.webpack-cache/
+packages/theia-ide/esbuild.mjs
+packages/theia-ide/gen-esbuild.browser.mjs
+packages/theia-ide/gen-esbuild.node.mjs
 .turbo/
 *.tsbuildinfo
 
