@@ -1221,3 +1221,72 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
     expect(timeline).toEqual(["hibernate:start", "hibernate:end"]);
   });
 });
+
+describe("daemon WebView CORS preflight & Tauri origin handling (Task 7)", () => {
+  it("handles OPTIONS /rpc preflight and POST /rpc CORS strictly for allowed origins + http://tauri.localhost, never *", async () => {
+    const runDir = makeTempDir("gaolda-srv-cors-");
+    activeServer = createDaemonServer({ runDir });
+    const info = await activeServer.start();
+
+    for (const origin of ["tauri://localhost", "http://tauri.localhost", "http://localhost:5173"]) {
+      const preflight = await fetch(`http://${info.host}:${info.port}/rpc`, {
+        method: "OPTIONS",
+        headers: {
+          Origin: origin,
+          "Access-Control-Request-Method": "POST",
+          "Access-Control-Request-Headers": "authorization, content-type",
+        },
+      });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe(origin);
+      expect(preflight.headers.get("access-control-allow-origin")).not.toBe("*");
+      expect(preflight.headers.get("vary")).toMatch(/Origin/i);
+      expect(preflight.headers.get("access-control-allow-methods")).toMatch(/POST/);
+      expect(preflight.headers.get("access-control-allow-headers")).toMatch(/Authorization/i);
+      expect(preflight.headers.get("access-control-allow-headers")).toMatch(/Content-Type/i);
+
+      const postRes = await fetch(`http://${info.host}:${info.port}/rpc`, {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          Authorization: `Bearer ${info.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "cors-1", method: "daemon.status", params: {} }),
+      });
+      expect(postRes.status).toBe(200);
+      expect(postRes.headers.get("access-control-allow-origin")).toBe(origin);
+      expect(postRes.headers.get("access-control-allow-origin")).not.toBe("*");
+      expect(postRes.headers.get("vary")).toMatch(/Origin/i);
+    }
+
+    for (const badOrigin of ["https://evil.example", "http://localhost.evil.com"]) {
+      const badPreflight = await fetch(`http://${info.host}:${info.port}/rpc`, {
+        method: "OPTIONS",
+        headers: {
+          Origin: badOrigin,
+          "Access-Control-Request-Method": "POST",
+        },
+      });
+      expect(badPreflight.status).toBe(403);
+      expect(badPreflight.headers.get("access-control-allow-origin")).toBeNull();
+
+      const badPost = await fetch(`http://${info.host}:${info.port}/rpc`, {
+        method: "POST",
+        headers: {
+          Origin: badOrigin,
+          Authorization: `Bearer ${info.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "cors-bad",
+          method: "daemon.status",
+          params: {},
+        }),
+      });
+      expect(badPost.status).toBe(403);
+      expect(badPost.headers.get("access-control-allow-origin")).toBeNull();
+    }
+  });
+});

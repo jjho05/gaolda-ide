@@ -43,6 +43,10 @@ const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const PROTOCOL_VERSION = "1.0";
 const DAEMON_HOST = "127.0.0.1";
 const SETTING_ACTIVE_PROFILE = "activeProfile";
+const DEFAULT_SERVER_ALLOWED_ORIGINS = [
+  ...DEFAULT_ALLOWED_ORIGINS,
+  "http://tauri.localhost",
+] as const;
 
 const SetProfileParamsSchema = z.object({
   profile: ResourceProfileSchema,
@@ -252,10 +256,9 @@ function writeSerializedHttpJson(
   if (res.writableEnded || res.destroyed) {
     return;
   }
-  res.writeHead(statusCode, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
-  });
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.writeHead(statusCode);
   res.end(payload);
 }
 
@@ -298,7 +301,7 @@ function writeUpgradeRejection(
 export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer {
   const runDir = opts.runDir ? path.resolve(opts.runDir) : getDefaultRunDir();
   const dbPath = opts.dbPath ? path.resolve(opts.dbPath) : path.join(runDir, "gaolda.sqlite");
-  const allowedOrigins = [...(opts.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS)];
+  const allowedOrigins = [...(opts.allowedOrigins ?? DEFAULT_SERVER_ALLOWED_ORIGINS)];
   const ideController: IdeHostController = opts.ideController ?? new LazyIdeHostController();
   const handlers = new Map<string, RpcMethodHandler>();
 
@@ -460,6 +463,36 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       return;
     }
 
+    const origin = req.headers.origin;
+    if (!isOriginAllowed(origin, allowedOrigins)) {
+      writeHttpJson(res, 403, { error: "Forbidden" });
+      return;
+    }
+
+    if (typeof origin === "string") {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+    }
+
+    const pathname = getRequestPathname(req.url);
+    if (pathname !== "/rpc") {
+      writeHttpJson(res, 404, { error: "Not Found" });
+      return;
+    }
+
+    if (req.method === "OPTIONS") {
+      res.setHeader("Allow", "POST, OPTIONS");
+      if (typeof origin === "string") {
+        res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+        res.setHeader("Access-Control-Max-Age", "600");
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     const authResult = isAuthorizedRequest(req);
     if (!authResult.ok) {
       if (authResult.extraHeader) {
@@ -469,14 +502,8 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       return;
     }
 
-    const pathname = getRequestPathname(req.url);
-    if (pathname !== "/rpc") {
-      writeHttpJson(res, 404, { error: "Not Found" });
-      return;
-    }
-
     if (req.method !== "POST") {
-      res.setHeader("Allow", "POST");
+      res.setHeader("Allow", "POST, OPTIONS");
       writeHttpJson(res, 405, { error: "Method Not Allowed" });
       return;
     }

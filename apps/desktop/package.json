@@ -1,0 +1,20 @@
+{
+  "name": "@gaolda/desktop",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "pnpm --filter @gaolda/app-ui build",
+    "typecheck": "node -e \"import('node:fs').then(fs => JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8')))\"",
+    "test": "node --test tests/*.test.mjs",
+    "test:rust": "cd src-tauri && cargo check && cargo test"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}
