@@ -175,6 +175,8 @@ export interface CreateDaemonClientOptions {
   enableWebSocket?: boolean;
   pollIntervalMs?: number;
   enablePolling?: boolean;
+  wsReconnectBaseDelayMs?: number;
+  wsReconnectMaxDelayMs?: number;
 }
 
 export interface NativeFileFilter {
@@ -275,14 +277,23 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     (opts.enableWebSocket && typeof globalThis.WebSocket === "function"
       ? (globalThis.WebSocket as unknown as WebSocketConstructorLike)
       : null);
+  const wsReconnectBaseDelayMs = Math.max(0, opts.wsReconnectBaseDelayMs ?? 500);
+  const wsReconnectMaxDelayMs = Math.max(
+    wsReconnectBaseDelayMs,
+    opts.wsReconnectMaxDelayMs ?? 10_000,
+  );
 
   let cachedConnPromise: Promise<DaemonConnection> | null = null;
   let nextId = 1;
   const listeners = new Set<(event: DaemonEvent) => void>();
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let activeWs: WebSocketLike | null = null;
+  let disposeActiveWs: (() => void) | null = null;
   let wsConnecting = false;
   let wsClosedIntentional = false;
+  let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let wsReconnectAttempts = 0;
+  let wsForceRefreshNext = false;
   let lastIdeStatusJson = "";
   let lastAgentStatusJson = "";
   let lastModelStatusJson = "";
@@ -316,59 +327,159 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   }
 
-  function ensureWebSocket(): void {
+  function clearWsReconnectTimer(): void {
+    if (wsReconnectTimer !== null) {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
+  }
+
+  function scheduleWsReconnect(forceRefresh: boolean): void {
+    if (!wsConstructor || wsClosedIntentional || listeners.size === 0) {
+      return;
+    }
+    if (forceRefresh) {
+      wsForceRefreshNext = true;
+      cachedConnPromise = null;
+    }
+    if (wsReconnectTimer !== null || activeWs || wsConnecting) {
+      return;
+    }
+    const delayMs = Math.min(
+      wsReconnectMaxDelayMs,
+      wsReconnectBaseDelayMs * 2 ** Math.min(wsReconnectAttempts, 10),
+    );
+    wsReconnectAttempts += 1;
+    wsReconnectTimer = setTimeout(() => {
+      wsReconnectTimer = null;
+      if (!wsClosedIntentional && listeners.size > 0) {
+        ensureWebSocket();
+      }
+    }, delayMs);
+  }
+
+  async function connectWebSocket(): Promise<void> {
     if (!wsConstructor || listeners.size === 0 || activeWs || wsConnecting) {
       return;
     }
-    wsClosedIntentional = false;
     wsConnecting = true;
-    void resolveConnection(false)
-      .then((conn) => {
-        if (wsClosedIntentional || listeners.size === 0) {
+    let needsReconnect = false;
+    try {
+      const forceRefresh = wsForceRefreshNext;
+      wsForceRefreshNext = false;
+      if (forceRefresh) {
+        cachedConnPromise = null;
+      }
+      const conn = await resolveConnection(forceRefresh);
+      if (wsClosedIntentional || listeners.size === 0) {
+        return;
+      }
+
+      const socket = new wsConstructor(`ws://${formatWsHost(conn.host)}:${conn.port}/ws`, [
+        WS_RPC_SUBPROTOCOL,
+        `${WS_BEARER_SUBPROTOCOL_PREFIX}${conn.token}`,
+      ]);
+      activeWs = socket;
+
+      let disposed = false;
+
+      const onOpen = () => {
+        wsReconnectAttempts = 0;
+      };
+
+      const onMessage = (ev: { data?: unknown }) => {
+        if (disposed || typeof ev.data !== "string") {
           return;
         }
-        const socket = new wsConstructor(`ws://${formatWsHost(conn.host)}:${conn.port}/ws`, [
-          WS_RPC_SUBPROTOCOL,
-          `${WS_BEARER_SUBPROTOCOL_PREFIX}${conn.token}`,
-        ]);
-        activeWs = socket;
-
-        const onMessage = (ev: { data?: unknown }) => {
-          if (typeof ev.data !== "string") {
-            return;
+        try {
+          const parsed: unknown = JSON.parse(ev.data);
+          if (isRecord(parsed) && typeof parsed.method === "string") {
+            emitEvent({
+              method: parsed.method,
+              ...(parsed.params !== undefined ? { params: parsed.params } : {}),
+            });
           }
-          try {
-            const parsed: unknown = JSON.parse(ev.data);
-            if (isRecord(parsed) && typeof parsed.method === "string") {
-              emitEvent({
-                method: parsed.method,
-                ...(parsed.params !== undefined ? { params: parsed.params } : {}),
-              });
-            }
-          } catch {
-            // Ignore malformed event payloads
-          }
-        };
+        } catch {
+          // Ignore malformed event payloads
+        }
+      };
 
-        const cleanupSocket = () => {
-          socket.removeEventListener("message", onMessage);
-          socket.removeEventListener("close", cleanupSocket);
-          socket.removeEventListener("error", cleanupSocket);
-          if (activeWs === socket) {
-            activeWs = null;
-          }
-        };
+      const detachListeners = () => {
+        socket.removeEventListener("open", onOpen);
+        socket.removeEventListener("message", onMessage);
+        socket.removeEventListener("close", onUnexpectedDisconnect);
+        socket.removeEventListener("error", onUnexpectedDisconnect);
+      };
 
-        socket.addEventListener("message", onMessage);
-        socket.addEventListener("close", cleanupSocket);
-        socket.addEventListener("error", cleanupSocket);
-      })
-      .catch(() => {
-        // Fall back cleanly to HTTP polling when WebSocket cannot connect
-      })
-      .finally(() => {
-        wsConnecting = false;
-      });
+      const onUnexpectedDisconnect = () => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        detachListeners();
+        if (disposeActiveWs === dispose) {
+          disposeActiveWs = null;
+        }
+        if (activeWs === socket) {
+          activeWs = null;
+        }
+        if (!wsClosedIntentional && listeners.size > 0) {
+          scheduleWsReconnect(true);
+        }
+      };
+
+      const dispose = () => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        detachListeners();
+        if (disposeActiveWs === dispose) {
+          disposeActiveWs = null;
+        }
+        if (activeWs === socket) {
+          activeWs = null;
+        }
+        try {
+          socket.close();
+        } catch {
+          // ignore close errors
+        }
+      };
+
+      disposeActiveWs = dispose;
+      wsConnecting = false;
+
+      socket.addEventListener("open", onOpen);
+      socket.addEventListener("message", onMessage);
+      socket.addEventListener("close", onUnexpectedDisconnect);
+      socket.addEventListener("error", onUnexpectedDisconnect);
+    } catch {
+      if (!wsClosedIntentional && listeners.size > 0) {
+        needsReconnect = true;
+      }
+    } finally {
+      wsConnecting = false;
+      if (!wsClosedIntentional && listeners.size > 0 && !activeWs) {
+        if (needsReconnect) {
+          scheduleWsReconnect(true);
+        }
+      }
+    }
+  }
+
+  function ensureWebSocket(): void {
+    if (!wsConstructor || listeners.size === 0) {
+      return;
+    }
+    // Reset intentional-close flag and clear queued backoff BEFORE wsConnecting/activeWs guard
+    // so rapid React StrictMode unsubscribe -> resubscribe cycles never abort an in-flight handshake.
+    wsClosedIntentional = false;
+    clearWsReconnectTimer();
+    if (activeWs || wsConnecting) {
+      return;
+    }
+    void connectWebSocket();
   }
 
   function closeWebSocketIfIdle(): void {
@@ -376,6 +487,13 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
       return;
     }
     wsClosedIntentional = true;
+    wsReconnectAttempts = 0;
+    wsForceRefreshNext = false;
+    clearWsReconnectTimer();
+    if (disposeActiveWs) {
+      disposeActiveWs();
+      return;
+    }
     if (activeWs) {
       try {
         activeWs.close();

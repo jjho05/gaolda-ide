@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import { type DaemonEvent, DaemonRpcClientError } from "../src/services/daemonClient.js";
@@ -2166,6 +2167,72 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       });
       expect(wsUrl).not.toContain(token);
       expect(wsProtocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${token}`]);
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+      win.__TAURI_INTERNALS__ = previousTauri;
+    }
+  });
+
+  it("regression (Fix Round 2): opens /ws cleanly when <App /> mounts inside React <StrictMode>", async () => {
+    const token = "b".repeat(64);
+    const wsConnections: Array<{ url: string; protocols: string | string[] | undefined }> = [];
+
+    class StrictAppMockWs {
+      readyState = 1;
+      constructor(url: string, protocols?: string | string[]) {
+        wsConnections.push({ url, protocols });
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    const previousTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_daemon_connection") {
+          // Ensure resolution finishes after React StrictMode cleanup + remount cycle
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return { pid: 5051, host: "127.0.0.1", port: 49334, token };
+        }
+        return null;
+      },
+    };
+    vi.stubGlobal("WebSocket", StrictAppMockWs);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+        let result: unknown = {};
+        if (body.method === "hardware.snapshot") result = makeEcoHardware();
+        if (body.method === "projects.list") result = [];
+        if (body.method === "ide.status") result = { state: "hibernated", url: null };
+        if (body.method === "settings.get") {
+          result = { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: false };
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    try {
+      const { unmount } = render(
+        <StrictMode>
+          <App initialLocale="en" />
+        </StrictMode>,
+      );
+      await waitFor(() => {
+        expect(wsConnections.length).toBeGreaterThanOrEqual(1);
+      });
+      const last = wsConnections.at(-1);
+      expect(last?.url).toBe("ws://127.0.0.1:49334/ws");
+      expect(last?.protocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${token}`]);
       unmount();
     } finally {
       vi.unstubAllGlobals();

@@ -426,4 +426,205 @@ describe("daemonClient", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("regression (Fix Round 2): survives StrictMode rapid unsubscribe + immediate resubscribe while resolveConnection is pending", async () => {
+    const token = "1".repeat(64);
+    const connDeferred = makeDeferred<{ pid: number; host: string; port: number; token: string }>();
+    const createdSockets: Array<{
+      url: string;
+      protocols: string | string[] | undefined;
+      listeners: Record<string, Array<(ev: { data?: string }) => void>>;
+    }> = [];
+
+    class StrictMockWs {
+      readyState = 1;
+      listeners: Record<string, Array<(ev: { data?: string }) => void>> = {
+        open: [],
+        message: [],
+        close: [],
+        error: [],
+      };
+      constructor(url: string, protocols?: string | string[]) {
+        createdSockets.push({ url, protocols, listeners: this.listeners });
+      }
+      addEventListener(type: string, cb: (ev: { data?: string }) => void) {
+        this.listeners[type]?.push(cb);
+      }
+      removeEventListener(type: string, cb: (ev: { data?: string }) => void) {
+        const list = this.listeners[type];
+        if (list) this.listeners[type] = list.filter((fn) => fn !== cb);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const client = createDaemonClient({
+      invokeImpl: async () => connDeferred.promise,
+      fetchImpl: async () => jsonRpcOkResponse(1, {}),
+      enablePolling: false,
+      webSocketImpl: StrictMockWs,
+    });
+
+    const received: DaemonEvent[] = [];
+    // Simulate React StrictMode mount -> cleanup -> remount BEFORE resolveConnection settles
+    const unsub1 = client.onEvent(() => {});
+    unsub1();
+    const unsub2 = client.onEvent((evt) => {
+      received.push(evt);
+    });
+
+    connDeferred.resolve({ pid: 7001, host: "127.0.0.1", port: 49310, token });
+
+    await vi.waitFor(() => {
+      expect(createdSockets).toHaveLength(1);
+    });
+    expect(createdSockets[0]?.url).toBe("ws://127.0.0.1:49310/ws");
+    expect(createdSockets[0]?.protocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${token}`]);
+
+    for (const cb of createdSockets[0]?.listeners.message ?? []) {
+      cb({
+        data: JSON.stringify({
+          method: "models.downloadProgress",
+          params: {
+            downloadId: "dl-strict",
+            target: "model",
+            fileName: "strict.gguf",
+            receivedBytes: 100,
+            totalBytes: 200,
+            percent: 50,
+            state: "downloading",
+            error: null,
+          },
+        }),
+      });
+    }
+    expect(received.map((e) => e.method)).toEqual(["models.downloadProgress"]);
+
+    unsub2();
+  });
+
+  it("regression (Fix Round 2): invalidates stale daemon connection on unexpected WS close/error and reconnects with fresh port/token, plus cancels pending timer on unsubscribe", async () => {
+    const staleToken = "a".repeat(64);
+    const freshToken = "b".repeat(64);
+    const thirdToken = "c".repeat(64);
+    let discoveryCall = 0;
+
+    const invokeImpl = vi.fn(async () => {
+      discoveryCall += 1;
+      if (discoveryCall === 1) {
+        return { pid: 101, host: "127.0.0.1", port: 49401, token: staleToken };
+      }
+      if (discoveryCall === 2) {
+        return { pid: 202, host: "127.0.0.1", port: 49402, token: freshToken };
+      }
+      return { pid: 303, host: "127.0.0.1", port: 49403, token: thirdToken };
+    });
+
+    const instances: Array<{
+      url: string;
+      protocols: string | string[] | undefined;
+      emit: (type: "open" | "message" | "close" | "error", ev?: { data?: string }) => void;
+    }> = [];
+
+    class ReconnectMockWs {
+      readyState = 0;
+      private listeners: Record<string, Array<(ev: { data?: string }) => void>> = {
+        open: [],
+        message: [],
+        close: [],
+        error: [],
+      };
+      constructor(url: string, protocols?: string | string[]) {
+        instances.push({
+          url,
+          protocols,
+          emit: (type, ev = {}) => {
+            if (type === "open") this.readyState = 1;
+            if (type === "close") this.readyState = 3;
+            for (const fn of [...(this.listeners[type] ?? [])]) {
+              fn(ev);
+            }
+          },
+        });
+      }
+      addEventListener(type: string, cb: (ev: { data?: string }) => void) {
+        this.listeners[type]?.push(cb);
+      }
+      removeEventListener(type: string, cb: (ev: { data?: string }) => void) {
+        const list = this.listeners[type];
+        if (list) this.listeners[type] = list.filter((fn) => fn !== cb);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const client = createDaemonClient({
+      invokeImpl,
+      fetchImpl: async () => jsonRpcOkResponse(1, {}),
+      enablePolling: false,
+      webSocketImpl: ReconnectMockWs,
+      wsReconnectBaseDelayMs: 15,
+      wsReconnectMaxDelayMs: 60,
+    });
+
+    const events: DaemonEvent[] = [];
+    const unsubscribe = client.onEvent((evt) => {
+      events.push(evt);
+    });
+
+    await vi.waitFor(() => {
+      expect(instances).toHaveLength(1);
+    });
+    expect(instances[0]?.url).toBe("ws://127.0.0.1:49401/ws");
+    expect(instances[0]?.protocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${staleToken}`]);
+
+    // 1. Handshake failure before "open" (error + close): must invalidate cache & reconnect with fresh discovery
+    instances[0]?.emit("error");
+    instances[0]?.emit("close");
+
+    await vi.waitFor(() => {
+      expect(instances).toHaveLength(2);
+    });
+    expect(discoveryCall).toBe(2);
+    expect(instances[1]?.url).toBe("ws://127.0.0.1:49402/ws");
+    expect(instances[1]?.protocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${freshToken}`]);
+
+    // Open succeeds and delivers live events
+    instances[1]?.emit("open");
+    instances[1]?.emit("message", {
+      data: JSON.stringify({
+        method: "models.downloadProgress",
+        params: {
+          downloadId: "dl-rec",
+          target: "model",
+          fileName: "recovered.gguf",
+          receivedBytes: 500,
+          totalBytes: 500,
+          percent: 100,
+          state: "completed",
+          error: null,
+        },
+      }),
+    });
+    expect(events.map((e) => e.method)).toEqual(["models.downloadProgress"]);
+
+    // 2. Drop mid-session AFTER "open" (daemon restart) -> reconnects with 3rd port/token
+    instances[1]?.emit("close");
+    await vi.waitFor(() => {
+      expect(instances).toHaveLength(3);
+    });
+    expect(discoveryCall).toBe(3);
+    expect(instances[2]?.url).toBe("ws://127.0.0.1:49403/ws");
+    expect(instances[2]?.protocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${thirdToken}`]);
+
+    // 3. Drop again and unsubscribe before backoff timer fires -> timer cancelled cleanly
+    instances[2]?.emit("close");
+    unsubscribe();
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(instances).toHaveLength(3);
+    expect(discoveryCall).toBe(3);
+  });
 });
