@@ -1,9 +1,11 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { normalizeRepoPath } from "@gaolda/contracts";
 import { createDaemonServer, readValidDiscovery, stopDaemon } from "@gaolda/daemon";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GaoldaRpcClient, GaoldaRpcError } from "../src/client.js";
 import { runCli } from "../src/commands.js";
 import {
@@ -266,5 +268,333 @@ describe("gaolda CLI headless commands", () => {
     expect(winRes.exitCode).toBe(0);
     const winProject = JSON.parse(winRes.stdout) as { path: string };
     expect(winProject.path).toBe("C:/Users/Proyecto");
+  });
+});
+
+describe("gaolda CLI models and providers headless commands (Task 5)", () => {
+  let srv: ReturnType<typeof createDaemonServer> | null = null;
+  const tempDirs: string[] = [];
+  const httpServers: http.Server[] = [];
+
+  function makeTempDir(prefix = "gaolda-cli-m2-"): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  function createMemorySecretStore() {
+    const store = new Map<string, string>();
+    return {
+      async setSecret(account: string, secret: string) {
+        store.set(account, secret);
+      },
+      async getSecret(account: string) {
+        return store.get(account) ?? null;
+      },
+      async deleteSecret(account: string) {
+        return store.delete(account);
+      },
+      async hasSecret(account: string) {
+        const val = store.get(account);
+        return typeof val === "string" && val.length > 0;
+      },
+    };
+  }
+
+  async function startHttpServer(
+    handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+  ): Promise<string> {
+    const server = http.createServer(handler);
+    httpServers.push(server);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("Failed to bind mock HTTP server");
+    }
+    return `http://127.0.0.1:${addr.port}`;
+  }
+
+  afterEach(async () => {
+    if (srv) {
+      await srv.stop();
+      srv = null;
+    }
+    while (httpServers.length > 0) {
+      const s = httpServers.pop();
+      if (s) {
+        await new Promise<void>((resolve) => s.close(() => resolve()));
+      }
+    }
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("supports models catalog, list, search, pull, import, load, status, unload and providers discover, list with --json and human output", async () => {
+    const root = makeTempDir();
+    const runDir = path.join(root, "run");
+    const modelsDir = path.join(root, "models");
+    const runtimesDir = path.join(root, "runtimes");
+    const usbDir = path.join(root, "usb");
+    fs.mkdirSync(usbDir, { recursive: true });
+
+    const ggufBytes = Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(128, 0x33)]);
+    const ggufSha = crypto.createHash("sha256").update(ggufBytes).digest("hex");
+    const usbFile = path.join(usbDir, "cli-usb-q4_k_m.gguf");
+    fs.writeFileSync(usbFile, ggufBytes);
+
+    const downloadServerUrl = await startHttpServer((req, res) => {
+      if (req.url === "/remote-q4_k_m.gguf") {
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(ggufBytes.byteLength),
+        });
+        res.end(ggufBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const ollamaUrl = await startHttpServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5-coder:3b" }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("huggingface.co/api/models")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+              downloads: 1000,
+              likes: 50,
+              siblings: [
+                {
+                  rfilename: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+                  lfs: { size: 1_120_000_000 },
+                },
+              ],
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.startsWith("http://127.0.0.1:1234")) {
+        throw new Error("unreachable");
+      }
+      return globalThis.fetch(input, init);
+    };
+
+    const killSpy = vi.fn(async () => undefined);
+    srv = createDaemonServer({
+      runDir,
+      dbPath: path.join(root, "gaolda.sqlite"),
+      modelsDir,
+      runtimesDir,
+      secretStore: createMemorySecretStore(),
+      fetchImpl: fetchMock,
+      ollamaBaseUrl: ollamaUrl,
+      lmStudioBaseUrl: "http://127.0.0.1:1234",
+      hardwareProbe: {
+        totalRamMb: 8192,
+        freeRamMb: 4096,
+        cpuCores: 8,
+        gpuBackend: "cpu",
+      },
+      llamaControllerOptions: {
+        spawnServer: () => ({
+          pid: 65432,
+          port: 49777,
+          ready: Promise.resolve(),
+          kill: killSpy,
+          onExit: () => () => undefined,
+        }),
+      },
+    });
+    const discovery = await srv.start();
+
+    // models catalog
+    const catJson = await runCli(["models", "catalog", "--json"], { runDir });
+    expect(catJson.exitCode).toBe(0);
+    const catalog = JSON.parse(catJson.stdout) as Array<{ id: string }>;
+    expect(catalog.length).toBeGreaterThan(0);
+
+    const catHuman = await runCli(["models", "catalog"], { runDir });
+    expect(catHuman.exitCode).toBe(0);
+    expect(catHuman.stdout).toContain("qwen2.5-coder-1.5b-instruct-q4_k_m");
+
+    // models list (empty)
+    const emptyHuman = await runCli(["models", "list"], { runDir });
+    expect(emptyHuman.exitCode).toBe(0);
+    expect(emptyHuman.stdout).toContain("No local models");
+
+    // models search
+    const searchJson = await runCli(["models", "search", "qwen", "--limit", "5", "--json"], {
+      runDir,
+    });
+    expect(searchJson.exitCode).toBe(0);
+    const hf = JSON.parse(searchJson.stdout) as Array<{ repoId: string }>;
+    expect(hf[0]?.repoId).toBe("Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF");
+
+    const searchHuman = await runCli(["models", "search", "qwen"], { runDir });
+    expect(searchHuman.exitCode).toBe(0);
+    expect(searchHuman.stdout).toContain("Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF");
+
+    // models pull <url> --sha256 <hex>
+    const pullRes = await runCli(
+      ["models", "pull", `${downloadServerUrl}/remote-q4_k_m.gguf`, "--sha256", ggufSha, "--json"],
+      { runDir },
+    );
+    expect(pullRes.exitCode).toBe(0);
+    const pulled = JSON.parse(pullRes.stdout) as { id: string; sha256: string };
+    expect(pulled.sha256).toBe(ggufSha);
+
+    // models import <path> --name <name> --copy
+    const impJson = await runCli(
+      ["models", "import", usbFile, "--name", "CLI USB Model", "--copy", "--json"],
+      { runDir },
+    );
+    expect(impJson.exitCode).toBe(0);
+    const imported = JSON.parse(impJson.stdout) as { id: string; name: string };
+    expect(imported.name).toBe("CLI USB Model");
+
+    const listJson = await runCli(["models", "list", "--json"], { runDir });
+    expect(listJson.exitCode).toBe(0);
+    expect((JSON.parse(listJson.stdout) as unknown[]).length).toBe(2);
+
+    const listHuman = await runCli(["models", "list"], { runDir });
+    expect(listHuman.exitCode).toBe(0);
+    expect(listHuman.stdout).toContain("CLI USB Model");
+
+    // models load / status / unload
+    const loadJson = await runCli(["models", "load", imported.id, "--ctx", "4096", "--json"], {
+      runDir,
+    });
+    expect(loadJson.exitCode).toBe(0);
+    const loaded = JSON.parse(loadJson.stdout) as {
+      state: string;
+      modelId: string;
+      ctxSize: number;
+    };
+    expect(loaded.state).toBe("ready");
+    expect(loaded.modelId).toBe(imported.id);
+    expect(loaded.ctxSize).toBe(4096);
+
+    const statusHuman = await runCli(["models", "status"], { runDir });
+    expect(statusHuman.exitCode).toBe(0);
+    expect(statusHuman.stdout).toContain("ready");
+    expect(statusHuman.stdout).toContain("CLI USB Model");
+
+    const unloadJson = await runCli(["models", "unload", "--json"], { runDir });
+    expect(unloadJson.exitCode).toBe(0);
+    expect((JSON.parse(unloadJson.stdout) as { state: string }).state).toBe("unloaded");
+    expect(killSpy).toHaveBeenCalled();
+
+    // providers discover
+    const discJson = await runCli(["providers", "discover", "--json"], { runDir });
+    expect(discJson.exitCode).toBe(0);
+    const discovered = JSON.parse(discJson.stdout) as Array<{ id: string; reachable: boolean }>;
+    expect(discovered.find((p) => p.id === "ollama-local")?.reachable).toBe(true);
+
+    const discHuman = await runCli(["providers", "discover"], { runDir });
+    expect(discHuman.exitCode).toBe(0);
+    expect(discHuman.stdout).toContain("ollama-local");
+
+    // Save a cloud provider via RPC and confirm `gaolda providers list` never echoes raw key
+    const rawSecret = "sk-cli-secret-4321";
+    const client = new GaoldaRpcClient(discovery);
+    await client.call("providers.save", {
+      id: "openai-main",
+      provider: "openai",
+      displayName: "OpenAI",
+      baseUrl: "https://api.openai.com",
+      defaultModel: "gpt-4o-mini",
+      apiKey: rawSecret,
+    });
+    client.close();
+
+    const provListJson = await runCli(["providers", "list", "--json"], { runDir });
+    expect(provListJson.exitCode).toBe(0);
+    expect(provListJson.stdout).not.toContain(rawSecret);
+    const provs = JSON.parse(provListJson.stdout) as Array<{
+      id: string;
+      hasApiKey: boolean;
+      keyHint: string;
+    }>;
+    expect(provs[0]?.hasApiKey).toBe(true);
+    expect(provs[0]?.keyHint).toBe("...4321");
+
+    const provListHuman = await runCli(["providers", "list"], { runDir });
+    expect(provListHuman.exitCode).toBe(0);
+    expect(provListHuman.stdout).toContain("openai-main");
+    expect(provListHuman.stdout).not.toContain(rawSecret);
+
+    // providers discover --lan <url>
+    const lanDisc = await runCli(["providers", "discover", "--lan", ollamaUrl, "--json"], {
+      runDir,
+    });
+    expect(lanDisc.exitCode).toBe(0);
+    expect(
+      (JSON.parse(lanDisc.stdout) as Array<{ baseUrl: string }>).some(
+        (p) => p.baseUrl === ollamaUrl,
+      ),
+    ).toBe(true);
+  });
+
+  it("returns exit code 1 cleanly for models/providers when daemon is not running", async () => {
+    const runDir = makeTempDir("gaolda-cli-offline-");
+    for (const argv of [
+      ["models", "catalog"],
+      ["models", "list"],
+      ["models", "status"],
+      ["providers", "discover"],
+      ["providers", "list"],
+    ]) {
+      const res = await runCli(argv, { runDir });
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain("gaolda-daemon is not running");
+    }
+  });
+
+  it("documents models and providers in --help and returns exit code 2 for invalid models/providers usage", async () => {
+    const help = await runCli(["--help"]);
+    expect(help.exitCode).toBe(0);
+    expect(help.stdout).toContain("models");
+    expect(help.stdout).toContain("providers");
+
+    const badCases: string[][] = [
+      ["models"],
+      ["models", "unknown"],
+      ["models", "search"],
+      ["models", "search", "qwen", "--limit", "0"],
+      ["models", "pull"],
+      ["models", "import"],
+      ["models", "load"],
+      ["models", "load", "m1", "--ctx", "abc"],
+      ["models", "status", "extra"],
+      ["providers"],
+      ["providers", "unknown"],
+      ["providers", "discover", "--lan"],
+      ["providers", "list", "--lan", "http://127.0.0.1:11434"],
+    ];
+
+    for (const argv of badCases) {
+      const res = await runCli(argv);
+      expect(res.exitCode, `Expected exit 2 for argv=${JSON.stringify(argv)}`).toBe(2);
+      expect(res.stderr).toContain("Usage:");
+    }
   });
 });
