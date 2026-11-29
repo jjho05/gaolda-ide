@@ -14,10 +14,9 @@
       {
         "label": "main",
         "title": "Gaolda IDE",
-        "width": 1320,
-        "height": 840,
-        "minWidth": 960,
-        "minHeight": 640,
+        "minWidth": 720,
+        "minHeight": 520,
+        "visible": false,
         "resizable": true
       }
     ],

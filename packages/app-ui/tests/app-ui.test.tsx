@@ -1,7 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
-import type { DaemonEvent } from "../src/services/daemonClient.js";
+import { type DaemonEvent, DaemonRpcClientError } from "../src/services/daemonClient.js";
 
 function makeEcoHardware(totalRamMb = 8192) {
   return {
@@ -256,8 +259,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /Modelos \(Model Hub\)/i })).toBeInTheDocument(),
     );
-    expect(screen.getByText(/^metal$/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Milestone 2/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/^metal$/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("tab", { name: /Locales \(GGUF\)/i })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Descubrir/i })).toBeInTheDocument();
     const refreshHwBtn = screen.getByRole("button", { name: /Actualizar hardware/i });
     fireEvent.click(refreshHwBtn);
     await waitFor(() =>
@@ -1266,5 +1270,973 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     expect(within(statusBar).getByText(/IDE: Hibernated/i)).toBeInTheDocument();
     expect(within(statusBar).queryByText(/IDE: Ready/i)).not.toBeInTheDocument();
+  });
+
+  it("renders Model Hub local GGUF traffic lights, blocks Red-fit load until confirmed, displays tok/s, and supports offline USB import", async () => {
+    const localModels: Array<Record<string, unknown>> = [
+      {
+        id: "qwen-1.5b",
+        name: "Qwen 2.5 Coder 1.5B",
+        repoId: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+        fileName: "qwen2.5-coder-1.5b-q4_k_m.gguf",
+        quantization: "Q4_K_M",
+        sizeBytes: 1_100_000_000,
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        localPath: "/models/qwen-1.5b.gguf",
+        source: "catalog",
+        createdAt: "2026-11-29T00:00:00.000Z",
+      },
+      {
+        id: "qwen-3b",
+        name: "Qwen 2.5 Coder 3B",
+        repoId: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+        fileName: "qwen2.5-coder-3b-q4_k_m.gguf",
+        quantization: "Q4_K_M",
+        sizeBytes: 1_900_000_000,
+        sha256: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        localPath: "/models/qwen-3b.gguf",
+        source: "catalog",
+        createdAt: "2026-11-29T00:00:00.000Z",
+      },
+      {
+        id: "qwen-32b",
+        name: "Qwen 2.5 Coder 32B",
+        repoId: "bartowski/Qwen2.5-Coder-32B-Instruct-GGUF",
+        fileName: "qwen2.5-coder-32b-q4_k_m.gguf",
+        quantization: "Q4_K_M",
+        sizeBytes: 19_851_000_000,
+        sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        localPath: "/models/qwen-32b.gguf",
+        source: "catalog",
+        createdAt: "2026-11-29T00:00:00.000Z",
+      },
+    ];
+
+    let activeModel = {
+      state: "unloaded",
+      modelId: null as string | null,
+      modelName: null as string | null,
+      port: null as number | null,
+      baseUrl: null as string | null,
+      pid: null as number | null,
+      ctxSize: null as number | null,
+      estimatedRamMb: null as number | null,
+      tokensPerSec: null as number | null,
+      lastUsedAt: null as string | null,
+    };
+
+    let runtimeStatus = {
+      installed: true,
+      binaryPath: "/runtimes/llama-server",
+      backend: "metal",
+      version: "b5000",
+      sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    };
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware(8192);
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") {
+        return { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: true };
+      }
+      if (method === "models.list") return [...localModels];
+      if (method === "models.catalog") return [];
+      if (method === "models.runtimeStatus") return runtimeStatus;
+      if (method === "models.activeStatus") return activeModel;
+      if (method === "providers.list") return [];
+      if (method === "router.getConfig") {
+        return {
+          chatModel: null,
+          agentModel: null,
+          fimModel: null,
+          contextTokenBudget: 8192,
+          chatLightMode: true,
+          autoUnloadMinutes: 10,
+          lanHosts: [],
+        };
+      }
+      if (method === "models.estimateRam") {
+        if (params?.modelId === "qwen-32b" || Number(params?.ggufBytes ?? 0) > 10_000_000_000) {
+          return {
+            ggufBytes: 19_851_000_000,
+            ctxTokens: 8192,
+            kvCacheBytes: 1_073_741_824,
+            estimatedRamBytes: 23_902_391_824,
+            estimatedRamMb: 22795,
+            freeRamBytes: 4_466_933_760,
+            freeRamMb: 4260,
+            ratio: 5.35,
+            fit: "red",
+            suggestedCtx: 8192,
+            requiresConfirmation: true,
+          };
+        }
+        if (params?.modelId === "qwen-3b") {
+          return {
+            ggufBytes: 1_900_000_000,
+            ctxTokens: 8192,
+            kvCacheBytes: 1_073_741_824,
+            estimatedRamBytes: 2_900_000_000,
+            estimatedRamMb: 2765,
+            freeRamBytes: 4_466_933_760,
+            freeRamMb: 4260,
+            ratio: 0.65,
+            fit: "yellow",
+            suggestedCtx: 8192,
+            requiresConfirmation: false,
+          };
+        }
+        return {
+          ggufBytes: 1_100_000_000,
+          ctxTokens: 8192,
+          kvCacheBytes: 1_073_741_824,
+          estimatedRamBytes: 2_338_741_824,
+          estimatedRamMb: 2230,
+          freeRamBytes: 4_466_933_760,
+          freeRamMb: 4260,
+          ratio: 0.52,
+          fit: "green",
+          suggestedCtx: null,
+          requiresConfirmation: false,
+        };
+      }
+      if (method === "models.load") {
+        const id = String(params?.id ?? params?.modelId ?? "");
+        if (id === "qwen-32b" && params?.confirmOversize !== true) {
+          throw new Error("Oversize model requires confirmOversize: true");
+        }
+        activeModel = {
+          state: "ready",
+          modelId: id,
+          modelName: id === "qwen-32b" ? "Qwen 2.5 Coder 32B" : "Qwen 2.5 Coder 1.5B",
+          port: 49901,
+          baseUrl: "http://127.0.0.1:49901",
+          pid: 8888,
+          ctxSize: 8192,
+          estimatedRamMb: id === "qwen-32b" ? 22795 : 2230,
+          tokensPerSec: 38.4,
+          lastUsedAt: "2026-11-29T00:05:00.000Z",
+        };
+        return activeModel;
+      }
+      if (method === "models.unload") {
+        activeModel = {
+          state: "unloaded",
+          modelId: null,
+          modelName: null,
+          port: null,
+          baseUrl: null,
+          pid: null,
+          ctxSize: null,
+          estimatedRamMb: null,
+          tokensPerSec: null,
+          lastUsedAt: null,
+        };
+        return activeModel;
+      }
+      if (method === "models.importLocal") {
+        const imported = {
+          id: "usb-custom-gguf",
+          name: String(params?.displayName ?? "usb-custom"),
+          repoId: null,
+          fileName: "usb-custom.gguf",
+          quantization: "Q4_K_M",
+          sizeBytes: 1_500_000_000,
+          sha256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          localPath: "/models/usb-custom.gguf",
+          source: "usb",
+          createdAt: "2026-11-29T00:10:00.000Z",
+        };
+        localModels.push(imported);
+        return imported;
+      }
+      if (method === "models.remove") {
+        const idx = localModels.findIndex((m) => m.id === params?.id);
+        if (idx >= 0) {
+          localModels.splice(idx, 1);
+          return { removed: true };
+        }
+        return { removed: false };
+      }
+      if (method === "models.importRuntime") {
+        runtimeStatus = {
+          installed: true,
+          binaryPath: "/runtimes/llama-server-usb",
+          backend: String(params?.backend ?? "metal"),
+          version: "usb",
+          sha256: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        };
+        return runtimeStatus;
+      }
+      if (method === "router.estimateTurnTokens") {
+        return {
+          mode: params?.mode === "agent" ? "agent" : "chat",
+          systemTokens: params?.mode === "agent" ? 1850 : 360,
+          toolSchemaTokens: params?.mode === "agent" ? 1920 : 0,
+          promptTokens: 32,
+          estimatedInputTokens: params?.mode === "agent" ? 3802 : 392,
+          promptCacheEnabled: params?.promptCacheEnabled !== false,
+          estimatedCacheSavingsPct: params?.promptCacheEnabled === false ? 0 : 75,
+        };
+      }
+      return {};
+    });
+
+    const pickFile = vi.fn(async () => "/Volumes/USB/usb-custom.gguf");
+
+    render(
+      <App client={{ call, onEvent: () => () => {} }} pickFile={pickFile} initialLocale="en" />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
+
+    // Open Settings -> Models (Model Hub)
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Models \(Model Hub\)/i })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Models \(Model Hub\)/i }));
+
+    // Offline Mode banner must be shown cleanly
+    await waitFor(() =>
+      expect(screen.getByText(/Offline Mode \(Fair\) active/i)).toBeInTheDocument(),
+    );
+
+    // Local models + Green/Yellow/Red traffic-light badges render
+    expect(screen.getByText("Qwen 2.5 Coder 1.5B")).toBeInTheDocument();
+    expect(screen.getByText("Qwen 2.5 Coder 3B")).toBeInTheDocument();
+    expect(screen.getByText("Qwen 2.5 Coder 32B")).toBeInTheDocument();
+    expect(screen.getByText(/Good fit/i)).toBeInTheDocument();
+    expect(screen.getByText(/Tight fit/i)).toBeInTheDocument();
+    expect(screen.getByText(/Suggested ctx ≤ 8192/i)).toBeInTheDocument();
+    expect(screen.getByText(/Exceeds RAM/i)).toBeInTheDocument();
+
+    // Load Green model directly
+    const greenCard = screen.getByTestId("gaolda-local-model-qwen-1.5b");
+    fireEvent.click(within(greenCard).getByRole("button", { name: /^Load$/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("models.load", { id: "qwen-1.5b" });
+      expect(screen.getByText(/38\.4 tok\/s/i)).toBeInTheDocument();
+    });
+
+    // Attempting to load Red-fit model MUST require explicit confirmation first
+    const redCard = screen.getByTestId("gaolda-local-model-qwen-32b");
+    fireEvent.click(within(redCard).getByRole("button", { name: /^Load$/i }));
+
+    const confirmDialog = await screen.findByRole("alertdialog");
+    expect(confirmDialog).toHaveTextContent(/22795/);
+    expect(call).not.toHaveBeenCalledWith("models.load", { id: "qwen-32b" });
+
+    fireEvent.click(within(confirmDialog).getByRole("button", { name: /Load Anyway/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("models.load", {
+        id: "qwen-32b",
+        confirmOversize: true,
+      });
+    });
+
+    // Unload active model
+    const unloadBtns = screen.getAllByRole("button", { name: /^Unload$/i });
+    const firstUnloadBtn = unloadBtns[0];
+    expect(firstUnloadBtn).toBeDefined();
+    if (firstUnloadBtn) {
+      fireEvent.click(firstUnloadBtn);
+    }
+    await waitFor(() => expect(call).toHaveBeenCalledWith("models.unload", {}));
+
+    // 100% Offline USB Import GGUF via native file picker + Import button
+    fireEvent.click(screen.getByRole("button", { name: /Browse \.gguf/i }));
+    await waitFor(() => expect(pickFile).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: /^Import GGUF$/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "models.importLocal",
+        expect.objectContaining({
+          sourcePath: "/Volumes/USB/usb-custom.gguf",
+          copyIntoManagedDir: true,
+        }),
+      );
+      expect(screen.getByText("usb-custom.gguf")).toBeInTheDocument();
+    });
+
+    // 100% Offline USB Import llama-server binary
+    const runtimeInput = screen.getByLabelText(/llama-server binary path/i);
+    fireEvent.change(runtimeInput, { target: { value: "/Volumes/USB/llama-server" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Import Runtime$/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        "models.importRuntime",
+        expect.objectContaining({ sourcePath: "/Volumes/USB/llama-server" }),
+      ),
+    );
+
+    // Delete a local model cleanly
+    const targetDeleteCard = screen.getByTestId("gaolda-local-model-qwen-3b");
+    fireEvent.click(within(targetDeleteCard).getByRole("button", { name: /^Delete$/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("models.remove", { id: "qwen-3b", deleteFile: true });
+      expect(screen.queryByTestId("gaolda-local-model-qwen-3b")).not.toBeInTheDocument();
+    });
+  });
+
+  it("streams live download progress + cancel, enforces Offline Mode on HF/Cloud, discovers Ollama/LM Studio, and never echoes Cloud API keys", async () => {
+    const busListeners = new Set<(event: DaemonEvent) => void>();
+    const emitBus = (event: DaemonEvent) => {
+      for (const listener of busListeners) {
+        listener(event);
+      }
+    };
+    let offline = false;
+    const providers: Array<Record<string, unknown>> = [];
+    let rejectCatalogDownload!: (reason: unknown) => void;
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware(16384);
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") {
+        return { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: offline };
+      }
+      if (method === "settings.set") {
+        if (typeof params?.offlineMode === "boolean") offline = params.offlineMode;
+        return { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: offline };
+      }
+      if (method === "models.list") return [];
+      if (method === "models.catalog") {
+        return [
+          {
+            id: "qwen2.5-coder-1.5b-instruct-q4_k_m",
+            name: "Qwen2.5-Coder 1.5B Instruct (Q4_K_M)",
+            repoId: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+            fileName: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+            quantization: "Q4_K_M",
+            parameterLabel: "1.5B",
+            sizeBytes: 1_120_000_000,
+            sha256: "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046",
+            downloadUrl:
+              "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+            minProfile: "eco",
+            defaultCtx: 8192,
+            supportsFim: true,
+            description: "Ultra-light coding model.",
+          },
+        ];
+      }
+      if (method === "models.runtimeStatus") {
+        return {
+          installed: false,
+          binaryPath: null,
+          backend: "metal",
+          version: null,
+          sha256: null,
+        };
+      }
+      if (method === "models.activeStatus") {
+        return {
+          state: "unloaded",
+          modelId: null,
+          modelName: null,
+          port: null,
+          baseUrl: null,
+          pid: null,
+          ctxSize: null,
+          estimatedRamMb: null,
+          tokensPerSec: null,
+          lastUsedAt: null,
+        };
+      }
+      if (method === "models.estimateRam") {
+        return {
+          ggufBytes: 1_120_000_000,
+          ctxTokens: 8192,
+          kvCacheBytes: 1_073_741_824,
+          estimatedRamBytes: 2_361_741_824,
+          estimatedRamMb: 2252,
+          freeRamBytes: 8_933_867_520,
+          freeRamMb: 8520,
+          ratio: 0.26,
+          fit: "green",
+          suggestedCtx: null,
+          requiresConfirmation: false,
+        };
+      }
+      if (method === "models.download") {
+        return new Promise((_resolve, reject) => {
+          rejectCatalogDownload = reject;
+        });
+      }
+      if (method === "models.cancelDownload") {
+        return { cancelled: true };
+      }
+      if (method === "models.searchHf") {
+        return [
+          {
+            repoId: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+            modelName: "Qwen2.5-Coder-3B-Instruct-GGUF",
+            fileName: "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+            quantization: "Q4_K_M",
+            sizeBytes: 2_100_000_000,
+            downloadUrl:
+              "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+            downloads: 5000,
+            likes: 120,
+          },
+        ];
+      }
+      if (method === "providers.discover") {
+        return [
+          {
+            id: "ollama-local",
+            kind: "ollama",
+            scope: "local",
+            baseUrl: "http://127.0.0.1:11434",
+            reachable: true,
+            models: ["qwen2.5-coder:7b"],
+            latencyMs: 4.5,
+          },
+          {
+            id: "lmstudio-local",
+            kind: "lmstudio",
+            scope: "local",
+            baseUrl: "http://127.0.0.1:1234",
+            reachable: false,
+            models: [],
+            latencyMs: null,
+          },
+        ];
+      }
+      if (method === "providers.list") return [...providers];
+      if (method === "providers.save") {
+        const saved = {
+          id: String(params?.id ?? "anthropic-main"),
+          provider: params?.provider ?? "anthropic",
+          displayName: String(params?.displayName ?? "Anthropic"),
+          baseUrl: String(params?.baseUrl ?? "https://api.anthropic.com"),
+          defaultModel: String(params?.defaultModel ?? "claude-sonnet-4-20250514"),
+          hasApiKey: typeof params?.apiKey === "string" && params.apiKey.length > 0,
+          keyHint:
+            typeof params?.apiKey === "string" && params.apiKey.length > 4
+              ? `...${params.apiKey.slice(-4)}`
+              : null,
+          promptCacheEnabled: Boolean(params?.promptCacheEnabled ?? true),
+          enabled: Boolean(params?.enabled ?? true),
+          updatedAt: "2026-11-29T00:00:00.000Z",
+        };
+        providers.push(saved);
+        return saved;
+      }
+      if (method === "providers.test") {
+        return { ok: true, latencyMs: 42.1, error: null };
+      }
+      if (method === "providers.deleteKey") {
+        providers.length = 0;
+        return { deleted: true };
+      }
+      if (method === "router.getConfig" || method === "router.setConfig") {
+        return {
+          chatModel: params?.chatModel ?? null,
+          agentModel: params?.agentModel ?? null,
+          fimModel: params?.fimModel ?? null,
+          contextTokenBudget: params?.contextTokenBudget ?? 8192,
+          chatLightMode: params?.chatLightMode ?? true,
+          autoUnloadMinutes: params?.autoUnloadMinutes ?? 10,
+          lanHosts: params?.lanHosts ?? [],
+        };
+      }
+      if (method === "router.estimateTurnTokens") {
+        return {
+          mode: params?.mode === "agent" ? "agent" : "chat",
+          systemTokens: params?.mode === "agent" ? 1850 : 360,
+          toolSchemaTokens: params?.mode === "agent" ? 1920 : 0,
+          promptTokens: 32,
+          estimatedInputTokens: params?.mode === "agent" ? 3802 : 392,
+          promptCacheEnabled: params?.promptCacheEnabled !== false,
+          estimatedCacheSavingsPct: params?.promptCacheEnabled === false ? 0 : 75,
+        };
+      }
+      return {};
+    });
+
+    render(
+      <App
+        client={{
+          call,
+          onEvent: (cb) => {
+            busListeners.add(cb);
+            return () => {
+              busListeners.delete(cb);
+            };
+          },
+        }}
+        initialLocale="en"
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 16 GB$/i })).toBeInTheDocument(),
+    );
+
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Models \(Model Hub\)/i })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Models \(Model Hub\)/i }));
+
+    // 1. Discover (Catalog & HF) tab: live download progress + cancel + HF search
+    fireEvent.click(screen.getByRole("tab", { name: /Discover/i }));
+    await waitFor(() =>
+      expect(screen.getByText("Qwen2.5-Coder 1.5B Instruct (Q4_K_M)")).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Download$/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        "models.download",
+        expect.objectContaining({ catalogId: "qwen2.5-coder-1.5b-instruct-q4_k_m" }),
+      ),
+    );
+    const dlParams = call.mock.calls.find(([m]) => m === "models.download")?.[1] as
+      | { downloadId?: string }
+      | undefined;
+    const downloadId = dlParams?.downloadId ?? "dl-test";
+
+    act(() => {
+      emitBus({
+        method: "models.downloadProgress",
+        params: {
+          downloadId,
+          target: "model",
+          fileName: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+          receivedBytes: 560_000_000,
+          totalBytes: 1_120_000_000,
+          percent: 50,
+          state: "downloading",
+          error: null,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Cancel Download/i }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("models.cancelDownload", { downloadId }));
+    await act(async () => {
+      rejectCatalogDownload(
+        new DaemonRpcClientError(
+          'Download cancelled for "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"',
+          {
+            code: -32603,
+            data: { code: "DOWNLOAD_CANCELLED" },
+          },
+        ),
+      );
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText(/Cancelled/i)).toBeInTheDocument();
+
+    // HF Search
+    fireEvent.change(screen.getByLabelText(/Search Hugging Face GGUF/i), {
+      target: { value: "qwen" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Search Hugging Face/i }));
+    await waitFor(() =>
+      expect(screen.getByText("qwen2.5-coder-3b-instruct-q4_k_m.gguf")).toBeInTheDocument(),
+    );
+
+    // 2. External Local / LAN tab (Ollama & LM Studio)
+    fireEvent.click(screen.getByRole("tab", { name: /Ollama \/ LM Studio/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Auto-Discover/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("providers.discover", expect.anything());
+      expect(screen.getByText("qwen2.5-coder:7b")).toBeInTheDocument();
+    });
+
+    // 3. Cloud APIs (Keychain) + Cache & Token Budget tab
+    fireEvent.click(screen.getByRole("tab", { name: /Cloud APIs/i }));
+    const rawSecret = "sk-ant-super-secret-value-9876";
+    const keyInput = screen.getByLabelText(/API Key \(OS Keychain\)/i) as HTMLInputElement;
+    expect(keyInput.type).toBe("password");
+    fireEvent.change(keyInput, { target: { value: rawSecret } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Provider/i }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "providers.save",
+        expect.objectContaining({ apiKey: rawSecret }),
+      );
+      expect(screen.getByText(/\.\.\.9876/)).toBeInTheDocument();
+    });
+
+    // Raw API key MUST NEVER be echoed anywhere in DOM or input after save
+    expect(document.body.textContent ?? "").not.toContain(rawSecret);
+    expect(keyInput.value).toBe("");
+
+    // Test Connection & Delete Key
+    fireEvent.click(screen.getByRole("button", { name: /Test Connection/i }));
+    await waitFor(() => expect(screen.getByText(/42\.1 ms/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Delete Key/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith(
+        "providers.deleteKey",
+        expect.objectContaining({ id: "anthropic-main" }),
+      ),
+    );
+
+    // Token budget Chat Ligero vs Agent comparison renders
+    expect(screen.getByText(/392/)).toBeInTheDocument();
+    expect(screen.getByText(/3802/)).toBeInTheDocument();
+
+    // 4. Enable Offline Mode -> Discover HF & Download are blocked cleanly
+    fireEvent.click(screen.getByRole("button", { name: /Privacy & Offline/i }));
+    fireEvent.click(screen.getByRole("switch", { name: /Offline Mode/i }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("settings.set", { offlineMode: true }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Models \(Model Hub\)/i }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Discover/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("tab", { name: /Discover/i }));
+    expect(screen.getAllByText(/Offline Mode \(Fair\) active/i).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("button", { name: /Search Hugging Face/i })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Download$/i })).toBeDisabled());
+  });
+
+  it("uses fluid responsive CSS tokens (clamp, minmax, @container, auto-fit, and narrow breakpoints) in gaolda-tokens.css", () => {
+    const cssPath = path.resolve(
+      path.dirname(new URL(import.meta.url).pathname),
+      "../src/styles/gaolda-tokens.css",
+    );
+    const css = fs.readFileSync(cssPath, "utf8");
+    expect(css).toMatch(/clamp\(/);
+    expect(css).toMatch(/minmax\(/);
+    expect(css).toMatch(/@container/);
+    expect(css).toMatch(/repeat\(\s*auto-fit\s*,\s*minmax\(min\(100%,/);
+    expect(css).toMatch(/@media\s*\(\s*max-width:\s*1120px\s*\)/);
+    expect(css).toMatch(/@media\s*\(\s*max-width:\s*860px\s*\)/);
+  });
+
+  it("regression (Fix Round 1): preserves unsaved Hybrid Router edits across Prompt Caching toggles and hardware refreshes without duplicate RPCs, and handles DOWNLOAD_CANCELLED cleanly on runtime install", async () => {
+    let hardwareFreeRamMb = 4200;
+    let totalRamMb = 8192;
+    const rpcCounts = new Map<string, number>();
+    let rejectRuntimeInstall!: (reason: unknown) => void;
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      rpcCounts.set(method, (rpcCounts.get(method) ?? 0) + 1);
+      if (method === "hardware.snapshot") {
+        return {
+          ...makeEcoHardware(totalRamMb),
+          freeRamMb: hardwareFreeRamMb,
+        };
+      }
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") {
+        return { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: false };
+      }
+      if (method === "models.list") return [];
+      if (method === "models.catalog") {
+        return [
+          {
+            id: "qwen2.5-coder-1.5b-instruct-q4_k_m",
+            name: "Qwen2.5-Coder 1.5B Instruct (Q4_K_M)",
+            repoId: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+            fileName: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+            quantization: "Q4_K_M",
+            parameterLabel: "1.5B",
+            sizeBytes: 1_120_000_000,
+            sha256: "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046",
+            downloadUrl:
+              "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+            minProfile: "eco",
+            defaultCtx: 8192,
+            supportsFim: true,
+            description: "Ultra-light coding model.",
+          },
+        ];
+      }
+      if (method === "models.runtimeStatus") {
+        return {
+          installed: false,
+          binaryPath: null,
+          backend: "metal",
+          version: null,
+          sha256: null,
+        };
+      }
+      if (method === "models.activeStatus") {
+        return {
+          state: "unloaded",
+          modelId: null,
+          modelName: null,
+          port: null,
+          baseUrl: null,
+          pid: null,
+          ctxSize: null,
+          estimatedRamMb: null,
+          tokensPerSec: null,
+          lastUsedAt: null,
+        };
+      }
+      if (method === "models.estimateRam") {
+        return {
+          ggufBytes: 1_120_000_000,
+          ctxTokens: Number(params?.ctxTokens ?? 8192),
+          kvCacheBytes: 1_073_741_824,
+          estimatedRamBytes: 2_361_741_824,
+          estimatedRamMb: 2252,
+          freeRamBytes: hardwareFreeRamMb * 1024 * 1024,
+          freeRamMb: hardwareFreeRamMb,
+          ratio: 2252 / hardwareFreeRamMb,
+          fit: "green",
+          suggestedCtx: null,
+          requiresConfirmation: false,
+        };
+      }
+      if (method === "providers.list") return [];
+      if (method === "router.getConfig") {
+        return {
+          chatModel: null,
+          agentModel: null,
+          fimModel: null,
+          contextTokenBudget: 8192,
+          chatLightMode: true,
+          autoUnloadMinutes: 10,
+          lanHosts: [],
+        };
+      }
+      if (method === "router.estimateTurnTokens") {
+        return {
+          mode: params?.mode === "agent" ? "agent" : "chat",
+          systemTokens: params?.mode === "agent" ? 1850 : 360,
+          toolSchemaTokens: params?.mode === "agent" ? 1920 : 0,
+          promptTokens: 32,
+          estimatedInputTokens: params?.mode === "agent" ? 3802 : 392,
+          promptCacheEnabled: params?.promptCacheEnabled !== false,
+          estimatedCacheSavingsPct: params?.promptCacheEnabled === false ? 0 : 75,
+        };
+      }
+      if (method === "models.installRuntime") {
+        return new Promise((_resolve, reject) => {
+          rejectRuntimeInstall = reject;
+        });
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} initialLocale="en" />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
+
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Models \(Model Hub\)/i })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Models \(Model Hub\)/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Cloud APIs/i })).toBeInTheDocument();
+      expect(rpcCounts.get("router.getConfig")).toBe(1);
+      expect(rpcCounts.get("models.list")).toBe(1);
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Cloud APIs/i }));
+
+    const chatInput = screen.getByLabelText(/Light Chat model/i) as HTMLInputElement;
+    const agentInput = screen.getByLabelText(/Agent model \(DSH\)/i) as HTMLInputElement;
+    const ctxSelect = screen.getByLabelText(/Context budget \(tokens\)/i) as HTMLSelectElement;
+    const unloadInput = screen.getByLabelText(/Idle auto-unload/i) as HTMLInputElement;
+
+    fireEvent.change(chatInput, { target: { value: "anthropic:claude-sonnet-4-20250514" } });
+    fireEvent.change(agentInput, { target: { value: "llama-server:qwen-7b" } });
+    fireEvent.change(ctxSelect, { target: { value: "16384" } });
+    fireEvent.change(unloadInput, { target: { value: "25" } });
+
+    const baselineTokenCalls = rpcCounts.get("router.estimateTurnTokens") ?? 0;
+    const baselineListCalls = rpcCounts.get("models.list") ?? 0;
+    const baselineRouterCalls = rpcCounts.get("router.getConfig") ?? 0;
+
+    // 1. Toggle Prompt Caching checkbox -> must NOT reset Hybrid Router edits or re-fetch all 6 RPCs
+    const promptCacheCheckbox = screen.getByLabelText(/Enable Prompt Caching/i) as HTMLInputElement;
+    fireEvent.click(promptCacheCheckbox);
+
+    await waitFor(() => {
+      expect(rpcCounts.get("router.estimateTurnTokens")).toBe(baselineTokenCalls + 2);
+    });
+    expect(rpcCounts.get("models.list")).toBe(baselineListCalls);
+    expect(rpcCounts.get("router.getConfig")).toBe(baselineRouterCalls);
+    expect(chatInput.value).toBe("anthropic:claude-sonnet-4-20250514");
+    expect(agentInput.value).toBe("llama-server:qwen-7b");
+    expect(ctxSelect.value).toBe("16384");
+    expect(unloadInput.value).toBe("25");
+
+    // 2. Refresh Hardware -> hardware prop changes; must recompute estimates ONLY without wiping edits
+    totalRamMb = 16384;
+    hardwareFreeRamMb = 10240;
+    const baselineEstimateRamCalls = rpcCounts.get("models.estimateRam") ?? 0;
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Hardware/i }));
+
+    await waitFor(() => {
+      expect(rpcCounts.get("models.estimateRam")).toBeGreaterThan(baselineEstimateRamCalls);
+    });
+    expect(rpcCounts.get("models.list")).toBe(baselineListCalls);
+    expect(rpcCounts.get("router.getConfig")).toBe(baselineRouterCalls);
+    expect(chatInput.value).toBe("anthropic:claude-sonnet-4-20250514");
+    expect(agentInput.value).toBe("llama-server:qwen-7b");
+    expect(ctxSelect.value).toBe("16384");
+    expect(unloadInput.value).toBe("25");
+
+    // 3. Cancel runtime install rejecting with DOWNLOAD_CANCELLED must NOT display role="alert"
+    fireEvent.click(screen.getByRole("tab", { name: /Local \(GGUF\)/i }));
+    fireEvent.change(screen.getByLabelText(/Verified runtime download URL/i), {
+      target: { value: "https://example.com/llama-server" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Download Runtime/i }));
+
+    await waitFor(() => expect(rpcCounts.get("models.installRuntime")).toBe(1));
+    await act(async () => {
+      rejectRuntimeInstall(
+        new DaemonRpcClientError('Download cancelled for "llama-server"', {
+          code: -32603,
+          data: { code: "DOWNLOAD_CANCELLED" },
+        }),
+      );
+    });
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText(/Cancelled/i)).toBeInTheDocument();
+  });
+
+  it("regression (Fix Round 1): default App daemon client enables WebSocket streaming with Sec-WebSocket-Protocol", async () => {
+    const token = "a".repeat(64);
+    let wsUrl = "";
+    let wsProtocols: string | string[] | undefined;
+
+    class AppMockWebSocket {
+      readyState = 1;
+      constructor(url: string, protocols?: string | string[]) {
+        wsUrl = url;
+        wsProtocols = protocols;
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    const previousTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_daemon_connection") {
+          return { pid: 5050, host: "127.0.0.1", port: 49333, token };
+        }
+        return null;
+      },
+    };
+    vi.stubGlobal("WebSocket", AppMockWebSocket);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+        let result: unknown = {};
+        if (body.method === "hardware.snapshot") result = makeEcoHardware();
+        if (body.method === "projects.list") result = [];
+        if (body.method === "ide.status") result = { state: "hibernated", url: null };
+        if (body.method === "settings.get") {
+          result = { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: false };
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    try {
+      const { unmount } = render(<App initialLocale="en" />);
+      await waitFor(() => {
+        expect(wsUrl).toBe("ws://127.0.0.1:49333/ws");
+      });
+      expect(wsUrl).not.toContain(token);
+      expect(wsProtocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${token}`]);
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+      win.__TAURI_INTERNALS__ = previousTauri;
+    }
+  });
+
+  it("regression (Fix Round 2): opens /ws cleanly when <App /> mounts inside React <StrictMode>", async () => {
+    const token = "b".repeat(64);
+    const wsConnections: Array<{ url: string; protocols: string | string[] | undefined }> = [];
+
+    class StrictAppMockWs {
+      readyState = 1;
+      constructor(url: string, protocols?: string | string[]) {
+        wsConnections.push({ url, protocols });
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    const previousTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_daemon_connection") {
+          // Ensure resolution finishes after React StrictMode cleanup + remount cycle
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return { pid: 5051, host: "127.0.0.1", port: 49334, token };
+        }
+        return null;
+      },
+    };
+    vi.stubGlobal("WebSocket", StrictAppMockWs);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+        let result: unknown = {};
+        if (body.method === "hardware.snapshot") result = makeEcoHardware();
+        if (body.method === "projects.list") result = [];
+        if (body.method === "ide.status") result = { state: "hibernated", url: null };
+        if (body.method === "settings.get") {
+          result = { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: false };
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    try {
+      const { unmount } = render(
+        <StrictMode>
+          <App initialLocale="en" />
+        </StrictMode>,
+      );
+      await waitFor(() => {
+        expect(wsConnections.length).toBeGreaterThanOrEqual(1);
+      });
+      const last = wsConnections.at(-1);
+      expect(last?.url).toBe("ws://127.0.0.1:49334/ws");
+      expect(last?.protocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${token}`]);
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+      win.__TAURI_INTERNALS__ = previousTauri;
+    }
   });
 });

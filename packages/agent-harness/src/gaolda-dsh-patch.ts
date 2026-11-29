@@ -37,10 +37,54 @@ export const GAOLDA_DISABLED_DSH_PLUGINS = [
 
 export const DSH_WELCOME_NOTICE_VERSION = "2026-09-28.1";
 
+const POSIX_ENV_VAR_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Guard YAML and URL values against control-character injection.
+const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
+const IPV4_LOOPBACK_REGEX =
+  /^127\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_MAPPED_LOOPBACK_HEX_REGEX = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
+const SAFE_YAML_KEY_REGEX = /^[A-Za-z0-9_.-]+$/;
+
+export type DshWireApi =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai";
+
+export interface DshProviderModelEntry {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: Array<"text" | "image">;
+}
+
+/**
+ * Secret-free provider route declaration consumed by `@deepseek-ai/dsh-llm-pi-ai`.
+ * Cloud API keys MUST be passed exclusively via `apiKeyEnv` + child process environment variables.
+ */
+export interface DshProviderRoute {
+  id: string;
+  displayName?: string;
+  api?: DshWireApi;
+  baseUrl: string;
+  apiKeyEnv?: string;
+  cacheRetention?: "none" | "short" | "long";
+  defaultContextWindow?: number;
+  defaultMaxTokens?: number;
+  headers?: Record<string, string>;
+  models: DshProviderModelEntry[];
+}
+
+export interface DshDefaultAgentModel {
+  provider: string;
+  model: string;
+}
+
 export interface GaoldaDshPatchOptions {
   /** Absolute path to the compiled `@gaolda/agent-harness` bridge plugin (`dist/gaolda-plugin.js`). */
   gaoldaPluginPath: string;
-  /** Whether Modo Feria 100% Offline is active (disables outbound HTTP fetch tool too). */
+  /** Whether Modo Feria 100% Offline is active (disables outbound HTTP fetch tool and non-loopback routes). */
   offlineMode?: boolean;
   /** Active Gaolda theme (`gaolda-dark` | `gaolda-light`) mapped onto DSH's `ui-theme`. */
   theme?: "gaolda-dark" | "gaolda-light";
@@ -48,13 +92,165 @@ export interface GaoldaDshPatchOptions {
   locale?: "es" | "en";
   /** Target OS platform used to prune unused shell tool schemas (defaults to `process.platform`). */
   platform?: NodeJS.Platform;
+  /** Secret-free provider routes written into `@deepseek-ai/dsh-llm-pi-ai` (`id: llm-pi-ai`). */
+  providerRoutes?: readonly DshProviderRoute[];
+  /** Optional default provider/model selection applied to `agent-default-model`. */
+  defaultAgentModel?: DshDefaultAgentModel;
+}
+
+function isLoopbackUrlString(rawUrl: string): boolean {
+  if (CONTROL_CHAR_REGEX.test(rawUrl)) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  const host = parsed.hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "")
+    .toLowerCase();
+  return (
+    host === "localhost" ||
+    host === "::1" ||
+    host === "::ffff:127.0.0.1" ||
+    IPV4_LOOPBACK_REGEX.test(host) ||
+    IPV6_MAPPED_LOOPBACK_HEX_REGEX.test(host)
+  );
+}
+
+function assertSafeScalar(value: string, label: string): string {
+  if (typeof value !== "string" || value.length === 0 || CONTROL_CHAR_REGEX.test(value)) {
+    throw new RangeError(`${label} must be a non-empty string without control characters`);
+  }
+  return value;
+}
+
+function formatYamlKey(key: string, label: string): string {
+  assertSafeScalar(key, label);
+  return SAFE_YAML_KEY_REGEX.test(key) ? key : JSON.stringify(key);
+}
+
+function validateRouteUrl(rawUrl: string, routeId: string): string {
+  assertSafeScalar(rawUrl, `providerRoutes[${routeId}].baseUrl`);
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch (err) {
+    throw new RangeError(`Invalid baseUrl for provider route "${routeId}"`, { cause: err });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new RangeError(`Unsupported scheme "${parsed.protocol}" in provider route "${routeId}"`);
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new RangeError(`Embedded credentials are not allowed in provider route "${routeId}"`);
+  }
+  return rawUrl;
+}
+
+/**
+ * Validates and filters provider routes, enforcing strict Modo Feria loopback isolation
+ * whenever `offlineMode` is active.
+ */
+export function filterDshProviderRoutes(
+  routes: readonly DshProviderRoute[] | undefined,
+  offlineMode: boolean,
+): DshProviderRoute[] {
+  if (!routes || routes.length === 0) {
+    return [];
+  }
+
+  const out: DshProviderRoute[] = [];
+  for (const route of routes) {
+    assertSafeScalar(route.id, "providerRoute.id");
+    validateRouteUrl(route.baseUrl, route.id);
+    if (route.apiKeyEnv !== undefined && !POSIX_ENV_VAR_REGEX.test(route.apiKeyEnv)) {
+      throw new RangeError(
+        `providerRoute "${route.id}" apiKeyEnv must be a POSIX env var name, received "${route.apiKeyEnv}"`,
+      );
+    }
+    if (offlineMode && !isLoopbackUrlString(route.baseUrl)) {
+      continue;
+    }
+    out.push(route);
+  }
+  return out;
+}
+
+function appendProviderRoutesYaml(lines: string[], routes: readonly DshProviderRoute[]): void {
+  if (routes.length === 0) {
+    return;
+  }
+
+  lines.push("- id: llm-pi-ai", "  config:", "    providers:");
+  for (const route of routes) {
+    lines.push(`      ${formatYamlKey(route.id, "providerRoute.id")}:`);
+    if (route.displayName !== undefined) {
+      lines.push(
+        `        displayName: ${JSON.stringify(assertSafeScalar(route.displayName, "displayName"))}`,
+      );
+    }
+    if (route.api !== undefined) {
+      lines.push(`        api: ${JSON.stringify(assertSafeScalar(route.api, "api"))}`);
+    }
+    lines.push(`        baseURL: ${JSON.stringify(route.baseUrl)}`);
+    if (route.apiKeyEnv !== undefined) {
+      lines.push(`        apiKeyEnv: ${JSON.stringify(route.apiKeyEnv)}`);
+    }
+    if (route.cacheRetention !== undefined) {
+      lines.push(`        cacheRetention: ${JSON.stringify(route.cacheRetention)}`);
+    }
+    if (route.defaultContextWindow !== undefined) {
+      lines.push(`        defaultContextWindow: ${Math.trunc(route.defaultContextWindow)}`);
+    }
+    if (route.defaultMaxTokens !== undefined) {
+      lines.push(`        defaultMaxTokens: ${Math.trunc(route.defaultMaxTokens)}`);
+    }
+    if (route.headers && Object.keys(route.headers).length > 0) {
+      lines.push("        headers:");
+      for (const [headerName, headerValue] of Object.entries(route.headers)) {
+        lines.push(
+          `          ${formatYamlKey(headerName, "headerName")}: ${JSON.stringify(assertSafeScalar(headerValue, `header[${headerName}]`))}`,
+        );
+      }
+    }
+    if (route.models.length > 0) {
+      lines.push("        models:");
+      for (const model of route.models) {
+        lines.push(`          - id: ${JSON.stringify(assertSafeScalar(model.id, "model.id"))}`);
+        if (model.name !== undefined) {
+          lines.push(
+            `            name: ${JSON.stringify(assertSafeScalar(model.name, "model.name"))}`,
+          );
+        }
+        if (model.contextWindow !== undefined) {
+          lines.push(`            contextWindow: ${Math.trunc(model.contextWindow)}`);
+        }
+        if (model.maxTokens !== undefined) {
+          lines.push(`            maxTokens: ${Math.trunc(model.maxTokens)}`);
+        }
+        if (model.input && model.input.length > 0) {
+          lines.push(
+            `            input: [${model.input.map((v) => JSON.stringify(v)).join(", ")}]`,
+          );
+        }
+      }
+    }
+  }
+  lines.push("");
 }
 
 /**
  * Builds the Cordis patch YAML overlay passed to `dsh --profile web --patch <file>`.
  * Disables every telemetry/analytics/account/official-brand/office/recommendation plugin,
  * trims unused shell/meta tool schemas to prevent first-turn token bloat, locks DSH's
- * theme/locale/onboarding to Gaolda's native shell, and inserts Gaolda's P2 bridge plugin.
+ * theme/locale/onboarding to Gaolda's native shell, mounts secret-free `@deepseek-ai/dsh-llm-pi-ai`
+ * provider routes (`apiKeyEnv` only), and inserts Gaolda's P2 bridge plugin.
  */
 export function buildGaoldaDshPatchYaml(opts: GaoldaDshPatchOptions): string {
   const disabledIds: string[] = [...GAOLDA_DISABLED_DSH_PLUGINS];
@@ -70,6 +266,7 @@ export function buildGaoldaDshPatchYaml(opts: GaoldaDshPatchOptions): string {
 
   const dshThemePref = opts.theme === "gaolda-light" ? "light" : "dark";
   const dshLocalePref = opts.locale === "en" ? "en" : "es";
+  const effectiveRoutes = filterDshProviderRoutes(opts.providerRoutes, opts.offlineMode === true);
 
   const lines: string[] = [
     "# Auto-generated by @gaolda/agent-harness — Gaolda zero-telemetry P2 overlay over DeepSeek Harness (MIT)",
@@ -95,6 +292,29 @@ export function buildGaoldaDshPatchYaml(opts: GaoldaDshPatchOptions): string {
     "    credentialOnboarding: false",
     "",
   ];
+
+  appendProviderRoutesYaml(lines, effectiveRoutes);
+
+  if (opts.defaultAgentModel) {
+    const allowedDefault =
+      !opts.offlineMode || effectiveRoutes.some((r) => r.id === opts.defaultAgentModel?.provider);
+    const fallbackRoute = effectiveRoutes[0];
+    const resolvedDefault = allowedDefault
+      ? opts.defaultAgentModel
+      : fallbackRoute?.models[0]
+        ? { provider: fallbackRoute.id, model: fallbackRoute.models[0].id }
+        : null;
+
+    if (resolvedDefault) {
+      lines.push(
+        "- id: agent-default-model",
+        "  config:",
+        `    provider: ${JSON.stringify(assertSafeScalar(resolvedDefault.provider, "defaultAgentModel.provider"))}`,
+        `    model: ${JSON.stringify(assertSafeScalar(resolvedDefault.model, "defaultAgentModel.model"))}`,
+        "",
+      );
+    }
+  }
 
   for (const id of disabledIds) {
     lines.push(`- id: ${id}`, "  disabled: true");

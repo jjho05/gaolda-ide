@@ -113,6 +113,9 @@ importers:
       '@gaolda/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@gaolda/model-hub':
+        specifier: workspace:*
+        version: link:../model-hub
       '@gaolda/theia-ide':
         specifier: workspace:*
         version: link:../theia-ide
@@ -132,6 +135,12 @@ importers:
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.2
+
+  packages/model-hub:
+    dependencies:
+      '@gaolda/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
   packages/theia-ide:
     dependencies:

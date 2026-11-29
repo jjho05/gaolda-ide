@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -12,7 +12,12 @@ import {
   type ThemeId,
   normalizeRepoPath,
 } from "@gaolda/contracts";
-import { writeGaoldaDshPatchFile } from "./gaolda-dsh-patch.js";
+import {
+  type DshDefaultAgentModel,
+  type DshProviderRoute,
+  filterDshProviderRoutes,
+  writeGaoldaDshPatchFile,
+} from "./gaolda-dsh-patch.js";
 import {
   type LoopbackGatewayHandle,
   exchangeDshLaunchToken,
@@ -23,6 +28,7 @@ const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
 const DEFAULT_STOP_GRACE_MS = 1_500;
 const POST_SIGKILL_FAILSAFE_MS = 1_000;
 const DSH_URL_REGEX = /http:\/\/127\.0\.0\.1:(\d+)(?:\/[^\s]*)?/;
+const POSIX_ENV_VAR_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type AgentHostState = AgentHostStatus["state"];
 
@@ -41,6 +47,18 @@ export interface EnsureAgentHostOptions {
   locale?: Locale;
   theme?: ThemeId;
   offlineMode?: boolean;
+  providerRoutes?: readonly DshProviderRoute[];
+  providerEnvSecrets?: Readonly<Record<string, string>>;
+  providerEnv?: Readonly<Record<string, string>>;
+  defaultAgentModel?: DshDefaultAgentModel | null;
+}
+
+export interface ReconfigureAgentProvidersOptions {
+  offlineMode?: boolean;
+  providerRoutes?: readonly DshProviderRoute[];
+  providerEnvSecrets?: Readonly<Record<string, string>>;
+  providerEnv?: Readonly<Record<string, string>>;
+  defaultAgentModel?: DshDefaultAgentModel | null;
 }
 
 export interface AgentHostController {
@@ -64,6 +82,10 @@ export interface LazyAgentHostControllerOptions {
   theme?: ThemeId;
   locale?: Locale;
   offlineMode?: boolean;
+  providerRoutes?: readonly DshProviderRoute[];
+  providerEnvSecrets?: Readonly<Record<string, string>>;
+  providerEnv?: Readonly<Record<string, string>>;
+  defaultAgentModel?: DshDefaultAgentModel;
 }
 
 interface ManagedProcess {
@@ -78,9 +100,96 @@ interface ManagedProcess {
 interface ActiveBoot {
   epoch: number;
   workspacePath: string;
+  configFingerprint: string;
   promise: Promise<AgentHostStatus>;
   aborted: boolean;
   resolveAborted: () => void;
+}
+
+export interface BuildDshChildProcessEnvOptions {
+  baseEnv?: Readonly<Record<string, string | undefined>>;
+  dshHomeDir: string;
+  embedSecret: string;
+  theme: ThemeId;
+  locale: Locale;
+  offlineMode: boolean;
+  providerRoutes?: readonly DshProviderRoute[];
+  providerEnvSecrets?: Readonly<Record<string, string>>;
+  providerEnv?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Builds the isolated child process environment for `dsh`, injecting secret-referenced
+ * `GAOLDA_KEY_*` variables strictly into process `env` (never YAML) and scrubbing cloud
+ * API keys whenever `offlineMode` is active.
+ */
+export function buildDshChildProcessEnv(
+  opts: BuildDshChildProcessEnvOptions,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...(opts.baseEnv ?? process.env) };
+  const activeRoutes = filterDshProviderRoutes(opts.providerRoutes, opts.offlineMode);
+  const activeApiKeyEnvs = new Set<string>(
+    activeRoutes
+      .map((route) => route.apiKeyEnv)
+      .filter((name): name is string => typeof name === "string" && POSIX_ENV_VAR_REGEX.test(name)),
+  );
+
+  // Never leave stale or cloud GAOLDA_KEY_* secrets in DSH env offline or when routes are replaced.
+  if (opts.offlineMode || opts.providerRoutes !== undefined) {
+    for (const key of Object.keys(env)) {
+      if (key.startsWith("GAOLDA_KEY_") && !activeApiKeyEnvs.has(key)) {
+        delete env[key];
+      }
+    }
+  }
+
+  const combinedSecrets: Record<string, string> = {
+    ...(opts.providerEnv ?? {}),
+    ...(opts.providerEnvSecrets ?? {}),
+  };
+
+  for (const [key, value] of Object.entries(combinedSecrets)) {
+    if (!POSIX_ENV_VAR_REGEX.test(key) || typeof value !== "string" || value.length === 0) {
+      continue;
+    }
+    if (opts.offlineMode && !activeApiKeyEnvs.has(key)) {
+      continue;
+    }
+    if (
+      opts.providerRoutes !== undefined &&
+      key.startsWith("GAOLDA_KEY_") &&
+      !activeApiKeyEnvs.has(key)
+    ) {
+      continue;
+    }
+    env[key] = value;
+  }
+
+  env.DSH_HOME = opts.dshHomeDir;
+  env.GAOLDA_EMBED_SECRET = opts.embedSecret;
+  env.GAOLDA_THEME = opts.theme;
+  env.GAOLDA_LOCALE = opts.locale;
+  env.GAOLDA_OFFLINE_MODE = opts.offlineMode ? "1" : "0";
+  return env;
+}
+
+function computeHostConfigFingerprint(opts: EnsureAgentHostOptions): string {
+  const mergedSecrets = {
+    ...(opts.providerEnv ?? {}),
+    ...(opts.providerEnvSecrets ?? {}),
+  };
+  const sortedSecrets = Object.keys(mergedSecrets)
+    .sort()
+    .map((key) => [key, mergedSecrets[key]]);
+  const normalized = {
+    locale: opts.locale ?? null,
+    theme: opts.theme ?? null,
+    offlineMode: opts.offlineMode ?? false,
+    providerRoutes: opts.providerRoutes ?? [],
+    defaultAgentModel: opts.defaultAgentModel ?? null,
+    secrets: sortedSecrets,
+  };
+  return createHash("sha256").update(JSON.stringify(normalized), "utf8").digest("hex");
 }
 
 function isWindowsDriveOrUncPath(value: string): boolean {
@@ -223,6 +332,10 @@ function createDefaultSpawnHost(
   const defaultTheme: ThemeId = opts.theme ?? "gaolda-dark";
   const defaultLocale: Locale = opts.locale ?? "es";
   const defaultOffline = opts.offlineMode ?? false;
+  const defaultRoutes = opts.providerRoutes;
+  const defaultEnvSecrets = opts.providerEnvSecrets;
+  const defaultEnv = opts.providerEnv;
+  const defaultAgentModel = opts.defaultAgentModel;
 
   return async (
     workspacePath: string,
@@ -242,11 +355,21 @@ function createDefaultSpawnHost(
     const effectiveTheme = runOpts?.theme ?? defaultTheme;
     const effectiveLocale = runOpts?.locale ?? defaultLocale;
     const effectiveOffline = runOpts?.offlineMode ?? defaultOffline;
+    const effectiveRoutes = runOpts?.providerRoutes ?? defaultRoutes;
+    const effectiveDefaultModel =
+      runOpts?.defaultAgentModel === null
+        ? undefined
+        : (runOpts?.defaultAgentModel ?? defaultAgentModel);
+    const effectiveSecrets = runOpts?.providerEnvSecrets ?? defaultEnvSecrets;
+    const effectiveEnv = runOpts?.providerEnv ?? defaultEnv;
+
     const patchPath = writeGaoldaDshPatchFile(dshHomeDir, {
       gaoldaPluginPath,
       offlineMode: effectiveOffline,
       theme: effectiveTheme,
       locale: effectiveLocale,
+      ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
+      ...(effectiveDefaultModel !== undefined ? { defaultAgentModel: effectiveDefaultModel } : {}),
     });
 
     const port = await allocateEphemeralPort();
@@ -271,14 +394,17 @@ function createDefaultSpawnHost(
       detached: !isWindows,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
-      env: {
-        ...process.env,
-        DSH_HOME: dshHomeDir,
-        GAOLDA_EMBED_SECRET: embedSecret,
-        GAOLDA_THEME: effectiveTheme,
-        GAOLDA_LOCALE: effectiveLocale,
-        GAOLDA_OFFLINE_MODE: effectiveOffline ? "1" : "0",
-      },
+      env: buildDshChildProcessEnv({
+        baseEnv: process.env,
+        dshHomeDir,
+        embedSecret,
+        theme: effectiveTheme,
+        locale: effectiveLocale,
+        offlineMode: effectiveOffline,
+        ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
+        ...(effectiveSecrets !== undefined ? { providerEnvSecrets: effectiveSecrets } : {}),
+        ...(effectiveEnv !== undefined ? { providerEnv: effectiveEnv } : {}),
+      }),
     });
 
     const stderrChunks: string[] = [];
@@ -535,6 +661,10 @@ export class LazyAgentHostController implements AgentHostController {
     workspacePath: string,
     opts?: EnsureAgentHostOptions,
   ) => AgentHostProcess | Promise<AgentHostProcess>;
+  private defaultOpts: EnsureAgentHostOptions;
+  private defaultConfigVersion = 0;
+  private activeConfigFingerprint: string | null = null;
+  private activeDefaultConfigVersion = 0;
   private state: AgentHostState = "hibernated";
   private currentUrl: string | null = null;
   private currentWorkspacePath: string | null = null;
@@ -544,11 +674,60 @@ export class LazyAgentHostController implements AgentHostController {
   private activeProcess: ManagedProcess | null = null;
   private activeBoot: ActiveBoot | null = null;
   private activeStop: Promise<void> | null = null;
-  private pendingRetarget: { workspacePath: string; promise: Promise<AgentHostStatus> } | null =
-    null;
+  private pendingRetarget: {
+    workspacePath: string;
+    configFingerprint: string;
+    promise: Promise<AgentHostStatus>;
+  } | null = null;
 
   constructor(opts: LazyAgentHostControllerOptions = {}) {
-    this.spawnHost = opts.spawnHost ?? createDefaultSpawnHost(opts);
+    this.defaultOpts = {
+      ...(opts.theme !== undefined ? { theme: opts.theme } : {}),
+      ...(opts.locale !== undefined ? { locale: opts.locale } : {}),
+      ...(opts.offlineMode !== undefined ? { offlineMode: opts.offlineMode } : {}),
+      ...(opts.providerRoutes !== undefined ? { providerRoutes: opts.providerRoutes } : {}),
+      ...(opts.providerEnvSecrets !== undefined
+        ? { providerEnvSecrets: opts.providerEnvSecrets }
+        : {}),
+      ...(opts.providerEnv !== undefined ? { providerEnv: opts.providerEnv } : {}),
+      ...(opts.defaultAgentModel !== undefined
+        ? { defaultAgentModel: opts.defaultAgentModel }
+        : {}),
+    };
+    this.spawnHost =
+      opts.spawnHost ??
+      createDefaultSpawnHost({
+        ...(opts.dshBinPath !== undefined ? { dshBinPath: opts.dshBinPath } : {}),
+        ...(opts.dshHomeDir !== undefined ? { dshHomeDir: opts.dshHomeDir } : {}),
+        ...(opts.gaoldaPluginPath !== undefined ? { gaoldaPluginPath: opts.gaoldaPluginPath } : {}),
+        ...(opts.nodeExecutable !== undefined ? { nodeExecutable: opts.nodeExecutable } : {}),
+        ...(opts.bootTimeoutMs !== undefined ? { bootTimeoutMs: opts.bootTimeoutMs } : {}),
+        ...(opts.stopGraceMs !== undefined ? { stopGraceMs: opts.stopGraceMs } : {}),
+        ...(opts.theme !== undefined ? { theme: opts.theme } : {}),
+        ...(opts.locale !== undefined ? { locale: opts.locale } : {}),
+      });
+  }
+
+  private resolveEffectiveOptions(
+    opts?: EnsureAgentHostOptions,
+  ): EnsureAgentHostOptions | undefined {
+    const merged: EnsureAgentHostOptions = {
+      ...this.defaultOpts,
+      ...opts,
+    };
+    if (opts?.providerEnvSecrets !== undefined && opts.providerEnv === undefined) {
+      merged.providerEnv = undefined;
+    }
+    if (opts?.providerEnv !== undefined && opts.providerEnvSecrets === undefined) {
+      merged.providerEnvSecrets = undefined;
+    }
+    if (merged.defaultAgentModel === null) {
+      merged.defaultAgentModel = undefined;
+    }
+    const compacted = Object.fromEntries(
+      Object.entries(merged).filter(([, value]) => value !== undefined),
+    ) as EnsureAgentHostOptions;
+    return Object.keys(compacted).length > 0 ? compacted : undefined;
   }
 
   status(): AgentHostStatus {
@@ -569,14 +748,24 @@ export class LazyAgentHostController implements AgentHostController {
       return Promise.reject(err);
     }
 
-    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace) {
+    const effectiveOpts = this.resolveEffectiveOptions(opts);
+    const configFingerprint = computeHostConfigFingerprint(effectiveOpts ?? {});
+    const isSameConfig =
+      opts === undefined
+        ? this.activeDefaultConfigVersion === this.defaultConfigVersion
+        : this.activeConfigFingerprint === configFingerprint;
+
+    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace && isSameConfig) {
       return Promise.resolve(this.status());
     }
 
     if (
       this.state === "booting" &&
       this.activeBoot !== null &&
-      this.activeBoot.workspacePath === targetWorkspace
+      this.activeBoot.workspacePath === targetWorkspace &&
+      (opts === undefined
+        ? this.activeDefaultConfigVersion === this.defaultConfigVersion
+        : this.activeBoot.configFingerprint === configFingerprint)
     ) {
       return this.activeBoot.promise;
     }
@@ -588,10 +777,60 @@ export class LazyAgentHostController implements AgentHostController {
       this.activeBoot === null
     ) {
       const intent = ++this.intentSeq;
-      return this.startBoot(targetWorkspace, intent, opts);
+      return this.startBoot(targetWorkspace, intent, effectiveOpts, configFingerprint);
     }
 
     return this.retargetWorkspace(targetWorkspace, opts);
+  }
+
+  /**
+   * Updates provider routes, offline mode, and secret env vars for subsequent spawns.
+   * When DSH is currently booting or ready, restarts cleanly with the new configuration.
+   */
+  async reconfigureProviders(
+    config: ReconfigureAgentProvidersOptions,
+  ): Promise<AgentHostStatus | null> {
+    const nextDefaults: EnsureAgentHostOptions = {
+      ...this.defaultOpts,
+      ...(config.offlineMode !== undefined ? { offlineMode: config.offlineMode } : {}),
+      ...(config.providerRoutes !== undefined ? { providerRoutes: config.providerRoutes } : {}),
+      ...(config.providerEnvSecrets !== undefined
+        ? { providerEnvSecrets: config.providerEnvSecrets }
+        : {}),
+      ...(config.providerEnv !== undefined ? { providerEnv: config.providerEnv } : {}),
+      ...(config.defaultAgentModel !== undefined && config.defaultAgentModel !== null
+        ? { defaultAgentModel: config.defaultAgentModel }
+        : {}),
+    };
+    if (config.defaultAgentModel === null) {
+      nextDefaults.defaultAgentModel = undefined;
+    }
+    if (config.providerEnvSecrets !== undefined && config.providerEnv === undefined) {
+      nextDefaults.providerEnv = undefined;
+    }
+    if (config.providerEnv !== undefined && config.providerEnvSecrets === undefined) {
+      nextDefaults.providerEnvSecrets = undefined;
+    }
+    this.defaultOpts = Object.fromEntries(
+      Object.entries(nextDefaults).filter(([, value]) => value !== undefined),
+    ) as EnsureAgentHostOptions;
+    this.defaultConfigVersion++;
+
+    const activeWorkspace =
+      this.activeBoot?.workspacePath ??
+      this.pendingRetarget?.workspacePath ??
+      this.currentWorkspacePath;
+    if (
+      !activeWorkspace ||
+      (this.state === "hibernated" &&
+        this.activeBoot === null &&
+        this.activeProcess === null &&
+        this.pendingRetarget === null)
+    ) {
+      return null;
+    }
+
+    return this.retargetWorkspace(activeWorkspace);
   }
 
   hibernate(): Promise<void> {
@@ -611,19 +850,32 @@ export class LazyAgentHostController implements AgentHostController {
       return Promise.reject(err);
     }
 
-    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace) {
+    const effectiveOpts = this.resolveEffectiveOptions(opts);
+    const configFingerprint = computeHostConfigFingerprint(effectiveOpts ?? {});
+    const isSameConfig =
+      opts === undefined
+        ? this.activeDefaultConfigVersion === this.defaultConfigVersion
+        : this.activeConfigFingerprint === configFingerprint;
+
+    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace && isSameConfig) {
       return Promise.resolve(this.status());
     }
 
     if (
       this.state === "booting" &&
       this.activeBoot !== null &&
-      this.activeBoot.workspacePath === targetWorkspace
+      this.activeBoot.workspacePath === targetWorkspace &&
+      (opts === undefined
+        ? this.activeDefaultConfigVersion === this.defaultConfigVersion
+        : this.activeBoot.configFingerprint === configFingerprint)
     ) {
       return this.activeBoot.promise;
     }
 
-    if (this.pendingRetarget?.workspacePath === targetWorkspace) {
+    if (
+      this.pendingRetarget?.workspacePath === targetWorkspace &&
+      this.pendingRetarget.configFingerprint === configFingerprint
+    ) {
       return this.pendingRetarget.promise;
     }
 
@@ -642,7 +894,10 @@ export class LazyAgentHostController implements AgentHostController {
         if (this.intentSeq !== myIntent) {
           return makeHibernatedStatus();
         }
-        return await this.startBoot(targetWorkspace, myIntent, opts);
+        const finalOpts =
+          opts === undefined ? this.resolveEffectiveOptions(undefined) : effectiveOpts;
+        const finalFingerprint = computeHostConfigFingerprint(finalOpts ?? {});
+        return await this.startBoot(targetWorkspace, myIntent, finalOpts, finalFingerprint);
       } finally {
         if (this.pendingRetarget?.promise === task) {
           this.pendingRetarget = null;
@@ -650,7 +905,7 @@ export class LazyAgentHostController implements AgentHostController {
       }
     })();
 
-    this.pendingRetarget = { workspacePath: targetWorkspace, promise: task };
+    this.pendingRetarget = { workspacePath: targetWorkspace, configFingerprint, promise: task };
     return task;
   }
 
@@ -699,6 +954,7 @@ export class LazyAgentHostController implements AgentHostController {
     this.currentUrl = null;
     this.currentWorkspacePath = null;
     this.currentPid = null;
+    this.activeConfigFingerprint = null;
 
     const procToStop = this.activeProcess;
     this.activeProcess = null;
@@ -742,12 +998,15 @@ export class LazyAgentHostController implements AgentHostController {
     workspacePath: string,
     expectedIntent: number,
     opts?: EnsureAgentHostOptions,
+    configFingerprint = computeHostConfigFingerprint(opts ?? {}),
   ): Promise<AgentHostStatus> {
     const bootEpoch = ++this.epoch;
     this.state = "booting";
     this.currentUrl = null;
     this.currentWorkspacePath = workspacePath;
     this.currentPid = null;
+    this.activeConfigFingerprint = configFingerprint;
+    this.activeDefaultConfigVersion = this.defaultConfigVersion;
 
     const managed: ManagedProcess = {
       epoch: bootEpoch,
@@ -766,6 +1025,7 @@ export class LazyAgentHostController implements AgentHostController {
     const bootRecord: ActiveBoot = {
       epoch: bootEpoch,
       workspacePath,
+      configFingerprint,
       promise: Promise.resolve(makeHibernatedStatus()),
       aborted: false,
       resolveAborted,
@@ -784,6 +1044,7 @@ export class LazyAgentHostController implements AgentHostController {
         this.currentUrl = null;
         this.currentWorkspacePath = null;
         this.currentPid = null;
+        this.activeConfigFingerprint = null;
       }
     };
 
@@ -823,6 +1084,7 @@ export class LazyAgentHostController implements AgentHostController {
               this.currentUrl = null;
               this.currentWorkspacePath = null;
               this.currentPid = null;
+              this.activeConfigFingerprint = null;
             }
           });
           if (typeof unsub === "function") {

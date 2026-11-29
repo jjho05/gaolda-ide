@@ -1,9 +1,13 @@
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type AgentHostProcess,
   GAOLDA_DISABLED_DSH_PLUGINS,
   LazyAgentHostController,
+  buildDshChildProcessEnv,
   buildGaoldaDshPatchYaml,
   extractDshAuthCookiePair,
   startDshLoopbackGateway,
@@ -201,5 +205,446 @@ describe("@gaolda/agent-harness", () => {
     const comboPayload = (await comboRes.json()) as { url: string; cookie: string | null };
     expect(comboPayload.url).toBe(comboPath);
     expect(comboPayload.cookie).toBe("dsh-auth-unit=v1.fake.sig");
+  });
+
+  it("emits @deepseek-ai/dsh-llm-pi-ai provider routes using apiKeyEnv only (zero plaintext secrets in YAML)", () => {
+    const rawSecret = "sk-ant-raw-secret-MUST-NOT-LEAK-INTO-YAML";
+    const maliciousRouteWithRawKey = {
+      id: "anthropic-main",
+      displayName: "Anthropic",
+      api: "anthropic-messages" as const,
+      baseUrl: "https://api.anthropic.com",
+      apiKeyEnv: "GAOLDA_KEY_ANTHROPIC_MAIN",
+      apiKey: rawSecret,
+      cacheRetention: "long" as const,
+      defaultContextWindow: 200_000,
+      models: [{ id: "claude-sonnet-4-20250514", name: "Claude Sonnet 4", contextWindow: 200_000 }],
+    };
+
+    const yaml = buildGaoldaDshPatchYaml({
+      gaoldaPluginPath: "/abs/gaolda-plugin.js",
+      offlineMode: false,
+      providerRoutes: [
+        {
+          id: "gaolda-local",
+          displayName: "Gaolda Local",
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:41234/v1",
+          cacheRetention: "long",
+          defaultContextWindow: 8192,
+          headers: { Authorization: "Bearer gaolda-local" },
+          models: [
+            { id: "qwen2.5-coder-1.5b-q4", name: "Qwen2.5 Coder 1.5B", contextWindow: 8192 },
+          ],
+        },
+        maliciousRouteWithRawKey,
+      ],
+      defaultAgentModel: {
+        provider: "gaolda-local",
+        model: "qwen2.5-coder-1.5b-q4",
+      },
+    });
+
+    expect(yaml).not.toContain(rawSecret);
+    expect(yaml).toContain("- id: llm-pi-ai\n  config:\n    providers:");
+    expect(yaml).toContain("apiKeyEnv:");
+    expect(yaml).toContain("GAOLDA_KEY_ANTHROPIC_MAIN");
+    expect(yaml).toContain("baseURL:");
+    expect(yaml).toContain("http://127.0.0.1:41234/v1");
+    expect(yaml).toContain("cacheRetention:");
+    expect(yaml).toContain("- id: agent-default-model");
+
+    // Defense-in-depth: offlineMode: true strips remote cloud routes even if passed
+    const offlineYaml = buildGaoldaDshPatchYaml({
+      gaoldaPluginPath: "/abs/gaolda-plugin.js",
+      offlineMode: true,
+      providerRoutes: [
+        {
+          id: "gaolda-local",
+          displayName: "Gaolda Local",
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:41234/v1",
+          cacheRetention: "long",
+          models: [{ id: "qwen2.5-coder-1.5b-q4" }],
+        },
+        maliciousRouteWithRawKey,
+      ],
+    });
+    expect(offlineYaml).toContain("gaolda-local");
+    expect(offlineYaml).not.toContain("anthropic-main");
+    expect(offlineYaml).not.toContain("GAOLDA_KEY_ANTHROPIC_MAIN");
+    expect(offlineYaml).not.toContain(rawSecret);
+  });
+
+  it("injects providerRoutes and providerEnvSecrets cleanly and restarts when routes change", async () => {
+    let spawnCount = 0;
+    const seenOpts: Array<{
+      offlineMode?: boolean;
+      routeIds: string[];
+      envSecrets?: Readonly<Record<string, string>>;
+    }> = [];
+
+    const ctrl = new LazyAgentHostController({
+      spawnHost: (_workspacePath, opts) => {
+        spawnCount++;
+        seenOpts.push({
+          offlineMode: opts?.offlineMode,
+          routeIds: (opts?.providerRoutes ?? []).map((r) => r.id),
+          envSecrets: opts?.providerEnvSecrets,
+        });
+        const pid = 50_000 + spawnCount;
+        const port = 55_000 + spawnCount;
+        return {
+          pid,
+          port,
+          url: `http://127.0.0.1:${port}/`,
+          ready: Promise.resolve(`http://127.0.0.1:${port}/`),
+          kill: () => undefined,
+        };
+      },
+    });
+
+    await ctrl.ensureRunning("/tmp/repo-routes", {
+      offlineMode: false,
+      providerRoutes: [
+        {
+          id: "anthropic-main",
+          api: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          apiKeyEnv: "GAOLDA_KEY_ANTHROPIC_MAIN",
+          models: [{ id: "claude-sonnet-4-20250514" }],
+        },
+      ],
+      providerEnvSecrets: { GAOLDA_KEY_ANTHROPIC_MAIN: "sk-ant-secret-1" },
+    });
+    expect(spawnCount).toBe(1);
+    expect(seenOpts[0]?.envSecrets).toEqual({ GAOLDA_KEY_ANTHROPIC_MAIN: "sk-ant-secret-1" });
+
+    // Reconfigure while running -> restarts cleanly with new routes
+    await ctrl.reconfigureProviders({
+      offlineMode: true,
+      providerRoutes: [
+        {
+          id: "gaolda-local",
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:41234/v1",
+          models: [{ id: "qwen2.5-coder-1.5b-q4" }],
+        },
+      ],
+      providerEnvSecrets: {},
+    });
+
+    expect(spawnCount).toBe(2);
+    expect(seenOpts[1]?.offlineMode).toBe(true);
+    expect(seenOpts[1]?.routeIds).toEqual(["gaolda-local"]);
+    expect(seenOpts[1]?.envSecrets).toEqual({});
+
+    // Reconfigure while hibernated -> stays hibernated, applies on next ensureRunning
+    await ctrl.hibernate();
+    const hibernatedResult = await ctrl.reconfigureProviders({
+      offlineMode: false,
+      providerRoutes: [
+        {
+          id: "openai-main",
+          api: "openai-completions",
+          baseUrl: "https://api.openai.com/v1",
+          apiKeyEnv: "GAOLDA_KEY_OPENAI_MAIN",
+          models: [{ id: "gpt-4.1-mini" }],
+        },
+      ],
+      providerEnvSecrets: { GAOLDA_KEY_OPENAI_MAIN: "sk-openai-secret-2" },
+    });
+    expect(hibernatedResult).toBeNull();
+    expect(spawnCount).toBe(2);
+
+    await ctrl.ensureRunning("/tmp/repo-routes");
+    expect(spawnCount).toBe(3);
+    expect(seenOpts[2]?.routeIds).toEqual(["openai-main"]);
+    expect(seenOpts[2]?.envSecrets).toEqual({ GAOLDA_KEY_OPENAI_MAIN: "sk-openai-secret-2" });
+  });
+
+  it("scrubs cloud API keys from child process env in offlineMode and spawns default DSH host with secret-free YAML", async () => {
+    const onlineEnv = buildDshChildProcessEnv({
+      baseEnv: { PATH: "/usr/bin", GAOLDA_KEY_STALE: "stale-secret" },
+      dshHomeDir: "/tmp/dsh-home",
+      embedSecret: "e".repeat(64),
+      theme: "gaolda-dark",
+      locale: "es",
+      offlineMode: false,
+      providerRoutes: [
+        {
+          id: "anthropic-main",
+          api: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          apiKeyEnv: "GAOLDA_KEY_ANTHROPIC_MAIN",
+          models: [{ id: "claude-sonnet-4-20250514" }],
+        },
+      ],
+      providerEnvSecrets: {
+        GAOLDA_KEY_ANTHROPIC_MAIN: "sk-ant-live-key",
+        GAOLDA_KEY_UNUSED: "unused-key",
+      },
+    });
+    expect(onlineEnv.GAOLDA_KEY_ANTHROPIC_MAIN).toBe("sk-ant-live-key");
+    expect(onlineEnv.GAOLDA_KEY_STALE).toBeUndefined();
+    expect(onlineEnv.GAOLDA_KEY_UNUSED).toBeUndefined();
+
+    const offlineEnv = buildDshChildProcessEnv({
+      baseEnv: { PATH: "/usr/bin", GAOLDA_KEY_ANTHROPIC_MAIN: "leaked-from-parent" },
+      dshHomeDir: "/tmp/dsh-home",
+      embedSecret: "e".repeat(64),
+      theme: "gaolda-dark",
+      locale: "es",
+      offlineMode: true,
+      providerRoutes: [
+        {
+          id: "anthropic-main",
+          api: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          apiKeyEnv: "GAOLDA_KEY_ANTHROPIC_MAIN",
+          models: [{ id: "claude-sonnet-4-20250514" }],
+        },
+      ],
+      providerEnvSecrets: { GAOLDA_KEY_ANTHROPIC_MAIN: "sk-ant-live-key" },
+    });
+    expect(offlineEnv.GAOLDA_KEY_ANTHROPIC_MAIN).toBeUndefined();
+    expect(offlineEnv.GAOLDA_OFFLINE_MODE).toBe("1");
+
+    // End-to-end spawn using createDefaultSpawnHost with a fake dsh script
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-dsh-spawn-"));
+    closeables.push(async () => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    const dshHome = path.join(tmpDir, "dsh-home");
+    const fakeDsh = path.join(tmpDir, "fake-dsh.mjs");
+    const fakePlugin = path.join(tmpDir, "fake-plugin.js");
+    const workspace = path.join(tmpDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.writeFileSync(fakePlugin, "export function apply() {}\n", "utf8");
+    fs.writeFileSync(
+      fakeDsh,
+      `import http from "node:http";
+const args = process.argv.slice(2);
+const portIdx = args.indexOf("--port");
+const port = Number(args[portIdx + 1]);
+const server = http.createServer((req, res) => {
+  if (req.url?.startsWith("/auth")) {
+    res.writeHead(200, { "set-cookie": "dsh-auth-unit=v1.fake.sig; HttpOnly" });
+    res.end("ok");
+    return;
+  }
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify({
+    apiKey: process.env.GAOLDA_KEY_ANTHROPIC_MAIN ?? null,
+    offline: process.env.GAOLDA_OFFLINE_MODE ?? null,
+  }));
+});
+server.listen(port, "127.0.0.1", () => {
+  console.log(\`http://127.0.0.1:\${port}/auth?token=abc\`);
+});
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+`,
+      "utf8",
+    );
+
+    const rawSecret = "sk-ant-real-child-env-secret-42";
+    const ctrl = new LazyAgentHostController({
+      dshBinPath: fakeDsh,
+      dshHomeDir: dshHome,
+      gaoldaPluginPath: fakePlugin,
+      bootTimeoutMs: 5_000,
+    });
+    closeables.push(() => ctrl.hibernate());
+
+    const st = await ctrl.ensureRunning(workspace, {
+      offlineMode: false,
+      providerRoutes: [
+        {
+          id: "anthropic-main",
+          api: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          apiKeyEnv: "GAOLDA_KEY_ANTHROPIC_MAIN",
+          cacheRetention: "long",
+          models: [{ id: "claude-sonnet-4-20250514" }],
+        },
+      ],
+      providerEnvSecrets: { GAOLDA_KEY_ANTHROPIC_MAIN: rawSecret },
+    });
+
+    expect(st.state).toBe("ready");
+    const patchYaml = fs.readFileSync(path.join(dshHome, "gaolda-dsh.patch.yml"), "utf8");
+    expect(patchYaml).toContain("GAOLDA_KEY_ANTHROPIC_MAIN");
+    expect(patchYaml).not.toContain(rawSecret);
+
+    const gatewayUrl = new URL(st.url ?? "");
+    const embedSecret = gatewayUrl.searchParams.get("gaolda_embed") ?? "";
+    const envRes = await fetch(`${gatewayUrl.origin}/api/env-check`, {
+      headers: { "X-Gaolda-Embed": embedSecret },
+    });
+    expect(envRes.status).toBe(200);
+    const body = (await envRes.json()) as { apiKey: string | null; offline: string | null };
+    expect(body.apiKey).toBe(rawSecret);
+    expect(body.offline).toBe("0");
+  });
+
+  it("applies reconfigureProviders racing mid-hibernateInternal during retargetWorkspace and clears stale defaultAgentModel when passed null", async () => {
+    const killGate = createDeferred<void>();
+    const spawnCalls: Array<{
+      workspacePath: string;
+      offlineMode?: boolean;
+      routeIds: string[];
+      defaultAgentModel?: { provider: string; model: string } | null;
+      envSecrets?: Readonly<Record<string, string>>;
+    }> = [];
+
+    const ctrl = new LazyAgentHostController({
+      spawnHost: (workspacePath, opts) => {
+        spawnCalls.push({
+          workspacePath,
+          offlineMode: opts?.offlineMode,
+          routeIds: (opts?.providerRoutes ?? []).map((r) => r.id),
+          defaultAgentModel: opts?.defaultAgentModel,
+          envSecrets: opts?.providerEnvSecrets,
+        });
+        const callIndex = spawnCalls.length;
+        const pid = 60_000 + callIndex;
+        const port = 65_000 + callIndex;
+        return {
+          pid,
+          port,
+          url: `http://127.0.0.1:${port}/`,
+          ready: Promise.resolve(`http://127.0.0.1:${port}/`),
+          kill: callIndex === 1 ? () => killGate.promise : () => undefined,
+        };
+      },
+    });
+
+    await ctrl.ensureRunning("/tmp/repo-one", {
+      offlineMode: false,
+      providerRoutes: [
+        {
+          id: "anthropic-main",
+          api: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          apiKeyEnv: "GAOLDA_KEY_ANTHROPIC_MAIN",
+          models: [{ id: "claude-sonnet-4-20250514" }],
+        },
+      ],
+      providerEnvSecrets: { GAOLDA_KEY_ANTHROPIC_MAIN: "sk-ant-initial" },
+      defaultAgentModel: { provider: "anthropic-main", model: "claude-sonnet-4-20250514" },
+    });
+    expect(spawnCalls).toHaveLength(1);
+
+    // Start retargeting to /tmp/repo-two — blocks inside hibernateInternal() on killGate
+    const retargetPromise = ctrl.retargetWorkspace("/tmp/repo-two");
+    // Yield a microtask so retargetWorkspace enters hibernateInternal() and awaits killGate
+    await Promise.resolve();
+    expect(ctrl.status().state).toBe("stopping");
+
+    // Race reconfigureProviders while pendingRetarget is mid-hibernateInternal()
+    const reconfigPromise = ctrl.reconfigureProviders({
+      offlineMode: true,
+      providerRoutes: [
+        {
+          id: "gaolda-local",
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:41234/v1",
+          models: [{ id: "qwen2.5-coder-1.5b-q4" }],
+        },
+      ],
+      providerEnvSecrets: {},
+      defaultAgentModel: null,
+    });
+
+    killGate.resolve();
+    const [, reconfigStatus] = await Promise.all([retargetPromise, reconfigPromise]);
+
+    expect(reconfigStatus).not.toBeNull();
+    expect(reconfigStatus?.state).toBe("ready");
+    expect(reconfigStatus?.workspacePath).toBe("/tmp/repo-two");
+
+    // Crucially: never spawned /tmp/repo-two with the stale pre-reconfigure config!
+    expect(spawnCalls).toHaveLength(2);
+    expect(spawnCalls[1]).toEqual({
+      workspacePath: "/tmp/repo-two",
+      offlineMode: true,
+      routeIds: ["gaolda-local"],
+      defaultAgentModel: undefined,
+      envSecrets: {},
+    });
+
+    // Verify defaultAgentModel: null removes agent-default-model from gaolda-dsh.patch.yml
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-dsh-clear-model-"));
+    closeables.push(async () => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    const dshHome = path.join(tmpDir, "dsh-home");
+    const fakeDsh = path.join(tmpDir, "fake-dsh.mjs");
+    const fakePlugin = path.join(tmpDir, "fake-plugin.js");
+    const workspace = path.join(tmpDir, "workspace");
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.writeFileSync(fakePlugin, "export function apply() {}\n", "utf8");
+    fs.writeFileSync(
+      fakeDsh,
+      `import http from "node:http";
+const args = process.argv.slice(2);
+const port = Number(args[args.indexOf("--port") + 1]);
+const server = http.createServer((req, res) => {
+  if (req.url?.startsWith("/auth")) {
+    res.writeHead(200, { "set-cookie": "dsh-auth-unit=v1.fake.sig; HttpOnly" });
+    res.end("ok");
+    return;
+  }
+  res.writeHead(200);
+  res.end("ok");
+});
+server.listen(port, "127.0.0.1", () => {
+  console.log(\`http://127.0.0.1:\${port}/auth?token=abc\`);
+});
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+`,
+      "utf8",
+    );
+
+    const diskCtrl = new LazyAgentHostController({
+      dshBinPath: fakeDsh,
+      dshHomeDir: dshHome,
+      gaoldaPluginPath: fakePlugin,
+      bootTimeoutMs: 5_000,
+      defaultAgentModel: { provider: "anthropic-main", model: "claude-sonnet-4-20250514" },
+      providerRoutes: [
+        {
+          id: "anthropic-main",
+          api: "anthropic-messages",
+          baseUrl: "https://api.anthropic.com",
+          apiKeyEnv: "GAOLDA_KEY_ANTHROPIC_MAIN",
+          models: [{ id: "claude-sonnet-4-20250514" }],
+        },
+      ],
+      providerEnvSecrets: { GAOLDA_KEY_ANTHROPIC_MAIN: "sk-ant-1" },
+    });
+    closeables.push(() => diskCtrl.hibernate());
+
+    await diskCtrl.ensureRunning(workspace);
+    const initialYaml = fs.readFileSync(path.join(dshHome, "gaolda-dsh.patch.yml"), "utf8");
+    expect(initialYaml).toContain("- id: agent-default-model");
+
+    await diskCtrl.reconfigureProviders({
+      providerRoutes: [
+        {
+          id: "gaolda-local",
+          api: "openai-completions",
+          baseUrl: "http://127.0.0.1:41234/v1",
+          models: [{ id: "qwen2.5-coder-1.5b-q4" }],
+        },
+      ],
+      providerEnvSecrets: {},
+      defaultAgentModel: null,
+    });
+    const updatedYaml = fs.readFileSync(path.join(dshHome, "gaolda-dsh.patch.yml"), "utf8");
+    expect(updatedYaml).not.toContain("- id: agent-default-model");
+    expect(updatedYaml).not.toContain("anthropic-main");
+    expect(updatedYaml).toContain("gaolda-local");
   });
 });

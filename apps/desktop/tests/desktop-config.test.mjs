@@ -49,3 +49,21 @@ test("desktop package.json depends on @gaolda/app-ui and avoids racing parallel 
     `desktop build script must not invoke vite build directly: ${buildScript}`,
   );
 });
+
+test("tauri.conf.json configures monitor-adaptive startup window without hardcoded 1320x840 defaults", () => {
+  const conf = JSON.parse(fs.readFileSync(path.join(srcTauriDir, "tauri.conf.json"), "utf8"));
+  const windows = conf.app?.windows ?? [];
+  assert.equal(windows.length, 1);
+  const mainWin = windows[0];
+  assert.equal(mainWin.label, "main");
+  assert.equal(mainWin.visible, false, "main window must start hidden until sized to monitor");
+  assert.equal(mainWin.minWidth, 720);
+  assert.equal(mainWin.minHeight, 520);
+  assert.equal(mainWin.resizable, true);
+  assert.equal(mainWin.width, undefined, "tauri.conf.json must not hardcode a rigid default width");
+  assert.equal(
+    mainWin.height,
+    undefined,
+    "tauri.conf.json must not hardcode a rigid default height",
+  );
+});

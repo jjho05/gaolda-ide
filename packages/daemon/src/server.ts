@@ -28,6 +28,7 @@ import {
   UiPreferencesPatchSchema,
   UiPreferencesSchema,
 } from "@gaolda/contracts";
+import type { LlamaServerController, LlamaServerControllerOptions } from "@gaolda/model-hub";
 import {
   type IdeHostController,
   LazyIdeHostController,
@@ -37,8 +38,10 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import {
   DEFAULT_ALLOWED_ORIGINS,
+  WS_RPC_SUBPROTOCOL,
   ensureSecureRunDir,
   extractBearerToken,
+  extractWsSubprotocolBearer,
   generateBearerToken,
   isOriginAllowed,
   removeDiscoveryFile,
@@ -52,6 +55,11 @@ import {
   writeEditorSettingsPatch,
 } from "./editor-settings.js";
 import { type HardwareProbeIO, probeHardware } from "./hardware-profiler.js";
+import {
+  type DaemonSecretStore,
+  createModelHubContext,
+  mapModelHubRpcError,
+} from "./model-hub-handlers.js";
 import { ProjectRegistry } from "./project-registry.js";
 
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
@@ -134,8 +142,18 @@ export interface DaemonServerOptions {
   theiaSettingsPath?: string;
   allowedOrigins?: string[];
   hardwareProbe?: Partial<HardwareProbeIO>;
+  hardwareProvider?: () => HardwareSnapshot | Promise<HardwareSnapshot>;
   ideController?: IdeHostController;
   agentController?: AgentHostController;
+  modelsDir?: string;
+  runtimesDir?: string;
+  secretStore?: DaemonSecretStore;
+  fetchImpl?: typeof fetch;
+  llamaController?: LlamaServerController;
+  llamaControllerOptions?: LlamaServerControllerOptions;
+  discoveryTimeoutMs?: number;
+  ollamaBaseUrl?: string;
+  lmStudioBaseUrl?: string;
 }
 
 /**
@@ -324,6 +342,13 @@ function writeUpgradeRejection(
 export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer {
   const runDir = opts.runDir ? path.resolve(opts.runDir) : getDefaultRunDir();
   const dbPath = opts.dbPath ? path.resolve(opts.dbPath) : path.join(runDir, "gaolda.sqlite");
+  const baseDataDir = path.basename(runDir) === "run" ? path.dirname(runDir) : runDir;
+  const modelsDir = opts.modelsDir
+    ? path.resolve(opts.modelsDir)
+    : path.join(baseDataDir, "models");
+  const runtimesDir = opts.runtimesDir
+    ? path.resolve(opts.runtimesDir)
+    : path.join(baseDataDir, "runtimes");
   const theiaSettingsPath = opts.theiaSettingsPath
     ? path.resolve(opts.theiaSettingsPath)
     : resolveDefaultTheiaSettingsPath();
@@ -332,7 +357,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   const agentController: AgentHostController =
     opts.agentController ??
     new LazyAgentHostController({
-      dshHomeDir: path.join(path.dirname(runDir), "agent-harness"),
+      dshHomeDir: path.join(baseDataDir, "agent-harness"),
     });
   const handlers = new Map<string, RpcMethodHandler>();
 
@@ -408,6 +433,12 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   async function buildHardwareSnapshot(
     overrideProfile?: ResourceProfile,
   ): Promise<HardwareSnapshot> {
+    if (opts.hardwareProvider) {
+      const provided = await opts.hardwareProvider();
+      return overrideProfile !== undefined
+        ? { ...provided, activeProfile: overrideProfile }
+        : provided;
+    }
     const persistedProfile = overrideProfile ?? getPersistedProfile();
     const probeOpts: Partial<HardwareProbeIO> = {
       ...opts.hardwareProbe,
@@ -415,6 +446,27 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     };
     return probeHardware(probeOpts);
   }
+
+  const modelHub = createModelHubContext({
+    modelsDir,
+    runtimesDir,
+    ...(opts.secretStore !== undefined ? { secretStore: opts.secretStore } : {}),
+    ...(opts.fetchImpl !== undefined ? { fetchImpl: opts.fetchImpl } : {}),
+    ...(opts.llamaController !== undefined ? { llamaController: opts.llamaController } : {}),
+    ...(opts.llamaControllerOptions !== undefined
+      ? { llamaControllerOptions: opts.llamaControllerOptions }
+      : {}),
+    ...(opts.discoveryTimeoutMs !== undefined
+      ? { discoveryTimeoutMs: opts.discoveryTimeoutMs }
+      : {}),
+    ...(opts.ollamaBaseUrl !== undefined ? { ollamaBaseUrl: opts.ollamaBaseUrl } : {}),
+    ...(opts.lmStudioBaseUrl !== undefined ? { lmStudioBaseUrl: opts.lmStudioBaseUrl } : {}),
+    agentController,
+    getUiPreferences: getPersistedUiPreferences,
+    buildHardwareSnapshot: () => buildHardwareSnapshot(),
+    broadcastEvent,
+    isStopping: () => stopping,
+  });
 
   async function dispatchJsonRpc(rawText: string): Promise<JsonRpcResponse> {
     let parsed: unknown;
@@ -476,6 +528,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       if (err instanceof RpcParamsError) {
         return makeRpcError(id, err.code, err.message, err.data);
       }
+      const domainErr = mapModelHubRpcError(err);
+      if (domainErr) {
+        return makeRpcError(id, domainErr.code, domainErr.message, domainErr.data);
+      }
       const message = err instanceof Error ? err.message : "Internal error";
       return makeRpcError(id, JSON_RPC_ERROR_CODES.INTERNAL_ERROR, message);
     }
@@ -492,6 +548,41 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     }
     const presentedToken = extractBearerToken(req.headers.authorization);
     if (!activeToken || !verifyBearerToken(presentedToken, activeToken)) {
+      return {
+        ok: false,
+        status: 401,
+        reason: "Unauthorized",
+        extraHeader: "WWW-Authenticate: Bearer",
+      };
+    }
+    return { ok: true, status: 200, reason: "OK" };
+  }
+
+  function isAuthorizedWsUpgrade(req: http.IncomingMessage): {
+    ok: boolean;
+    status: number;
+    reason: string;
+    extraHeader?: string;
+  } {
+    if (!isOriginAllowed(req.headers.origin, allowedOrigins)) {
+      return { ok: false, status: 403, reason: "Forbidden" };
+    }
+
+    const authHeaderToken = extractBearerToken(req.headers.authorization);
+    if (req.headers.authorization !== undefined) {
+      if (!activeToken || !verifyBearerToken(authHeaderToken, activeToken)) {
+        return {
+          ok: false,
+          status: 401,
+          reason: "Unauthorized",
+          extraHeader: "WWW-Authenticate: Bearer",
+        };
+      }
+      return { ok: true, status: 200, reason: "OK" };
+    }
+
+    const subprotocolToken = extractWsSubprotocolBearer(req.headers["sec-websocket-protocol"]);
+    if (!activeToken || !verifyBearerToken(subprotocolToken, activeToken)) {
       return {
         ok: false,
         status: 401,
@@ -586,6 +677,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     const wsServer = new WebSocketServer({
       noServer: true,
       maxPayload: MAX_PAYLOAD_BYTES,
+      // Select ONLY the RPC protocol version — NEVER echo `gaolda-bearer.<token>` in handshake response.
+      handleProtocols: (protocols) =>
+        protocols.has(WS_RPC_SUBPROTOCOL) ? WS_RPC_SUBPROTOCOL : false,
     });
 
     wsServer.on("connection", (ws) => {
@@ -615,7 +709,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       return;
     }
 
-    const authResult = isAuthorizedRequest(req);
+    const authResult = isAuthorizedWsUpgrade(req);
     if (!authResult.ok) {
       writeUpgradeRejection(socket, authResult.status, authResult.reason, authResult.extraHeader);
       return;
@@ -725,6 +819,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
           agentController.hibernate().catch(() => {
             // Ensure daemon teardown completes even if Agent host teardown throws
           }),
+          modelHub.disposeOnStop().catch(() => {
+            // Ensure daemon teardown completes even if llama-server teardown throws
+          }),
         ]);
         registry = null;
         if (db !== null) {
@@ -805,7 +902,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
 
   handlers.set("settings.get", () => getPersistedUiPreferences());
 
-  handlers.set("settings.set", (params) => {
+  handlers.set("settings.set", async (params) => {
     const parsed = UiPreferencesPatchSchema.safeParse(params);
     if (!parsed.success) {
       throw new RpcParamsError("Invalid params for settings.set", parsed.error.flatten());
@@ -827,6 +924,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       } catch {
         // Keep SQLite UI preferences authoritative if Theia config dir is read-only
       }
+    }
+    if (parsed.data.offlineMode !== undefined) {
+      await modelHub.syncAgentProviders();
     }
     return next;
   });
@@ -982,10 +1082,15 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     }
 
     const prefs = getPersistedUiPreferences();
+    const dshProviderConfig = await modelHub.getAgentProviderConfig();
+    if (stopping) {
+      throw new Error("Daemon is shutting down");
+    }
     const ensurePromise = agentController.ensureRunning(workspacePath, {
       locale: prefs.locale,
       theme: prefs.theme,
       offlineMode: prefs.offlineMode,
+      ...dshProviderConfig,
     });
     const initiatedStatus = AgentHostStatusSchema.parse(agentController.status());
     broadcastEvent({
@@ -1035,6 +1140,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return AgentHostStatusSchema.parse(agentController.status());
   });
 
+  modelHub.registerHandlers((method, handler) => {
+    handlers.set(method, handler);
+  });
+
   return {
     start(): Promise<DaemonDiscovery> {
       if (discovery && !stopPromise) {
@@ -1071,6 +1180,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
 
             db = openGaoldaDb(dbPath);
             registry = new ProjectRegistry(db);
+            modelHub.initOnStart(db);
 
             wss = createBoundWss();
 
@@ -1122,6 +1232,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
               await removeDiscoveryFile(runDir, token);
             }
             await closeTransports();
+            await modelHub.disposeOnStop().catch(() => undefined);
             registry = null;
             if (db !== null) {
               db.close();

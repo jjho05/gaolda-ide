@@ -23,6 +23,7 @@
   "dependencies": {
     "@gaolda/agent-harness": "workspace:*",
     "@gaolda/contracts": "workspace:*",
+    "@gaolda/model-hub": "workspace:*",
     "@gaolda/theia-ide": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "ws": "^8.18.1",

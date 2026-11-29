@@ -40,8 +40,8 @@ describe("SQLite database & migrations", () => {
     const db1 = trackDb(openGaoldaDb(dbPath));
     expect(fs.existsSync(dbPath)).toBe(true);
     expect(db1.getJournalMode().toLowerCase()).toBe("wal");
-    expect(db1.getAppliedMigrations()).toHaveLength(1);
-    expect(db1.getAppliedMigrations()[0]?.version).toBe(1);
+    const initialMigrations = db1.getAppliedMigrations();
+    expect(initialMigrations.map((m) => m.version)).toEqual([1, 2]);
 
     expect(db1.getSetting("activeProfile")).toBeNull();
     db1.setSetting("activeProfile", "balanced");
@@ -54,7 +54,7 @@ describe("SQLite database & migrations", () => {
 
     // Reopening runs migrations idempotently and preserves settings
     const db2 = trackDb(openGaoldaDb(dbPath));
-    expect(db2.getAppliedMigrations()).toHaveLength(1);
+    expect(db2.getAppliedMigrations()).toEqual(initialMigrations);
     expect(db2.getSetting("activeProfile")).toBe("performance");
     expect(db2.deleteSetting("activeProfile")).toBe(true);
     expect(db2.deleteSetting("activeProfile")).toBe(false);

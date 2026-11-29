@@ -1,10 +1,22 @@
 import path from "node:path";
 import {
+  type ActiveLocalModelStatus,
+  ActiveLocalModelStatusSchema,
+  type CatalogModelEntry,
+  CatalogModelEntrySchema,
+  type CloudProviderConfig,
+  CloudProviderConfigSchema,
   type DaemonDiscovery,
   type DaemonStatus,
   DaemonStatusSchema,
+  type ExternalProviderDiscovery,
+  ExternalProviderDiscoverySchema,
   type HardwareSnapshot,
   HardwareSnapshotSchema,
+  type HfModelResult,
+  HfModelResultSchema,
+  type LocalModelEntry,
+  LocalModelEntrySchema,
   type Project,
   ProjectSchema,
   type ResourceProfile,
@@ -21,21 +33,35 @@ import { GaoldaRpcClient } from "./client.js";
 
 const DAEMON_NOT_RUNNING_MESSAGE =
   "gaolda-daemon is not running. Start it with: gaolda daemon start";
+const PULL_RPC_TIMEOUT_MS = 10 * 60_000;
+const LOAD_RPC_TIMEOUT_MS = 60_000;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const POSITIVE_INT_RE = /^\d+$/;
 
 export const CLI_USAGE = `Usage: gaolda <command> [options]
 
 Commands:
-  status [--json]                                         Show daemon status
-  hardware [--profile eco|balanced|performance] [--json]  Show or update hardware profile
-  projects list [--json]                                  List registered projects
-  projects add <path> [--name <name>] [--json]            Register a project path
-  projects remove <id> [--json]                           Remove a registered project
-  daemon start [--json]                                   Start gaolda-daemon if not running
-  daemon stop [--json]                                    Stop running gaolda-daemon
+  status [--json]                                                      Show daemon status
+  hardware [--profile eco|balanced|performance] [--json]               Show or update hardware profile
+  projects list [--json]                                               List registered projects
+  projects add <path> [--name <name>] [--json]                         Register a project path
+  projects remove <id> [--json]                                        Remove a registered project
+  models catalog [--json]                                              List curated GGUF catalog entries
+  models list [--json]                                                 List installed local GGUF models
+  models search <query> [--limit <n>] [--json]                         Search Hugging Face GGUF models
+  models pull <catalogId|url> [--sha256 <hex>] [--name <name>] [--json] Download and verify a GGUF model
+  models import <path> [--name <name>] [--copy|--no-copy] [--json]     Import a local GGUF model offline
+  models load <id> [--ctx <n>] [--confirm-oversize] [--json]           Load a local GGUF model via llama-server
+  models unload [--json]                                               Unload the active local GGUF model
+  models status [--json]                                               Show active local model runtime status
+  providers discover [--lan <url>] [--json]                            Discover Ollama / LM Studio nodes
+  providers list [--json]                                              List configured cloud providers
+  daemon start [--json]                                                Start gaolda-daemon if not running
+  daemon stop [--json]                                                 Stop running gaolda-daemon
 
 Options:
-  --json                                                  Output machine-readable JSON
-  -h, --help                                              Show this help message
+  --json                                                               Output machine-readable JSON
+  -h, --help                                                           Show this help message
 `;
 
 /**
@@ -67,6 +93,28 @@ type ParsedCommand =
   | { kind: "projects_list"; json: boolean }
   | { kind: "projects_add"; json: boolean; path: string; name?: string }
   | { kind: "projects_remove"; json: boolean; id: string }
+  | { kind: "models_catalog"; json: boolean }
+  | { kind: "models_list"; json: boolean }
+  | { kind: "models_search"; json: boolean; query: string; limit?: number }
+  | { kind: "models_pull"; json: boolean; target: string; sha256?: string; name?: string }
+  | {
+      kind: "models_import";
+      json: boolean;
+      path: string;
+      name?: string;
+      copyIntoManagedDir?: boolean;
+    }
+  | {
+      kind: "models_load";
+      json: boolean;
+      id: string;
+      ctxSize?: number;
+      confirmOversize: boolean;
+    }
+  | { kind: "models_unload"; json: boolean }
+  | { kind: "models_status"; json: boolean }
+  | { kind: "providers_discover"; json: boolean; lanHosts: string[] }
+  | { kind: "providers_list"; json: boolean }
   | { kind: "daemon_start"; json: boolean }
   | { kind: "daemon_stop"; json: boolean };
 
@@ -74,13 +122,84 @@ function usageError(message: string): ParsedCommand {
   return { kind: "usage_error", message };
 }
 
-function parseCommandArgs(argv: string[]): ParsedCommand {
-  const positionals: string[] = [];
-  let json = false;
-  let hasProfileFlag = false;
-  let profileRaw: string | undefined;
-  let hasNameFlag = false;
-  let nameRaw: string | undefined;
+type OptionName =
+  | "profile"
+  | "name"
+  | "sha256"
+  | "ctx"
+  | "limit"
+  | "lan"
+  | "copy"
+  | "confirmOversize";
+
+interface ParsedFlags {
+  json: boolean;
+  positionals: string[];
+  usedOptions: Set<OptionName>;
+  profile?: string;
+  name?: string;
+  sha256?: string;
+  ctx?: string;
+  limit?: string;
+  lanHosts: string[];
+  copyIntoManagedDir?: boolean;
+  confirmOversize: boolean;
+}
+
+function readOptionValue(
+  argv: string[],
+  index: number,
+  flag: string,
+): { ok: true; value: string; nextIndex: number } | { ok: false; error: ParsedCommand } {
+  const arg = argv[index] ?? "";
+  if (arg === flag) {
+    const next = argv[index + 1];
+    if (next === undefined || next.startsWith("-")) {
+      return { ok: false, error: usageError(`Missing value for ${flag}`) };
+    }
+    return { ok: true, value: next, nextIndex: index + 1 };
+  }
+  const value = arg.slice(flag.length + 1);
+  if (value.length === 0) {
+    return { ok: false, error: usageError(`Missing value for ${flag}`) };
+  }
+  return { ok: true, value, nextIndex: index };
+}
+
+function assertAllowedOptions(
+  used: ReadonlySet<OptionName>,
+  allowed: ReadonlySet<OptionName>,
+  commandLabel: string,
+): ParsedCommand | null {
+  for (const opt of used) {
+    if (!allowed.has(opt)) {
+      return usageError(`Unexpected option for ${commandLabel}`);
+    }
+  }
+  return null;
+}
+
+function parsePositiveIntOption(raw: string, max?: number): number | null {
+  if (!POSITIVE_INT_RE.test(raw)) {
+    return null;
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || (max !== undefined && parsed > max)) {
+    return null;
+  }
+  return parsed;
+}
+
+function parseFlags(
+  argv: string[],
+): { ok: true; flags: ParsedFlags } | { ok: false; error: ParsedCommand } {
+  const flags: ParsedFlags = {
+    json: false,
+    positionals: [],
+    usedOptions: new Set<OptionName>(),
+    lanHosts: [],
+    confirmOversize: false,
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -89,61 +208,285 @@ function parseCommandArgs(argv: string[]): ParsedCommand {
     }
 
     if (arg === "--help" || arg === "-h") {
-      return { kind: "help" };
+      return { ok: false, error: { kind: "help" } };
     }
 
     if (arg === "--json") {
-      json = true;
+      flags.json = true;
       continue;
     }
 
-    if (arg === "--profile") {
-      hasProfileFlag = true;
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) {
-        return usageError("Missing value for --profile (expected eco, balanced, or performance)");
-      }
-      profileRaw = next;
-      i++;
+    if (arg === "--confirm-oversize") {
+      flags.usedOptions.add("confirmOversize");
+      flags.confirmOversize = true;
       continue;
     }
 
-    if (arg.startsWith("--profile=")) {
-      hasProfileFlag = true;
-      profileRaw = arg.slice("--profile=".length);
-      if (profileRaw.length === 0) {
-        return usageError("Missing value for --profile (expected eco, balanced, or performance)");
+    if (arg === "--copy" || arg === "--no-copy" || arg.startsWith("--copy=")) {
+      flags.usedOptions.add("copy");
+      if (arg === "--copy") {
+        flags.copyIntoManagedDir = true;
+      } else if (arg === "--no-copy") {
+        flags.copyIntoManagedDir = false;
+      } else {
+        const rawVal = arg.slice("--copy=".length).toLowerCase();
+        if (rawVal === "true") {
+          flags.copyIntoManagedDir = true;
+        } else if (rawVal === "false") {
+          flags.copyIntoManagedDir = false;
+        } else {
+          return { ok: false, error: usageError(`Invalid value for --copy: ${rawVal}`) };
+        }
       }
       continue;
     }
 
-    if (arg === "--name") {
-      hasNameFlag = true;
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) {
-        return usageError("Missing value for --name");
-      }
-      nameRaw = next;
-      i++;
-      continue;
-    }
+    const valueHandlers: Array<[string, OptionName, (val: string) => void]> = [
+      [
+        "--profile",
+        "profile",
+        (val) => {
+          flags.profile = val;
+        },
+      ],
+      [
+        "--name",
+        "name",
+        (val) => {
+          flags.name = val;
+        },
+      ],
+      [
+        "--sha256",
+        "sha256",
+        (val) => {
+          flags.sha256 = val;
+        },
+      ],
+      [
+        "--ctx",
+        "ctx",
+        (val) => {
+          flags.ctx = val;
+        },
+      ],
+      [
+        "--limit",
+        "limit",
+        (val) => {
+          flags.limit = val;
+        },
+      ],
+      [
+        "--lan",
+        "lan",
+        (val) => {
+          flags.lanHosts.push(val);
+        },
+      ],
+    ];
 
-    if (arg.startsWith("--name=")) {
-      hasNameFlag = true;
-      nameRaw = arg.slice("--name=".length);
-      if (nameRaw.length === 0) {
-        return usageError("Missing value for --name");
+    let matchedValueFlag = false;
+    for (const [flagName, optKey, assign] of valueHandlers) {
+      if (arg === flagName || arg.startsWith(`${flagName}=`)) {
+        const res = readOptionValue(argv, i, flagName);
+        if (!res.ok) {
+          return { ok: false, error: res.error };
+        }
+        flags.usedOptions.add(optKey);
+        assign(res.value);
+        i = res.nextIndex;
+        matchedValueFlag = true;
+        break;
       }
+    }
+    if (matchedValueFlag) {
       continue;
     }
 
     if (arg.startsWith("-")) {
-      return usageError(`Unknown option: ${arg}`);
+      return { ok: false, error: usageError(`Unknown option: ${arg}`) };
     }
 
-    positionals.push(arg);
+    flags.positionals.push(arg);
   }
 
+  return { ok: true, flags };
+}
+
+function parseModelsSubcommand(flags: ParsedFlags): ParsedCommand {
+  const { json, positionals, usedOptions } = flags;
+  const sub = positionals[1];
+  if (!sub) {
+    return usageError(
+      "Missing models subcommand (expected catalog, list, search, pull, import, load, unload, or status)",
+    );
+  }
+
+  switch (sub) {
+    case "catalog":
+    case "list":
+    case "unload":
+    case "status": {
+      const optErr = assertAllowedOptions(usedOptions, new Set(), `models ${sub}`);
+      if (optErr) return optErr;
+      if (positionals.length > 2) {
+        return usageError(`Unexpected argument for models ${sub}: ${positionals[2]}`);
+      }
+      const kindMap = {
+        catalog: "models_catalog",
+        list: "models_list",
+        unload: "models_unload",
+        status: "models_status",
+      } as const;
+      return { kind: kindMap[sub], json };
+    }
+
+    case "search": {
+      const optErr = assertAllowedOptions(usedOptions, new Set(["limit"]), "models search");
+      if (optErr) return optErr;
+      const query = positionals[2];
+      if (!query || query.trim().length === 0) {
+        return usageError("Missing <query> for models search");
+      }
+      if (positionals.length > 3) {
+        return usageError(`Unexpected argument for models search: ${positionals[3]}`);
+      }
+      let limit: number | undefined;
+      if (flags.limit !== undefined) {
+        const parsedLimit = parsePositiveIntOption(flags.limit, 100);
+        if (parsedLimit === null) {
+          return usageError("Invalid value for --limit (expected integer 1..100)");
+        }
+        limit = parsedLimit;
+      }
+      return {
+        kind: "models_search",
+        json,
+        query,
+        ...(limit !== undefined ? { limit } : {}),
+      };
+    }
+
+    case "pull": {
+      const optErr = assertAllowedOptions(usedOptions, new Set(["sha256", "name"]), "models pull");
+      if (optErr) return optErr;
+      const target = positionals[2];
+      if (!target || target.trim().length === 0) {
+        return usageError("Missing <catalogId|url> for models pull");
+      }
+      if (positionals.length > 3) {
+        return usageError(`Unexpected argument for models pull: ${positionals[3]}`);
+      }
+      let sha256: string | undefined;
+      if (flags.sha256 !== undefined) {
+        if (!SHA256_HEX_RE.test(flags.sha256.trim())) {
+          return usageError("Invalid value for --sha256 (expected 64-character hex string)");
+        }
+        sha256 = flags.sha256.trim().toLowerCase();
+      }
+      return {
+        kind: "models_pull",
+        json,
+        target,
+        ...(sha256 !== undefined ? { sha256 } : {}),
+        ...(flags.name !== undefined ? { name: flags.name } : {}),
+      };
+    }
+
+    case "import": {
+      const optErr = assertAllowedOptions(usedOptions, new Set(["name", "copy"]), "models import");
+      if (optErr) return optErr;
+      const modelPath = positionals[2];
+      if (!modelPath || modelPath.trim().length === 0) {
+        return usageError("Missing <path> for models import");
+      }
+      if (positionals.length > 3) {
+        return usageError(`Unexpected argument for models import: ${positionals[3]}`);
+      }
+      return {
+        kind: "models_import",
+        json,
+        path: modelPath,
+        ...(flags.name !== undefined ? { name: flags.name } : {}),
+        ...(flags.copyIntoManagedDir !== undefined
+          ? { copyIntoManagedDir: flags.copyIntoManagedDir }
+          : {}),
+      };
+    }
+
+    case "load": {
+      const optErr = assertAllowedOptions(
+        usedOptions,
+        new Set(["ctx", "confirmOversize"]),
+        "models load",
+      );
+      if (optErr) return optErr;
+      const id = positionals[2];
+      if (!id || id.trim().length === 0) {
+        return usageError("Missing <id> for models load");
+      }
+      if (positionals.length > 3) {
+        return usageError(`Unexpected argument for models load: ${positionals[3]}`);
+      }
+      let ctxSize: number | undefined;
+      if (flags.ctx !== undefined) {
+        const parsedCtx = parsePositiveIntOption(flags.ctx);
+        if (parsedCtx === null) {
+          return usageError("Invalid value for --ctx (expected positive integer)");
+        }
+        ctxSize = parsedCtx;
+      }
+      return {
+        kind: "models_load",
+        json,
+        id,
+        ...(ctxSize !== undefined ? { ctxSize } : {}),
+        confirmOversize: flags.confirmOversize,
+      };
+    }
+
+    default:
+      return usageError(`Unknown models subcommand: ${sub}`);
+  }
+}
+
+function parseProvidersSubcommand(flags: ParsedFlags): ParsedCommand {
+  const { json, positionals, usedOptions, lanHosts } = flags;
+  const sub = positionals[1];
+  if (!sub) {
+    return usageError("Missing providers subcommand (expected discover or list)");
+  }
+
+  if (sub === "discover") {
+    const optErr = assertAllowedOptions(usedOptions, new Set(["lan"]), "providers discover");
+    if (optErr) return optErr;
+    if (positionals.length > 2) {
+      return usageError(`Unexpected argument for providers discover: ${positionals[2]}`);
+    }
+    return { kind: "providers_discover", json, lanHosts };
+  }
+
+  if (sub === "list") {
+    const optErr = assertAllowedOptions(usedOptions, new Set(), "providers list");
+    if (optErr) return optErr;
+    if (positionals.length > 2) {
+      return usageError(`Unexpected argument for providers list: ${positionals[2]}`);
+    }
+    return { kind: "providers_list", json };
+  }
+
+  return usageError(`Unknown providers subcommand: ${sub}`);
+}
+
+function parseCommandArgs(argv: string[]): ParsedCommand {
+  const parsedFlags = parseFlags(argv);
+  if (!parsedFlags.ok) {
+    return parsedFlags.error;
+  }
+
+  const { flags } = parsedFlags;
+  const { json, positionals, usedOptions } = flags;
   const root = positionals[0];
   if (!root) {
     return usageError("Missing command");
@@ -151,9 +494,8 @@ function parseCommandArgs(argv: string[]): ParsedCommand {
 
   switch (root) {
     case "status": {
-      if (hasProfileFlag || hasNameFlag) {
-        return usageError("Unexpected option for status command");
-      }
+      const optErr = assertAllowedOptions(usedOptions, new Set(), "status");
+      if (optErr) return optErr;
       if (positionals.length > 1) {
         return usageError(`Unexpected argument for status: ${positionals[1]}`);
       }
@@ -161,44 +503,39 @@ function parseCommandArgs(argv: string[]): ParsedCommand {
     }
 
     case "hardware": {
-      if (hasNameFlag) {
-        return usageError("Unexpected option --name for hardware command");
-      }
+      const optErr = assertAllowedOptions(usedOptions, new Set(["profile"]), "hardware");
+      if (optErr) return optErr;
       if (positionals.length > 1) {
         return usageError(`Unexpected argument for hardware: ${positionals[1]}`);
       }
-      if (!hasProfileFlag) {
+      if (!usedOptions.has("profile")) {
         return { kind: "hardware", json };
       }
-      const parsedProfile = ResourceProfileSchema.safeParse(profileRaw);
+      const parsedProfile = ResourceProfileSchema.safeParse(flags.profile);
       if (!parsedProfile.success) {
         return usageError(
-          `Invalid profile "${profileRaw ?? ""}". Expected one of: eco, balanced, performance`,
+          `Invalid profile "${flags.profile ?? ""}". Expected one of: eco, balanced, performance`,
         );
       }
       return { kind: "hardware", json, profile: parsedProfile.data };
     }
 
     case "projects": {
-      if (hasProfileFlag) {
-        return usageError("Unexpected option --profile for projects command");
-      }
       const sub = positionals[1];
       if (!sub) {
         return usageError("Missing projects subcommand (expected list, add, or remove)");
       }
-
       if (sub === "list") {
-        if (hasNameFlag) {
-          return usageError("Unexpected option --name for projects list");
-        }
+        const optErr = assertAllowedOptions(usedOptions, new Set(), "projects list");
+        if (optErr) return optErr;
         if (positionals.length > 2) {
           return usageError(`Unexpected argument for projects list: ${positionals[2]}`);
         }
         return { kind: "projects_list", json };
       }
-
       if (sub === "add") {
+        const optErr = assertAllowedOptions(usedOptions, new Set(["name"]), "projects add");
+        if (optErr) return optErr;
         const projectPath = positionals[2];
         if (!projectPath) {
           return usageError("Missing <path> for projects add");
@@ -210,14 +547,12 @@ function parseCommandArgs(argv: string[]): ParsedCommand {
           kind: "projects_add",
           json,
           path: projectPath,
-          ...(nameRaw !== undefined ? { name: nameRaw } : {}),
+          ...(flags.name !== undefined ? { name: flags.name } : {}),
         };
       }
-
       if (sub === "remove") {
-        if (hasNameFlag) {
-          return usageError("Unexpected option --name for projects remove");
-        }
+        const optErr = assertAllowedOptions(usedOptions, new Set(), "projects remove");
+        if (optErr) return optErr;
         const id = positionals[2];
         if (!id) {
           return usageError("Missing <id> for projects remove");
@@ -227,14 +562,18 @@ function parseCommandArgs(argv: string[]): ParsedCommand {
         }
         return { kind: "projects_remove", json, id };
       }
-
       return usageError(`Unknown projects subcommand: ${sub}`);
     }
 
+    case "models":
+      return parseModelsSubcommand(flags);
+
+    case "providers":
+      return parseProvidersSubcommand(flags);
+
     case "daemon": {
-      if (hasProfileFlag || hasNameFlag) {
-        return usageError("Unexpected option for daemon command");
-      }
+      const optErr = assertAllowedOptions(usedOptions, new Set(), "daemon");
+      if (optErr) return optErr;
       const sub = positionals[1];
       if (!sub) {
         return usageError("Missing daemon subcommand (expected start or stop)");
@@ -269,8 +608,38 @@ function resolveCliProjectPath(rawPath: string): string {
   return normalizeRepoPath(resolved);
 }
 
+function resolveCliLocalFilePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0 || isWindowsDriveOrUncPath(trimmed)) {
+    return trimmed;
+  }
+  return path.isAbsolute(trimmed) ? trimmed : path.resolve(trimmed);
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function formatJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KiB`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
 function formatKeyValueSection(
@@ -335,6 +704,107 @@ function formatProjectsHuman(projects: readonly Project[]): string {
   return formatTable(
     ["ID", "NAME", "PATH", "LAST OPENED"],
     projects.map((p) => [p.id, p.name, p.path, p.lastOpenedAt ?? "-"]),
+  );
+}
+
+function formatCatalogHuman(entries: readonly CatalogModelEntry[]): string {
+  if (entries.length === 0) {
+    return "No catalog models available.\n";
+  }
+  return formatTable(
+    ["ID", "NAME", "QUANT", "SIZE", "PROFILE", "CTX", "FIM"],
+    entries.map((m) => [
+      m.id,
+      m.name,
+      m.quantization,
+      formatBytes(m.sizeBytes),
+      m.minProfile,
+      String(m.defaultCtx),
+      m.supportsFim ? "yes" : "no",
+    ]),
+  );
+}
+
+function formatLocalModelsHuman(models: readonly LocalModelEntry[]): string {
+  if (models.length === 0) {
+    return "No local models installed.\n";
+  }
+  return formatTable(
+    ["ID", "NAME", "QUANT", "SIZE", "SOURCE", "PATH"],
+    models.map((m) => [
+      m.id,
+      m.name,
+      m.quantization,
+      formatBytes(m.sizeBytes),
+      m.source,
+      m.localPath,
+    ]),
+  );
+}
+
+function formatHfSearchHuman(results: readonly HfModelResult[]): string {
+  if (results.length === 0) {
+    return "No matching Hugging Face GGUF models found.\n";
+  }
+  return formatTable(
+    ["REPO", "FILE", "QUANT", "SIZE", "DOWNLOADS", "LIKES"],
+    results.map((r) => [
+      r.repoId,
+      r.fileName,
+      r.quantization,
+      formatBytes(r.sizeBytes),
+      String(r.downloads),
+      String(r.likes),
+    ]),
+  );
+}
+
+function formatActiveModelStatusHuman(status: ActiveLocalModelStatus): string {
+  return formatKeyValueSection("Gaolda Local Model Status", [
+    ["State", status.state],
+    ["Model", status.modelName ?? "-"],
+    ["Model ID", status.modelId ?? "-"],
+    ["Base URL", status.baseUrl ?? "-"],
+    ["Context Size", status.ctxSize !== null ? String(status.ctxSize) : "-"],
+    ["Estimated RAM", status.estimatedRamMb !== null ? `${status.estimatedRamMb} MiB` : "-"],
+    ["Throughput", status.tokensPerSec !== null ? `${status.tokensPerSec} tok/s` : "-"],
+    ["Last Used", status.lastUsedAt ?? "-"],
+  ]);
+}
+
+function formatExternalProvidersHuman(providers: readonly ExternalProviderDiscovery[]): string {
+  if (providers.length === 0) {
+    return "No external providers discovered.\n";
+  }
+  return formatTable(
+    ["ID", "KIND", "SCOPE", "BASE URL", "REACHABLE", "LATENCY", "MODELS"],
+    providers.map((p) => [
+      p.id,
+      p.kind,
+      p.scope,
+      p.baseUrl,
+      p.reachable ? "yes" : "no",
+      p.latencyMs !== null ? `${p.latencyMs}ms` : "-",
+      p.models.length > 0 ? p.models.join(", ") : "-",
+    ]),
+  );
+}
+
+function formatCloudProvidersHuman(providers: readonly CloudProviderConfig[]): string {
+  if (providers.length === 0) {
+    return "No cloud providers configured.\n";
+  }
+  return formatTable(
+    ["ID", "PROVIDER", "NAME", "MODEL", "API KEY", "CACHE", "ENABLED"],
+    providers.map((p) => [
+      p.id,
+      p.provider,
+      p.displayName,
+      p.defaultModel,
+      p.hasApiKey ? (p.keyHint ?? "configured") : "none",
+      p.promptCacheEnabled ? "on" : "off",
+      p.enabled ? "yes" : "no",
+    ]),
   );
 }
 
@@ -444,9 +914,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
           const raw = await client.call("daemon.status", {});
           return DaemonStatusSchema.parse(raw);
         });
-        if (!res.ok) {
-          return res.result;
-        }
+        if (!res.ok) return res.result;
         return {
           exitCode: 0,
           stdout: parsed.json ? formatJson(res.value) : formatStatusHuman(res.value),
@@ -462,9 +930,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
               : await client.call("hardware.snapshot", {});
           return HardwareSnapshotSchema.parse(raw);
         });
-        if (!res.ok) {
-          return res.result;
-        }
+        if (!res.ok) return res.result;
         return {
           exitCode: 0,
           stdout: parsed.json ? formatJson(res.value) : formatHardwareHuman(res.value),
@@ -477,9 +943,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
           const raw = await client.call("projects.list", {});
           return ProjectSchema.array().parse(raw);
         });
-        if (!res.ok) {
-          return res.result;
-        }
+        if (!res.ok) return res.result;
         return {
           exitCode: 0,
           stdout: parsed.json ? formatJson(res.value) : formatProjectsHuman(res.value),
@@ -498,9 +962,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
           const raw = await client.call("projects.register", params);
           return ProjectSchema.parse(raw);
         });
-        if (!res.ok) {
-          return res.result;
-        }
+        if (!res.ok) return res.result;
         return {
           exitCode: 0,
           stdout: parsed.json
@@ -514,9 +976,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
         const res = await withLiveClient(runDir, deps, async (client) =>
           client.call("projects.remove", { id: parsed.id }),
         );
-        if (!res.ok) {
-          return res.result;
-        }
+        if (!res.ok) return res.result;
         return {
           exitCode: 0,
           stdout: parsed.json
@@ -524,6 +984,180 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
             : res.value.removed
               ? `Removed project ${parsed.id}\n`
               : `Project not found: ${parsed.id}\n`,
+          stderr: "",
+        };
+      }
+
+      case "models_catalog": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const raw = await client.call("models.catalog", {});
+          return CatalogModelEntrySchema.array().parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : formatCatalogHuman(res.value),
+          stderr: "",
+        };
+      }
+
+      case "models_list": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const raw = await client.call("models.list", {});
+          return LocalModelEntrySchema.array().parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : formatLocalModelsHuman(res.value),
+          stderr: "",
+        };
+      }
+
+      case "models_search": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const raw = await client.call("models.searchHf", {
+            query: parsed.query,
+            ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
+          });
+          return HfModelResultSchema.array().parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : formatHfSearchHuman(res.value),
+          stderr: "",
+        };
+      }
+
+      case "models_pull": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const params: Record<string, unknown> = isHttpUrl(parsed.target)
+            ? { url: parsed.target }
+            : { catalogId: parsed.target };
+          if (parsed.sha256 !== undefined) {
+            params.expectedSha256 = parsed.sha256;
+          }
+          if (parsed.name !== undefined) {
+            params.name = parsed.name;
+          }
+          const raw = await client.call("models.download", params, {
+            timeoutMs: deps.timeoutMs ?? PULL_RPC_TIMEOUT_MS,
+          });
+          return LocalModelEntrySchema.parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : `Downloaded ${res.value.name} (${res.value.id}) -> ${res.value.localPath} [${res.value.quantization}, ${formatBytes(res.value.sizeBytes)}]\n`,
+          stderr: "",
+        };
+      }
+
+      case "models_import": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const params: Record<string, unknown> = {
+            sourcePath: resolveCliLocalFilePath(parsed.path),
+          };
+          if (parsed.name !== undefined) {
+            params.displayName = parsed.name;
+          }
+          if (parsed.copyIntoManagedDir !== undefined) {
+            params.copyIntoManagedDir = parsed.copyIntoManagedDir;
+          }
+          const raw = await client.call("models.importLocal", params, {
+            timeoutMs: deps.timeoutMs ?? PULL_RPC_TIMEOUT_MS,
+          });
+          return LocalModelEntrySchema.parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : `Imported ${res.value.name} (${res.value.id}) -> ${res.value.localPath} [${res.value.quantization}, ${formatBytes(res.value.sizeBytes)}]\n`,
+          stderr: "",
+        };
+      }
+
+      case "models_load": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const params: Record<string, unknown> = { id: parsed.id };
+          if (parsed.ctxSize !== undefined) {
+            params.ctxSize = parsed.ctxSize;
+          }
+          if (parsed.confirmOversize) {
+            params.confirmOversize = true;
+          }
+          const raw = await client.call("models.load", params, {
+            timeoutMs: deps.timeoutMs ?? LOAD_RPC_TIMEOUT_MS,
+          });
+          return ActiveLocalModelStatusSchema.parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : formatActiveModelStatusHuman(res.value),
+          stderr: "",
+        };
+      }
+
+      case "models_unload": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const raw = await client.call("models.unload", {});
+          return ActiveLocalModelStatusSchema.parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : `Local model unloaded (state=${res.value.state}).\n`,
+          stderr: "",
+        };
+      }
+
+      case "models_status": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const raw = await client.call("models.activeStatus", {});
+          return ActiveLocalModelStatusSchema.parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : formatActiveModelStatusHuman(res.value),
+          stderr: "",
+        };
+      }
+
+      case "providers_discover": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const params: Record<string, unknown> = {};
+          if (parsed.lanHosts.length > 0) {
+            params.lanHosts = parsed.lanHosts;
+          }
+          const raw = await client.call("providers.discover", params);
+          return ExternalProviderDiscoverySchema.array().parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : formatExternalProvidersHuman(res.value),
+          stderr: "",
+        };
+      }
+
+      case "providers_list": {
+        const res = await withLiveClient(runDir, deps, async (client) => {
+          const raw = await client.call("providers.list", {});
+          return CloudProviderConfigSchema.array().parse(raw);
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : formatCloudProvidersHuman(res.value),
           stderr: "",
         };
       }

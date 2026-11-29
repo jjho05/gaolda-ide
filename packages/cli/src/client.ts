@@ -1,15 +1,25 @@
 import {
+  type ActiveLocalModelStatus,
   type AgentHostStatus,
+  type CatalogModelEntry,
+  type CloudProviderConfig,
   type DaemonDiscovery,
   DaemonDiscoverySchema,
   type DaemonStatus,
   type EditorSettings,
+  type ExternalProviderDiscovery,
   type HardwareSnapshot,
+  type HfModelResult,
   type IdeHostStatus,
   JsonRpcErrorSchema,
   JsonRpcResponseSchema,
+  type LlamaRuntimeStatus,
+  type LocalModelEntry,
+  type ModelRoutingConfig,
   type Project,
+  type RamEstimate,
   type RpcMethod,
+  type TurnTokenEstimate,
   type UiPreferences,
 } from "@gaolda/contracts";
 
@@ -36,6 +46,28 @@ export interface RpcMethodResultMap {
   "settings.set": UiPreferences;
   "editorSettings.get": EditorSettings;
   "editorSettings.set": EditorSettings;
+  "models.catalog": CatalogModelEntry[];
+  "models.searchHf": HfModelResult[];
+  "models.list": LocalModelEntry[];
+  "models.estimateRam": RamEstimate;
+  "models.download": LocalModelEntry;
+  "models.cancelDownload": { cancelled: boolean };
+  "models.importLocal": LocalModelEntry;
+  "models.remove": { removed: boolean };
+  "models.runtimeStatus": LlamaRuntimeStatus;
+  "models.installRuntime": LlamaRuntimeStatus;
+  "models.importRuntime": LlamaRuntimeStatus;
+  "models.load": ActiveLocalModelStatus;
+  "models.unload": ActiveLocalModelStatus;
+  "models.activeStatus": ActiveLocalModelStatus;
+  "providers.discover": ExternalProviderDiscovery[];
+  "providers.list": CloudProviderConfig[];
+  "providers.save": CloudProviderConfig;
+  "providers.deleteKey": { deleted: boolean };
+  "providers.test": { ok: boolean; latencyMs: number | null; error?: string | null };
+  "router.getConfig": ModelRoutingConfig;
+  "router.setConfig": ModelRoutingConfig;
+  "router.estimateTurnTokens": TurnTokenEstimate;
 }
 
 /**
@@ -121,18 +153,20 @@ export class GaoldaRpcClient {
   async call<M extends RpcMethod>(
     method: M,
     params: Record<string, unknown> = {},
+    callOpts?: { timeoutMs?: number },
   ): Promise<RpcMethodResultMap[M]> {
     if (this.closed) {
       throw new GaoldaRpcError("RPC client is closed");
     }
 
+    const effectiveTimeoutMs = callOpts?.timeoutMs ?? this.timeoutMs;
     const controller = new AbortController();
     this.activeControllers.add(controller);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, this.timeoutMs);
+    }, effectiveTimeoutMs);
 
     const url = `http://${this.discovery.host}:${this.discovery.port}/rpc`;
     const requestId = this.nextId++;
@@ -205,9 +239,12 @@ export class GaoldaRpcClient {
         throw err;
       }
       if (timedOut) {
-        throw new GaoldaRpcError(`RPC request timed out after ${this.timeoutMs}ms (${method})`, {
-          cause: err,
-        });
+        throw new GaoldaRpcError(
+          `RPC request timed out after ${effectiveTimeoutMs}ms (${method})`,
+          {
+            cause: err,
+          },
+        );
       }
       if (this.closed || controller.signal.aborted) {
         throw new GaoldaRpcError(`RPC request aborted (${method})`, { cause: err });
