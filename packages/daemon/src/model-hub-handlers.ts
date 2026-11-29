@@ -38,6 +38,7 @@ import {
   CURATED_GGUF_CATALOG,
   ChecksumMismatchError,
   DownloadCancelledError,
+  type DownloadVerifiedFileResult,
   HybridModelRouter,
   InvalidGgufError,
   InvalidProviderUrlError,
@@ -389,6 +390,19 @@ function sanitizeSecretFromText(text: string, secret?: string | null): string {
   return trimmed.replaceAll(secret, "[REDACTED]");
 }
 
+function normalizeDestKey(destPath: string): string {
+  const resolved = path.resolve(destPath);
+  return process.platform === "win32" || process.platform === "darwin"
+    ? resolved.toLowerCase()
+    : resolved;
+}
+
+interface ActiveDownloadEntry {
+  controller: AbortController;
+  destKey: string;
+  promise: Promise<unknown>;
+}
+
 function buildProviderProbeRequest(
   kind: CloudProviderKind,
   normalizedBaseUrl: string,
@@ -434,13 +448,13 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
   const secretStore: DaemonSecretStore = opts.secretStore ?? new KeychainSecretStore();
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const externalLlamaController = opts.llamaController;
-  const activeDownloads = new Map<string, AbortController>();
+  const activeDownloads = new Map<string, ActiveDownloadEntry>();
+  const activeDestPaths = new Set<string>();
 
   let dbRef: GaoldaDb | null = null;
   let store: ModelStore | null = null;
   let llamaController: LlamaServerController | null = externalLlamaController ?? null;
   let syncQueue: Promise<void> = Promise.resolve();
-  let syncInProgress = false;
 
   function requireStore(): ModelStore {
     if (!store || !dbRef || !dbRef.isOpen) {
@@ -459,7 +473,6 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         opts.broadcastEvent({ method: "models.status", params: status });
         if (
           !opts.isStopping() &&
-          !syncInProgress &&
           status.state === "unloaded" &&
           store !== null &&
           dbRef !== null &&
@@ -587,27 +600,91 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
       if (typeof agentCtrl.reconfigureProviders !== "function") {
         return;
       }
-      syncInProgress = true;
-      try {
-        const config = await computeAgentProviderConfig();
-        if (opts.isStopping()) {
-          return;
-        }
-        const maybeStatus = await agentCtrl.reconfigureProviders(config);
-        if (maybeStatus !== null && !opts.isStopping()) {
-          opts.broadcastEvent({
-            method: "agent.status",
-            params: AgentHostStatusSchema.parse(maybeStatus),
-          });
-        }
-      } finally {
-        syncInProgress = false;
+      const config = await computeAgentProviderConfig();
+      if (opts.isStopping()) {
+        return;
+      }
+      const maybeStatus = await agentCtrl.reconfigureProviders(config);
+      if (maybeStatus !== null && !opts.isStopping()) {
+        opts.broadcastEvent({
+          method: "agent.status",
+          params: AgentHostStatusSchema.parse(maybeStatus),
+        });
       }
     };
 
     const next = syncQueue.then(run, run);
     syncQueue = next.catch(() => undefined);
     return next;
+  }
+
+  async function runTrackedDownload<T>(params: {
+    downloadId: string;
+    url: string;
+    destPath: string;
+    expectedSha256?: string;
+    target: "model" | "runtime";
+    offlineMode: boolean;
+    onDownloaded: (downloaded: DownloadVerifiedFileResult) => Promise<T> | T;
+  }): Promise<T> {
+    const destKey = normalizeDestKey(params.destPath);
+    const safeFileName = path.basename(params.destPath);
+
+    if (activeDownloads.has(params.downloadId)) {
+      throw new ModelHubParamsError(`Download "${params.downloadId}" is already active`);
+    }
+    if (activeDestPaths.has(destKey)) {
+      throw new ModelHubParamsError(
+        `A download targeting "${safeFileName}" is already in progress`,
+      );
+    }
+
+    const abortController = new AbortController();
+    const entry: ActiveDownloadEntry = {
+      controller: abortController,
+      destKey,
+      promise: Promise.resolve(),
+    };
+    activeDestPaths.add(destKey);
+    activeDownloads.set(params.downloadId, entry);
+
+    const task = (async (): Promise<T> => {
+      try {
+        const downloaded = await downloadVerifiedFile({
+          url: params.url,
+          destPath: params.destPath,
+          ...(params.expectedSha256 !== undefined ? { expectedSha256: params.expectedSha256 } : {}),
+          offlineMode: params.offlineMode,
+          signal: abortController.signal,
+          downloadId: params.downloadId,
+          target: params.target,
+          fetchImpl,
+          onProgress: (event: DownloadProgressEvent) => {
+            opts.broadcastEvent({ method: "models.downloadProgress", params: event });
+          },
+        });
+
+        if (opts.isStopping() || !dbRef || !dbRef.isOpen) {
+          await fs.promises.rm(downloaded.path, { force: true }).catch(() => undefined);
+          throw new DownloadCancelledError(safeFileName);
+        }
+
+        if (downloaded.sizeBytes <= 0) {
+          await fs.promises.rm(downloaded.path, { force: true }).catch(() => undefined);
+          throw new Error(`Downloaded ${params.target} "${safeFileName}" is empty (0 bytes)`);
+        }
+
+        return await params.onDownloaded(downloaded);
+      } finally {
+        if (activeDownloads.get(params.downloadId) === entry) {
+          activeDownloads.delete(params.downloadId);
+        }
+        activeDestPaths.delete(destKey);
+      }
+    })();
+
+    entry.promise = task;
+    return await task;
   }
 
   return {
@@ -628,9 +705,12 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
     },
 
     async disposeOnStop(): Promise<void> {
-      for (const [downloadId, controller] of activeDownloads) {
-        controller.abort(new Error("Daemon shutting down"));
-        activeDownloads.delete(downloadId);
+      const pendingDownloads = Array.from(activeDownloads.values());
+      for (const entry of pendingDownloads) {
+        entry.controller.abort(new Error("Daemon shutting down"));
+      }
+      if (pendingDownloads.length > 0) {
+        await Promise.allSettled(pendingDownloads.map((entry) => entry.promise));
       }
 
       if (llamaController) {
@@ -756,61 +836,40 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         const expectedSha256 =
           parsed.data.expectedSha256 ?? parsed.data.sha256 ?? catalogEntry?.sha256;
         const downloadId = parsed.data.downloadId ?? crypto.randomUUID();
-        if (activeDownloads.has(downloadId)) {
-          throw new ModelHubParamsError(`Download "${downloadId}" is already active`);
-        }
 
-        const abortController = new AbortController();
-        activeDownloads.set(downloadId, abortController);
+        return runTrackedDownload({
+          downloadId,
+          url: parsedUrl.toString(),
+          destPath,
+          ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+          target: "model",
+          offlineMode,
+          onDownloaded: (downloaded) => {
+            const modelEntry = LocalModelEntrySchema.parse({
+              id: catalogEntry?.id ?? parsed.data.id ?? `hf-${downloaded.sha256.slice(0, 16)}`,
+              name:
+                parsed.data.name ??
+                catalogEntry?.name ??
+                (safeFileName.replace(/\.gguf$/i, "") || safeFileName),
+              repoId:
+                parsed.data.repoId !== undefined
+                  ? parsed.data.repoId
+                  : (catalogEntry?.repoId ?? inferRepoIdFromUrl(parsedUrl)),
+              fileName: safeFileName,
+              quantization:
+                parsed.data.quantization ??
+                catalogEntry?.quantization ??
+                inferQuantizationFromFilename(safeFileName),
+              sizeBytes: downloaded.sizeBytes,
+              sha256: downloaded.sha256,
+              localPath: downloaded.path,
+              source: parsed.data.source ?? (catalogEntry ? "catalog" : "huggingface"),
+              createdAt: new Date().toISOString(),
+            });
 
-        try {
-          const downloaded = await downloadVerifiedFile({
-            url: parsedUrl.toString(),
-            destPath,
-            ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
-            offlineMode,
-            signal: abortController.signal,
-            downloadId,
-            target: "model",
-            fetchImpl,
-            onProgress: (event: DownloadProgressEvent) => {
-              opts.broadcastEvent({ method: "models.downloadProgress", params: event });
-            },
-          });
-
-          if (downloaded.sizeBytes <= 0) {
-            await fs.promises.rm(downloaded.path, { force: true }).catch(() => undefined);
-            throw new Error(`Downloaded model "${safeFileName}" is empty (0 bytes)`);
-          }
-
-          const modelEntry = LocalModelEntrySchema.parse({
-            id: catalogEntry?.id ?? parsed.data.id ?? `hf-${downloaded.sha256.slice(0, 16)}`,
-            name:
-              parsed.data.name ??
-              catalogEntry?.name ??
-              (safeFileName.replace(/\.gguf$/i, "") || safeFileName),
-            repoId:
-              parsed.data.repoId !== undefined
-                ? parsed.data.repoId
-                : (catalogEntry?.repoId ?? inferRepoIdFromUrl(parsedUrl)),
-            fileName: safeFileName,
-            quantization:
-              parsed.data.quantization ??
-              catalogEntry?.quantization ??
-              inferQuantizationFromFilename(safeFileName),
-            sizeBytes: downloaded.sizeBytes,
-            sha256: downloaded.sha256,
-            localPath: downloaded.path,
-            source: parsed.data.source ?? (catalogEntry ? "catalog" : "huggingface"),
-            createdAt: new Date().toISOString(),
-          });
-
-          return upsertModelReplacingSamePath(modelEntry);
-        } finally {
-          if (activeDownloads.get(downloadId) === abortController) {
-            activeDownloads.delete(downloadId);
-          }
-        }
+            return upsertModelReplacingSamePath(modelEntry);
+          },
+        });
       });
 
       registerMethod("models.cancelDownload", (params): { cancelled: boolean } => {
@@ -821,12 +880,11 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             parsed.error.flatten(),
           );
         }
-        const controller = activeDownloads.get(parsed.data.downloadId);
-        if (!controller || controller.signal.aborted) {
+        const entry = activeDownloads.get(parsed.data.downloadId);
+        if (!entry || entry.controller.signal.aborted) {
           return { cancelled: false };
         }
-        activeDownloads.delete(parsed.data.downloadId);
-        controller.abort(new Error("Cancelled by user"));
+        entry.controller.abort(new Error("Cancelled by user"));
         return { cancelled: true };
       });
 
@@ -904,54 +962,34 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         const expectedSha256 = parsed.data.expectedSha256 ?? parsed.data.sha256;
         const downloadId = parsed.data.downloadId ?? crypto.randomUUID();
 
-        if (activeDownloads.has(downloadId)) {
-          throw new ModelHubParamsError(`Download "${downloadId}" is already active`);
-        }
-        const abortController = new AbortController();
-        activeDownloads.set(downloadId, abortController);
+        return runTrackedDownload({
+          downloadId,
+          url: parsedUrl.toString(),
+          destPath,
+          ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+          target: "runtime",
+          offlineMode,
+          onDownloaded: async (downloaded) => {
+            if (process.platform !== "win32") {
+              await fs.promises.chmod(downloaded.path, 0o755);
+            }
 
-        try {
-          const downloaded = await downloadVerifiedFile({
-            url: parsedUrl.toString(),
-            destPath,
-            ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
-            offlineMode,
-            signal: abortController.signal,
-            downloadId,
-            target: "runtime",
-            fetchImpl,
-            onProgress: (event: DownloadProgressEvent) => {
-              opts.broadcastEvent({ method: "models.downloadProgress", params: event });
-            },
-          });
-
-          if (downloaded.sizeBytes <= 0) {
-            await fs.promises.rm(downloaded.path, { force: true }).catch(() => undefined);
-            throw new Error("Downloaded llama-server runtime is empty (0 bytes)");
-          }
-
-          if (process.platform !== "win32") {
-            await fs.promises.chmod(downloaded.path, 0o755);
-          }
-
-          const backend = parsed.data.backend ?? (await opts.buildHardwareSnapshot()).gpuBackend;
-          const runtimeStatus = LlamaRuntimeStatusSchema.parse({
-            installed: true,
-            binaryPath: downloaded.path,
-            backend,
-            version: parsed.data.version ?? null,
-            sha256: downloaded.sha256,
-          });
-          requireLlamaController().setRuntime(runtimeStatus);
-          if (dbRef) {
+            const backend = parsed.data.backend ?? (await opts.buildHardwareSnapshot()).gpuBackend;
+            if (opts.isStopping() || !dbRef || !dbRef.isOpen) {
+              throw new DownloadCancelledError(path.basename(downloaded.path));
+            }
+            const runtimeStatus = LlamaRuntimeStatusSchema.parse({
+              installed: true,
+              binaryPath: downloaded.path,
+              backend,
+              version: parsed.data.version ?? null,
+              sha256: downloaded.sha256,
+            });
+            requireLlamaController().setRuntime(runtimeStatus);
             persistRuntimeMetadata(runtimeStatus);
-          }
-          return runtimeStatus;
-        } finally {
-          if (activeDownloads.get(downloadId) === abortController) {
-            activeDownloads.delete(downloadId);
-          }
-        }
+            return runtimeStatus;
+          },
+        });
       });
 
       registerMethod("models.importRuntime", async (params): Promise<LlamaRuntimeStatus> => {

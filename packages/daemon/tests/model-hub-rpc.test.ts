@@ -1073,4 +1073,270 @@ describe("daemon Model Hub, Provider & Hybrid Router RPC integration (Task 5)", 
       ws.close();
     }
   });
+
+  it("regression (Fix 1): stop() awaits active download cleanup so no .part file or late DB write survives shutdown", async () => {
+    const root = makeTempDir("gaolda-m2-stop-dl-");
+    const runDir = path.join(root, "run");
+    const dbPath = path.join(root, "gaolda.sqlite");
+    const modelsDir = path.join(root, "models");
+    const runtimesDir = path.join(root, "runtimes");
+
+    let chunkWrittenResolve!: () => void;
+    const chunkWritten = new Promise<void>((resolve) => {
+      chunkWrittenResolve = resolve;
+    });
+
+    const slowCancelFetch: typeof fetch = async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(makeFakeGgufBuffer("in-flight-stop"));
+          chunkWrittenResolve();
+        },
+        async cancel() {
+          // Delay stream teardown slightly to verify disposeOnStop() awaits full cleanup
+          await new Promise((r) => setTimeout(r, 60));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": "8192",
+        },
+      });
+    };
+
+    activeServer = createDaemonServer({
+      runDir,
+      dbPath,
+      modelsDir,
+      runtimesDir,
+      secretStore: new KeychainSecretStore({ fallback: { mode: "memory" } }),
+      fetchImpl: slowCancelFetch,
+    });
+    const info = await activeServer.start();
+
+    const dlPromise = rpc(info, "models.download", {
+      url: "https://example.invalid/slow-stop.gguf",
+      fileName: "slow-stop.gguf",
+      downloadId: "dl-stop-race",
+    }).catch(() => null);
+
+    await chunkWritten;
+    const partPath = path.join(modelsDir, "slow-stop.gguf.part");
+    await vi.waitFor(() => {
+      expect(fs.existsSync(partPath)).toBe(true);
+    });
+
+    await activeServer.stop();
+    activeServer = null;
+
+    // Immediately after stop() resolves, .part must ALREADY be deleted (never dangling)
+    expect(fs.existsSync(partPath)).toBe(false);
+    expect(fs.existsSync(path.join(modelsDir, "slow-stop.gguf"))).toBe(false);
+    await dlPromise;
+
+    const verifyDb = openGaoldaDb(dbPath);
+    const rows = verifyDb.queryAll("SELECT id FROM local_models");
+    verifyDb.close();
+    expect(rows).toHaveLength(0);
+  });
+
+  it("regression (Fix 2): llama-server unload mid-syncAgentProviders queues a follow-up DSH sync instead of dropping it", async () => {
+    const root = makeTempDir("gaolda-m2-mid-sync-");
+    const runDir = path.join(root, "run");
+    const dbPath = path.join(root, "gaolda.sqlite");
+    const modelsDir = path.join(root, "models");
+    const runtimesDir = path.join(root, "runtimes");
+    const usbDir = path.join(root, "usb");
+    fs.mkdirSync(usbDir, { recursive: true });
+
+    const usbGgufPath = path.join(usbDir, "mid-sync-q4_k_m.gguf");
+    fs.writeFileSync(usbGgufPath, makeFakeGgufBuffer("mid-sync"));
+
+    const fakeRuntime = path.join(usbDir, "llama-server");
+    fs.writeFileSync(fakeRuntime, "#!/bin/sh\nexit 0\n");
+
+    let triggerProcessExit: ((code: number | null, signal: NodeJS.Signals | null) => void) | null =
+      null;
+
+    const agentCtrl = new LazyAgentHostController({
+      dshHomeDir: path.join(root, "agent-harness"),
+      spawnHost: () => ({
+        pid: 88441,
+        port: 49611,
+        url: "http://127.0.0.1:49611/",
+        ready: Promise.resolve("http://127.0.0.1:49611/"),
+        kill: async () => undefined,
+      }),
+    });
+
+    let pauseNextReconfig = false;
+    let releaseReconfigGate!: () => void;
+    let reconfigGateEnteredResolve!: () => void;
+    const reconfigGateEntered = new Promise<void>((resolve) => {
+      reconfigGateEnteredResolve = resolve;
+    });
+    const reconfigCalls: Array<Parameters<LazyAgentHostController["reconfigureProviders"]>[0]> = [];
+    const origReconfigure = agentCtrl.reconfigureProviders.bind(agentCtrl);
+    vi.spyOn(agentCtrl, "reconfigureProviders").mockImplementation(async (cfg) => {
+      reconfigCalls.push(cfg);
+      if (pauseNextReconfig) {
+        pauseNextReconfig = false;
+        reconfigGateEnteredResolve();
+        await new Promise<void>((resolve) => {
+          releaseReconfigGate = resolve;
+        });
+      }
+      return origReconfigure(cfg);
+    });
+
+    const unreachableFetch: typeof fetch = async () => {
+      throw new Error("no external providers");
+    };
+
+    activeServer = createDaemonServer({
+      runDir,
+      dbPath,
+      modelsDir,
+      runtimesDir,
+      secretStore: new KeychainSecretStore({ fallback: { mode: "memory" } }),
+      agentController: agentCtrl,
+      fetchImpl: unreachableFetch,
+      hardwareProvider: () => ({
+        totalRamMb: 8192,
+        freeRamMb: 4096,
+        cpuCores: 8,
+        gpuBackend: "cpu",
+        recommendedProfile: "eco",
+        activeProfile: "eco",
+        ramCapsMb: { appTarget: 150, appHardMax: 200, ideTarget: 420, ideHardMax: 600 },
+      }),
+      llamaControllerOptions: {
+        spawnServer: () => ({
+          pid: 77888,
+          port: 49612,
+          ready: Promise.resolve(),
+          kill: async () => undefined,
+          onExit: (listener) => {
+            triggerProcessExit = listener;
+            return () => {
+              triggerProcessExit = null;
+            };
+          },
+        }),
+      },
+    });
+    const info = await activeServer.start();
+
+    await rpc(info, "models.importRuntime", { sourcePath: fakeRuntime, backend: "cpu" });
+    const imported = LocalModelEntrySchema.parse(
+      (await rpc(info, "models.importLocal", { sourcePath: usbGgufPath })).body.result,
+    );
+    await rpc(info, "agent.ensure", { workspacePath: root });
+    await rpc(info, "models.load", { id: imported.id, ctxSize: 4096 });
+
+    reconfigCalls.length = 0;
+    pauseNextReconfig = true;
+
+    // Trigger a syncAgentProviders() call via router.setConfig, pause inside reconfigureProviders
+    const setCfgPromise = rpc(info, "router.setConfig", { contextTokenBudget: 4096 });
+    await reconfigGateEntered;
+
+    // While first sync is mid-flight, llama-server unexpectedly exits -> emits "unloaded"
+    expect(triggerProcessExit).not.toBeNull();
+    triggerProcessExit?.(1, "SIGKILL");
+
+    // Release first sync
+    releaseReconfigGate();
+    await setCfgPromise;
+
+    await vi.waitFor(() => {
+      expect(reconfigCalls.length).toBeGreaterThanOrEqual(2);
+    });
+    const finalConfig = reconfigCalls.at(-1);
+    expect(finalConfig?.defaultAgentModel).toBeNull();
+    expect(finalConfig?.providerRoutes?.some((r) => r.id === "gaolda-local")).toBe(false);
+  });
+
+  it("regression (Fix 3): rejects concurrent downloads targeting the same destPath with INVALID_PARAMS while preserving the active download", async () => {
+    const root = makeTempDir("gaolda-m2-dup-dest-");
+    const modelsDir = path.join(root, "models");
+    const payload = makeFakeGgufBuffer("shared-payload");
+    const expectedSha = sha256Hex(payload);
+
+    let firstStartedResolve!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      firstStartedResolve = resolve;
+    });
+    let releaseFirstDownload!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirstDownload = resolve;
+    });
+
+    const dlServer = await startMockHttpServer((req, res) => {
+      if (req.url === "/shared.gguf") {
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(payload.byteLength),
+        });
+        res.write(payload.subarray(0, 32));
+        firstStartedResolve();
+        void firstGate.then(() => {
+          if (!res.destroyed) {
+            res.end(payload.subarray(32));
+          }
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    activeServer = createDaemonServer({
+      runDir: path.join(root, "run"),
+      dbPath: path.join(root, "gaolda.sqlite"),
+      modelsDir,
+      runtimesDir: path.join(root, "runtimes"),
+      secretStore: new KeychainSecretStore({ fallback: { mode: "memory" } }),
+    });
+    const info = await activeServer.start();
+
+    const firstPromise = rpc(info, "models.download", {
+      url: `${dlServer.url}/shared.gguf`,
+      fileName: "shared.gguf",
+      expectedSha256: expectedSha,
+      downloadId: "dl-first",
+    });
+
+    try {
+      await firstStarted;
+
+      // Concurrent download with DIFFERENT downloadId targeting the SAME destPath MUST fail with -32602
+      const secondRes = await rpc(info, "models.download", {
+        url: `${dlServer.url}/shared.gguf`,
+        fileName: "shared.gguf",
+        expectedSha256: expectedSha,
+        downloadId: "dl-second",
+      });
+      expect(secondRes.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+    } finally {
+      releaseFirstDownload();
+    }
+
+    const firstRes = await firstPromise;
+    expect(firstRes.body.error).toBeUndefined();
+    const saved = LocalModelEntrySchema.parse(firstRes.body.result);
+    expect(saved.sha256).toBe(expectedSha);
+    expect(sha256Hex(fs.readFileSync(saved.localPath))).toBe(expectedSha);
+
+    // Once completed, downloading the same destPath again succeeds (activeDestPaths cleaned up)
+    const thirdRes = await rpc(info, "models.download", {
+      url: `${dlServer.url}/shared.gguf`,
+      fileName: "shared.gguf",
+      expectedSha256: expectedSha,
+      downloadId: "dl-third",
+    });
+    expect(thirdRes.body.error).toBeUndefined();
+  });
 });
