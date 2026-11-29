@@ -13,11 +13,36 @@ export {
   ChecksumMismatchError,
   DownloadCancelledError,
   InvalidGgufError,
+  InvalidProviderUrlError,
+  KeychainUnavailableError,
   LlamaRuntimeNotInstalledError,
   LlamaServerLoadAbortedError,
+  ModelRouteNotFoundError,
   OfflineModeError,
   OversizeModelError,
 } from "./errors.js";
+export {
+  type BuildDshProviderRoutesResult,
+  type DshProviderModelEntry,
+  type DshProviderRoute,
+  type DshWireApi,
+  type EstimateTurnTokensOptions,
+  HybridModelRouter,
+  type HybridModelRouterOptions,
+  type ModelRouteSource,
+  type ModelRoutingRole,
+  type ResolvedModelRoute,
+  toSafeApiKeyEnvName,
+} from "./hybrid-router.js";
+export {
+  type KeychainExecFile,
+  type KeychainExecFileOptions,
+  type KeychainExecFileResult,
+  type KeychainFallbackOption,
+  KeychainSecretStore,
+  type KeychainSecretStoreOptions,
+  maskApiKey,
+} from "./keychain-store.js";
 export {
   LlamaServerController,
   type LlamaServerControllerOptions,
@@ -28,6 +53,16 @@ export {
   buildWindowsTaskkillArgs,
   resolveGpuLayers,
 } from "./llama-server-controller.js";
+export {
+  DEFAULT_DISCOVERY_TIMEOUT_MS,
+  DEFAULT_LM_STUDIO_BASE_URL,
+  DEFAULT_OLLAMA_BASE_URL,
+  type DiscoverExternalProvidersOptions,
+  discoverExternalProviders,
+  isLoopbackUrl,
+  normalizeValidatedBaseUrl,
+  validateProviderBaseUrl,
+} from "./provider-discovery.js";
 export {
   DEFAULT_KV_BYTES_PER_TOKEN,
   type EstimateModelRamOptions,

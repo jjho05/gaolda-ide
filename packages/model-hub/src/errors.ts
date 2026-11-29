@@ -103,3 +103,39 @@ export class LlamaServerLoadAbortedError extends Error {
     this.name = "LlamaServerLoadAbortedError";
   }
 }
+
+/**
+ * Raised when a custom provider or LAN host URL violates strict HTTP(S) / anti-SSRF validation.
+ */
+export class InvalidProviderUrlError extends Error {
+  readonly code = "INVALID_PROVIDER_URL" as const;
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "InvalidProviderUrlError";
+  }
+}
+
+/**
+ * Raised when the host OS Keychain / Secret Service / DPAPI backend is unavailable.
+ */
+export class KeychainUnavailableError extends Error {
+  readonly code = "KEYCHAIN_UNAVAILABLE" as const;
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "KeychainUnavailableError";
+  }
+}
+
+/**
+ * Raised when no matching local, external, or cloud model route can satisfy a routing request.
+ */
+export class ModelRouteNotFoundError extends Error {
+  readonly code = "MODEL_ROUTE_NOT_FOUND" as const;
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "ModelRouteNotFoundError";
+  }
+}
