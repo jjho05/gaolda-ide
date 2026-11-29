@@ -518,6 +518,11 @@ async function pollLlamaHealth(opts: {
     }
 
     await abortableDelay(pollIntervalMs, abortSignal);
+    // Re-check exit after the delay so an immediate crash is detected before
+    // the deadline check fires, avoiding a "Timed out" error on slow CI runners.
+    if (procState.exited && !abortSignal.aborted) {
+      throw formatExitError();
+    }
   }
 
   if (abortSignal.aborted) {
