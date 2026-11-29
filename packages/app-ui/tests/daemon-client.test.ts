@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { type DaemonEvent, createDaemonClient } from "../src/services/daemonClient.js";
+import {
+  type DaemonEvent,
+  DaemonRpcClientError,
+  createDaemonClient,
+  createModelHubRpc,
+  pickNativeFile,
+} from "../src/services/daemonClient.js";
 
 function makeDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -256,5 +262,127 @@ describe("daemonClient", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("preserves JSON-RPC error data on DaemonRpcClientError and streams WebSocket models.downloadProgress & models.status events cleanly", async () => {
+    const token = "e".repeat(64);
+    let createdUrl = "";
+    const socketListeners: Record<string, Array<(ev: { data?: string }) => void>> = {
+      open: [],
+      message: [],
+      close: [],
+      error: [],
+    };
+    const closedMock = vi.fn();
+
+    class MockWebSocket {
+      readyState = 1;
+      constructor(url: string) {
+        createdUrl = url;
+      }
+      addEventListener(type: string, cb: (ev: { data?: string }) => void) {
+        socketListeners[type]?.push(cb);
+      }
+      removeEventListener(type: string, cb: (ev: { data?: string }) => void) {
+        const list = socketListeners[type];
+        if (list) {
+          socketListeners[type] = list.filter((fn) => fn !== cb);
+        }
+      }
+      close() {
+        this.readyState = 3;
+        closedMock();
+      }
+    }
+
+    const invokeImpl = vi.fn(async () => ({
+      pid: 4242,
+      host: "127.0.0.1",
+      port: 49222,
+      token,
+    }));
+
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+      if (body.method === "models.load") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            error: {
+              code: -32603,
+              message: "Oversize Red-fit model requires confirmation",
+              data: { code: "OVERSIZE_MODEL", modelId: "big-32b" },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return jsonRpcOkResponse(body.id, []);
+    });
+
+    const client = createDaemonClient({
+      invokeImpl,
+      fetchImpl,
+      enablePolling: false,
+      webSocketImpl: MockWebSocket,
+    });
+
+    const received: DaemonEvent[] = [];
+    const unsubscribe = client.onEvent((evt) => {
+      received.push(evt);
+    });
+
+    await vi.waitFor(() => {
+      expect(createdUrl).toBe("ws://127.0.0.1:49222/ws");
+    });
+    expect(createdUrl).not.toContain(token);
+
+    for (const cb of socketListeners.message ?? []) {
+      cb({
+        data: JSON.stringify({
+          method: "models.downloadProgress",
+          params: {
+            downloadId: "dl-1",
+            target: "model",
+            fileName: "qwen.gguf",
+            receivedBytes: 512,
+            totalBytes: 1024,
+            percent: 50,
+            state: "downloading",
+            error: null,
+          },
+        }),
+      });
+      cb({
+        data: JSON.stringify({
+          method: "models.status",
+          params: {
+            state: "ready",
+            modelId: "qwen-1.5b",
+            modelName: "Qwen 1.5B",
+            port: 49900,
+            baseUrl: "http://127.0.0.1:49900",
+            pid: 7777,
+            ctxSize: 8192,
+            estimatedRamMb: 1400,
+            tokensPerSec: 44.2,
+            lastUsedAt: "2026-11-29T00:00:00.000Z",
+          },
+        }),
+      });
+    }
+
+    expect(received.map((e) => e.method)).toEqual(["models.downloadProgress", "models.status"]);
+
+    const rpc = createModelHubRpc(client);
+    await expect(rpc.loadModel({ id: "big-32b" })).rejects.toMatchObject({
+      name: DaemonRpcClientError.name,
+      data: { code: "OVERSIZE_MODEL", modelId: "big-32b" },
+    });
+
+    unsubscribe();
+    expect(closedMock).toHaveBeenCalledTimes(1);
+    expect(typeof pickNativeFile).toBe("function");
   });
 });

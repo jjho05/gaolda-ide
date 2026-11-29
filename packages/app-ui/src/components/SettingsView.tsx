@@ -9,11 +9,14 @@ import type {
 import { useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type {
+  DaemonClient,
   HardwareSnapshot,
   IdeHostStatus,
+  PickNativeFileOptions,
   Project,
   ResourceProfile,
 } from "../services/daemonClient.js";
+import { ModelHubView } from "./ModelHubView.js";
 
 export type SettingsSection =
   | "general"
@@ -25,6 +28,8 @@ export type SettingsSection =
   | "privacidad";
 
 export interface SettingsViewProps {
+  client: DaemonClient;
+  pickFile?: ((opts?: PickNativeFileOptions) => Promise<string | null>) | undefined;
   activeSection: SettingsSection;
   onSelectSection: (section: SettingsSection) => void;
   onClose: () => void;
@@ -84,6 +89,8 @@ function matchesQuery(query: string, ...fields: string[]): boolean {
 }
 
 export function SettingsView({
+  client,
+  pickFile,
   activeSection,
   onSelectSection,
   onClose,
@@ -1036,66 +1043,16 @@ export function SettingsView({
         )}
 
         {showModelos && (
-          <div className="gaolda-settings-panel">
-            <header className="gaolda-settings-header">
-              <div>
-                <h1 className="gaolda-settings-title">{t.modelos.title}</h1>
-                <p className="gaolda-settings-subtitle">{t.modelos.subtitle}</p>
-              </div>
-              <button
-                type="button"
-                className="gaolda-btn"
-                onClick={() => void onRefreshHardware()}
-                disabled={busy}
-              >
-                {t.modelos.refreshHardware}
-              </button>
-            </header>
-
-            <div className="gaolda-settings-section">
-              <h2 className="gaolda-section-heading">{t.modelos.readinessHeading}</h2>
-              {hardware ? (
-                <dl className="gaolda-kv-table">
-                  <dt>{t.modelos.systemRam}</dt>
-                  <dd>
-                    {Math.max(1, Math.round(hardware.totalRamMb / 1024))} GB ({hardware.totalRamMb}{" "}
-                    MiB)
-                  </dd>
-                  <dt>{t.modelos.freeRam}</dt>
-                  <dd>{hardware.freeRamMb} MiB</dd>
-                  <dt>{t.modelos.gpuBackend}</dt>
-                  <dd>{hardware.gpuBackend}</dd>
-                  <dt>{t.modelos.activeProfile}</dt>
-                  <dd>{hardware.activeProfile}</dd>
-                  <dt>{t.modelos.ideBudget}</dt>
-                  <dd>
-                    {hardware.ramCapsMb.appTarget} MiB / {hardware.ramCapsMb.ideTarget} MiB
-                  </dd>
-                </dl>
-              ) : (
-                <p className="gaolda-settings-subtitle">{t.rendimiento.probingNotice}</p>
-              )}
-              <div className="gaolda-actions">
-                <button
-                  type="button"
-                  className="gaolda-btn"
-                  onClick={() => onSelectSection("rendimiento")}
-                >
-                  {t.modelos.openPerformanceBtn}
-                </button>
-              </div>
-            </div>
-
-            <div className="gaolda-settings-section">
-              <h2 className="gaolda-section-heading">{t.modelos.mountTitle}</h2>
-              <p className="gaolda-settings-subtitle">{t.modelos.mountDesc}</p>
-              <ul className="gaolda-mount-list">
-                {t.modelos.mountItems.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
+          <ModelHubView
+            client={client}
+            hardware={hardware}
+            offlineMode={offlineMode}
+            busy={busy}
+            onRefreshHardware={onRefreshHardware}
+            onOpenPerformance={() => onSelectSection("rendimiento")}
+            {...(pickFile !== undefined ? { pickFile } : {})}
+            messages={messages}
+          />
         )}
 
         {showAgentes && (

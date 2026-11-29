@@ -208,10 +208,175 @@ export interface Messages {
       gpuBackend: string;
       activeProfile: string;
       ideBudget: string;
-      mountTitle: string;
-      mountDesc: string;
-      mountItems: readonly string[];
       openPerformanceBtn: string;
+      offlineBannerTitle: string;
+      offlineBannerDesc: string;
+      tabs: {
+        tablistLabel: string;
+        local: string;
+        discover: string;
+        external: string;
+        cloud: string;
+      };
+      runtime: {
+        heading: string;
+        installed: string;
+        notInstalled: string;
+        backendLabel: string;
+        binaryPathLabel: string;
+        versionLabel: string;
+        importPathLabel: string;
+        importPathPlaceholder: string;
+        browseBinaryBtn: string;
+        importBinaryBtn: string;
+        installUrlLabel: string;
+        installUrlPlaceholder: string;
+        installShaLabel: string;
+        installBtn: string;
+        offlineInstallHint: string;
+      };
+      activeModel: {
+        heading: string;
+        stateLabel: string;
+        modelLabel: string;
+        portLabel: string;
+        ctxLabel: string;
+        ramLabel: string;
+        speedLabel: string;
+        unloadBtn: string;
+        noActiveModel: string;
+        states: {
+          unloaded: string;
+          loading: string;
+          ready: string;
+          unloading: string;
+        };
+      };
+      ramFit: {
+        green: string;
+        yellow: string;
+        red: string;
+        suggestedCtxHint: string;
+        estimatedRamLabel: string;
+      };
+      localModels: {
+        heading: string;
+        empty: string;
+        loadBtn: string;
+        loadedBadge: string;
+        unloadBtn: string;
+        deleteBtn: string;
+        shaPrefix: string;
+        sourceLabels: {
+          catalog: string;
+          huggingface: string;
+          usb: string;
+        };
+        redConfirmTitle: string;
+        redConfirmDesc: string;
+        redConfirmCancel: string;
+        redConfirmProceed: string;
+      };
+      usbImport: {
+        heading: string;
+        desc: string;
+        browseBtn: string;
+        pathLabel: string;
+        pathPlaceholder: string;
+        displayNameLabel: string;
+        displayNamePlaceholder: string;
+        copyLabel: string;
+        importBtn: string;
+        invalidPath: string;
+      };
+      discover: {
+        hfHeading: string;
+        hfPlaceholder: string;
+        hfSearchLabel: string;
+        hfSearchBtn: string;
+        hfEmpty: string;
+        hfNoResults: string;
+        offlineBlocked: string;
+        catalogHeading: string;
+        catalogEmpty: string;
+        downloadBtn: string;
+        installedBadge: string;
+        fimBadge: string;
+        downloadsHeading: string;
+        cancelDownloadBtn: string;
+        downloadStates: {
+          downloading: string;
+          verifying: string;
+          completed: string;
+          failed: string;
+          cancelled: string;
+        };
+      };
+      external: {
+        heading: string;
+        desc: string;
+        discoverBtn: string;
+        discovering: string;
+        lanHeading: string;
+        lanLabel: string;
+        lanPlaceholder: string;
+        addLanBtn: string;
+        removeLanBtn: string;
+        lanEmpty: string;
+        reachable: string;
+        unreachable: string;
+        modelsAvailable: string;
+        noModels: string;
+        useForChat: string;
+        useForAgent: string;
+      };
+      cloud: {
+        heading: string;
+        desc: string;
+        presetLabel: string;
+        idLabel: string;
+        providerLabel: string;
+        displayNameLabel: string;
+        baseUrlLabel: string;
+        defaultModelLabel: string;
+        apiKeyLabel: string;
+        apiKeyPlaceholder: string;
+        apiKeyStoredPlaceholder: string;
+        promptCacheLabel: string;
+        enabledLabel: string;
+        saveBtn: string;
+        listHeading: string;
+        emptyList: string;
+        keyStoredBadge: string;
+        noKeyBadge: string;
+        editBtn: string;
+        testBtn: string;
+        deleteKeyBtn: string;
+        removeProviderBtn: string;
+        testSuccess: string;
+        testFailed: string;
+      };
+      router: {
+        heading: string;
+        desc: string;
+        chatModelLabel: string;
+        agentModelLabel: string;
+        fimModelLabel: string;
+        autoPlaceholder: string;
+        ctxBudgetLabel: string;
+        autoUnloadLabel: string;
+        autoUnloadHint: string;
+        chatLightModeLabel: string;
+        chatLightModeDesc: string;
+        saveRouterBtn: string;
+        budgetCompareHeading: string;
+        chatLightCardTitle: string;
+        agentCardTitle: string;
+        systemTokensLabel: string;
+        toolTokensLabel: string;
+        totalInputLabel: string;
+        cacheSavingsLabel: string;
+      };
     };
     rendimiento: {
       title: string;
@@ -477,7 +642,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       modelos: {
         title: "Modelos (Model Hub)",
         subtitle:
-          "Preparación de hardware del host para inferencia local y punto de montaje del Model Hub.",
+          "Inferencia local GGUF con llama-server, catálogo y Hugging Face, importación USB, Ollama/LM Studio, Keychain cloud y presupuesto de tokens.",
         refreshHardware: "Actualizar hardware",
         readinessHeading: "Capacidad detectada del equipo",
         systemRam: "RAM total del sistema",
@@ -485,16 +650,181 @@ export const MESSAGES: Record<Locale, Messages> = {
         gpuBackend: "Backend GPU",
         activeProfile: "Perfil activo",
         ideBudget: "Presupuesto App / IDE",
-        mountTitle: "Punto de montaje · Milestone 2",
-        mountDesc:
-          "Sin descargas simuladas: los gestores reales de modelos locales y credenciales se habilitan en Milestone 2.",
-        mountItems: [
-          "llama-server on-demand (Metal / CUDA / Vulkan / CPU)",
-          "Buscador Hugging Face GGUF con semáforo de RAM + importación desde USB",
-          "Autodetección local y LAN de Ollama / LM Studio (compatible directo con DSH)",
-          "Claves API cifradas en el OS Keychain",
-        ],
-        openPerformanceBtn: "Cambiar perfil en Rendimiento y RAM",
+        openPerformanceBtn: "Ajustar perfil",
+        offlineBannerTitle: "Modo Offline (Feria) activo",
+        offlineBannerDesc:
+          "La búsqueda en Hugging Face, descargas remotas, hosts LAN y proveedores Cloud están bloqueados. Importa GGUF/llama-server por USB o usa modelos y Ollama/LM Studio locales.",
+        tabs: {
+          tablistLabel: "Secciones del Model Hub",
+          local: "Locales (GGUF)",
+          discover: "Descubrir (Catálogo y HF)",
+          external: "Ollama / LM Studio",
+          cloud: "APIs Cloud y Caché",
+        },
+        runtime: {
+          heading: "Runtime local llama-server",
+          installed: "Instalado",
+          notInstalled: "No instalado",
+          backendLabel: "Backend",
+          binaryPathLabel: "Binario",
+          versionLabel: "Versión",
+          importPathLabel: "Ruta del binario llama-server",
+          importPathPlaceholder: "/Volumes/USB/llama-server",
+          browseBinaryBtn: "Seleccionar binario",
+          importBinaryBtn: "Importar Runtime",
+          installUrlLabel: "URL de descarga verificada (opcional)",
+          installUrlPlaceholder: "https://.../llama-server",
+          installShaLabel: "SHA-256 esperado (opcional)",
+          installBtn: "Descargar Runtime",
+          offlineInstallHint:
+            "Descarga remota bloqueada en Modo Offline; importa el binario local desde USB o disco.",
+        },
+        activeModel: {
+          heading: "Motor de inferencia local",
+          stateLabel: "Estado",
+          modelLabel: "Modelo activo",
+          portLabel: "Endpoint",
+          ctxLabel: "Contexto",
+          ramLabel: "RAM est.",
+          speedLabel: "Velocidad",
+          unloadBtn: "Descargar de RAM",
+          noActiveModel: "Ningún modelo GGUF cargado (0 MiB)",
+          states: {
+            unloaded: "Descargado",
+            loading: "Cargando",
+            ready: "Listo",
+            unloading: "Descargando",
+          },
+        },
+        ramFit: {
+          green: "Óptimo",
+          yellow: "Ajustado",
+          red: "Excede RAM",
+          suggestedCtxHint: "Sugerido ctx ≤ 8192",
+          estimatedRamLabel: "RAM est.",
+        },
+        localModels: {
+          heading: "Modelos GGUF instalados",
+          empty:
+            "Aún no tienes modelos GGUF locales. Descarga uno desde Descubrir o importa un .gguf desde USB.",
+          loadBtn: "Cargar",
+          loadedBadge: "Cargado",
+          unloadBtn: "Descargar de RAM",
+          deleteBtn: "Eliminar",
+          shaPrefix: "SHA-256",
+          sourceLabels: {
+            catalog: "Catálogo",
+            huggingface: "Hugging Face",
+            usb: "USB / Local",
+          },
+          redConfirmTitle: "Confirmar carga de modelo Rojo (excede RAM libre)",
+          redConfirmDesc:
+            "Este modelo supera el 75% de tu RAM libre actual y puede provocar paginación intensa u OOM en este equipo.",
+          redConfirmCancel: "Cancelar",
+          redConfirmProceed: "Cargar de todos modos",
+        },
+        usbImport: {
+          heading: "Importar .gguf desde USB / disco (100% Offline)",
+          desc: "Valida encabezado mágico GGUF y calcula SHA-256 sin tocar el archivo original en tu USB.",
+          browseBtn: "Seleccionar .gguf",
+          pathLabel: "Ruta del archivo .gguf",
+          pathPlaceholder: "/Volumes/USB/qwen2.5-coder.gguf",
+          displayNameLabel: "Nombre visible (opcional)",
+          displayNamePlaceholder: "Mi modelo local",
+          copyLabel: "Copiar al directorio administrado (~/.gaolda/models)",
+          importBtn: "Importar GGUF",
+          invalidPath: "Ingresa o selecciona una ruta de archivo .gguf válida.",
+        },
+        discover: {
+          hfHeading: "Buscador Hugging Face GGUF",
+          hfPlaceholder: "qwen2.5-coder, deepseek-coder, llama-3.2…",
+          hfSearchLabel: "Buscar Hugging Face GGUF",
+          hfSearchBtn: "Buscar en Hugging Face",
+          hfEmpty: "Escribe un nombre o familia de modelo para buscar archivos .gguf.",
+          hfNoResults: "No se encontraron archivos .gguf para esa búsqueda.",
+          offlineBlocked:
+            "Modo Offline (Feria) activo: búsqueda y descargas remotas bloqueadas. Usa Importar GGUF en Locales.",
+          catalogHeading: "Catálogo curado offline-safe",
+          catalogEmpty: "No hay entradas de catálogo disponibles.",
+          downloadBtn: "Descargar",
+          installedBadge: "Instalado",
+          fimBadge: "FIM Tab",
+          downloadsHeading: "Descargas activas",
+          cancelDownloadBtn: "Cancelar descarga",
+          downloadStates: {
+            downloading: "Descargando",
+            verifying: "Verificando SHA-256",
+            completed: "Completado",
+            failed: "Error",
+            cancelled: "Cancelado",
+          },
+        },
+        external: {
+          heading: "Motores locales y LAN (Ollama / LM Studio)",
+          desc: "Autodetecta Ollama (:11434) y LM Studio (:1234) sin bloquear el arranque. Compatibles directamente con DeepSeek Harness.",
+          discoverBtn: "Autodetectar",
+          discovering: "Sondeando…",
+          lanHeading: "Hosts LAN personalizados",
+          lanLabel: "URL base del nodo LAN",
+          lanPlaceholder: "http://192.168.1.50:11434",
+          addLanBtn: "Agregar LAN",
+          removeLanBtn: "Quitar",
+          lanEmpty: "Sin hosts LAN configurados (solo loopback local).",
+          reachable: "Conectado",
+          unreachable: "No disponible",
+          modelsAvailable: "Modelos detectados",
+          noModels: "Sin modelos publicados.",
+          useForChat: "Usar en Chat",
+          useForAgent: "Usar en Agente",
+        },
+        cloud: {
+          heading: "APIs Cloud (OS Keychain)",
+          desc: "Las claves API se guardan cifradas exclusivamente en el Keychain del sistema operativo; nunca se escriben en SQLite ni YAML.",
+          presetLabel: "Plantilla de proveedor",
+          idLabel: "ID de ruta",
+          providerLabel: "Tipo de API",
+          displayNameLabel: "Nombre visible",
+          baseUrlLabel: "URL base",
+          defaultModelLabel: "Modelo predeterminado",
+          apiKeyLabel: "API Key (OS Keychain)",
+          apiKeyPlaceholder: "sk-…",
+          apiKeyStoredPlaceholder: "Guardada en Keychain (vacía = conservar)",
+          promptCacheLabel: "Habilitar Prompt Caching (cacheRetention: long)",
+          enabledLabel: "Proveedor habilitado",
+          saveBtn: "Guardar proveedor",
+          listHeading: "Proveedores configurados",
+          emptyList: "Ningún proveedor Cloud configurado todavía.",
+          keyStoredBadge: "Keychain activo",
+          noKeyBadge: "Sin clave",
+          editBtn: "Editar",
+          testBtn: "Probar conexión",
+          deleteKeyBtn: "Eliminar clave",
+          removeProviderBtn: "Quitar proveedor",
+          testSuccess: "Conectado",
+          testFailed: "Error",
+        },
+        router: {
+          heading: "Enrutador híbrido y presupuesto de tokens",
+          desc: "Asigna modelos por rol (Chat Ligero, Agente, FIM), ajusta la ventana de contexto y controla el auto-descargado por inactividad.",
+          chatModelLabel: "Modelo para Chat Ligero",
+          agentModelLabel: "Modelo para Agente (DSH)",
+          fimModelLabel: "Modelo para Autocompletado (FIM)",
+          autoPlaceholder: "Automático (local → Ollama/LM Studio → Cloud)",
+          ctxBudgetLabel: "Presupuesto de contexto (tokens)",
+          autoUnloadLabel: "Auto-descargar tras inactividad (min)",
+          autoUnloadHint: "0 = mantener residente en RAM",
+          chatLightModeLabel: "Modo Chat Ligero",
+          chatLightModeDesc:
+            "Omite esquemas pesados de herramientas cuando chateas para ahorrar tokens y acelerar el TTFB.",
+          saveRouterBtn: "Guardar enrutamiento",
+          budgetCompareHeading: "Comparativa en vivo: Chat Ligero vs Agente",
+          chatLightCardTitle: "Chat Ligero",
+          agentCardTitle: "Modo Agente (8 herramientas)",
+          systemTokensLabel: "System prompt",
+          toolTokensLabel: "Esquemas de herramientas",
+          totalInputLabel: "Tokens de entrada est.",
+          cacheSavingsLabel: "Ahorro Prompt Cache est.",
+        },
       },
       rendimiento: {
         title: "Rendimiento y RAM",
@@ -757,7 +1087,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       modelos: {
         title: "Models (Model Hub)",
-        subtitle: "Host hardware readiness for local inference and Model Hub mount point.",
+        subtitle:
+          "Local GGUF inference via llama-server, catalog & Hugging Face search, USB import, Ollama/LM Studio, Keychain cloud vault, and token budgets.",
         refreshHardware: "Refresh Hardware",
         readinessHeading: "Detected Host Readiness",
         systemRam: "Total System RAM",
@@ -765,16 +1096,181 @@ export const MESSAGES: Record<Locale, Messages> = {
         gpuBackend: "GPU Backend",
         activeProfile: "Active Profile",
         ideBudget: "App / IDE Budget",
-        mountTitle: "Milestone 2 Mount Point",
-        mountDesc:
-          "Zero simulated downloads: real local inference runners and credential vaults land in Milestone 2.",
-        mountItems: [
-          "On-demand llama-server (Metal / CUDA / Vulkan / CPU)",
-          "Hugging Face GGUF search with RAM-fit indicator + USB import",
-          "Local & LAN auto-discovery for Ollama / LM Studio (directly compatible with DSH)",
-          "API keys stored in OS Keychain",
-        ],
-        openPerformanceBtn: "Adjust profile in Performance & RAM",
+        openPerformanceBtn: "Adjust Profile",
+        offlineBannerTitle: "Offline Mode (Fair) active",
+        offlineBannerDesc:
+          "Hugging Face search, remote downloads, LAN hosts, and Cloud providers are blocked. Import GGUF/llama-server via USB or use local models & loopback Ollama/LM Studio.",
+        tabs: {
+          tablistLabel: "Model Hub sections",
+          local: "Local (GGUF)",
+          discover: "Discover (Catalog & HF)",
+          external: "Ollama / LM Studio",
+          cloud: "Cloud APIs & Cache",
+        },
+        runtime: {
+          heading: "Local llama-server Runtime",
+          installed: "Installed",
+          notInstalled: "Not Installed",
+          backendLabel: "Backend",
+          binaryPathLabel: "Binary",
+          versionLabel: "Version",
+          importPathLabel: "llama-server binary path",
+          importPathPlaceholder: "/Volumes/USB/llama-server",
+          browseBinaryBtn: "Browse Binary",
+          importBinaryBtn: "Import Runtime",
+          installUrlLabel: "Verified runtime download URL (optional)",
+          installUrlPlaceholder: "https://.../llama-server",
+          installShaLabel: "Expected SHA-256 (optional)",
+          installBtn: "Download Runtime",
+          offlineInstallHint:
+            "Remote runtime download is blocked in Offline Mode; import the local binary from USB or disk.",
+        },
+        activeModel: {
+          heading: "Local Inference Engine",
+          stateLabel: "State",
+          modelLabel: "Active model",
+          portLabel: "Endpoint",
+          ctxLabel: "Context",
+          ramLabel: "Est. RAM",
+          speedLabel: "Throughput",
+          unloadBtn: "Unload",
+          noActiveModel: "No GGUF model loaded (0 MiB)",
+          states: {
+            unloaded: "Unloaded",
+            loading: "Loading",
+            ready: "Ready",
+            unloading: "Unloading",
+          },
+        },
+        ramFit: {
+          green: "Good fit",
+          yellow: "Tight fit",
+          red: "Exceeds RAM",
+          suggestedCtxHint: "Suggested ctx ≤ 8192",
+          estimatedRamLabel: "Est. RAM",
+        },
+        localModels: {
+          heading: "Installed Local GGUF Models",
+          empty:
+            "No local GGUF models installed yet. Download one from Discover or import a .gguf from USB.",
+          loadBtn: "Load",
+          loadedBadge: "Loaded",
+          unloadBtn: "Unload",
+          deleteBtn: "Delete",
+          shaPrefix: "SHA-256",
+          sourceLabels: {
+            catalog: "Catalog",
+            huggingface: "Hugging Face",
+            usb: "USB / Local",
+          },
+          redConfirmTitle: "Confirm Loading Red-Fit Model (Exceeds Free RAM)",
+          redConfirmDesc:
+            "This model exceeds 75% of currently free RAM and may cause severe swapping or OOM on this host.",
+          redConfirmCancel: "Cancel",
+          redConfirmProceed: "Load Anyway",
+        },
+        usbImport: {
+          heading: "Import .gguf from USB / Disk (100% Offline)",
+          desc: "Validates the GGUF magic header and computes SHA-256 without modifying the source file on your USB.",
+          browseBtn: "Browse .gguf",
+          pathLabel: ".gguf file path",
+          pathPlaceholder: "/Volumes/USB/qwen2.5-coder.gguf",
+          displayNameLabel: "Display name (optional)",
+          displayNamePlaceholder: "My local model",
+          copyLabel: "Copy into managed models directory (~/.gaolda/models)",
+          importBtn: "Import GGUF",
+          invalidPath: "Enter or browse a valid .gguf file path.",
+        },
+        discover: {
+          hfHeading: "Hugging Face GGUF Search",
+          hfPlaceholder: "qwen2.5-coder, deepseek-coder, llama-3.2…",
+          hfSearchLabel: "Search Hugging Face GGUF",
+          hfSearchBtn: "Search Hugging Face",
+          hfEmpty: "Enter a model name or family to search .gguf files.",
+          hfNoResults: "No .gguf files matched your search query.",
+          offlineBlocked:
+            "Offline Mode (Fair) active: remote search and downloads are blocked. Use USB Import in Local.",
+          catalogHeading: "Curated Offline-Safe Catalog",
+          catalogEmpty: "No catalog entries available.",
+          downloadBtn: "Download",
+          installedBadge: "Installed",
+          fimBadge: "FIM Tab",
+          downloadsHeading: "Active Downloads",
+          cancelDownloadBtn: "Cancel Download",
+          downloadStates: {
+            downloading: "Downloading",
+            verifying: "Verifying SHA-256",
+            completed: "Completed",
+            failed: "Failed",
+            cancelled: "Cancelled",
+          },
+        },
+        external: {
+          heading: "Local & LAN Engines (Ollama / LM Studio)",
+          desc: "Auto-discovers Ollama (:11434) and LM Studio (:1234) without blocking startup. Directly compatible with DeepSeek Harness.",
+          discoverBtn: "Auto-Discover",
+          discovering: "Probing…",
+          lanHeading: "Custom LAN Hosts",
+          lanLabel: "LAN node base URL",
+          lanPlaceholder: "http://192.168.1.50:11434",
+          addLanBtn: "Add LAN",
+          removeLanBtn: "Remove",
+          lanEmpty: "No LAN hosts configured (loopback local only).",
+          reachable: "Reachable",
+          unreachable: "Unreachable",
+          modelsAvailable: "Detected models",
+          noModels: "No models advertised.",
+          useForChat: "Use for Chat",
+          useForAgent: "Use for Agent",
+        },
+        cloud: {
+          heading: "Cloud APIs (OS Keychain)",
+          desc: "API keys are stored encrypted exclusively in your OS Keychain — never written to SQLite or YAML.",
+          presetLabel: "Provider preset",
+          idLabel: "Route ID",
+          providerLabel: "API Kind",
+          displayNameLabel: "Display name",
+          baseUrlLabel: "Base URL",
+          defaultModelLabel: "Default model",
+          apiKeyLabel: "API Key (OS Keychain)",
+          apiKeyPlaceholder: "sk-…",
+          apiKeyStoredPlaceholder: "Stored in Keychain (blank = keep)",
+          promptCacheLabel: "Enable Prompt Caching (cacheRetention: long)",
+          enabledLabel: "Provider enabled",
+          saveBtn: "Save Provider",
+          listHeading: "Configured Providers",
+          emptyList: "No cloud providers configured yet.",
+          keyStoredBadge: "Keychain stored",
+          noKeyBadge: "No key",
+          editBtn: "Edit",
+          testBtn: "Test Connection",
+          deleteKeyBtn: "Delete Key",
+          removeProviderBtn: "Remove Provider",
+          testSuccess: "Connected",
+          testFailed: "Failed",
+        },
+        router: {
+          heading: "Hybrid Router & Token Budget",
+          desc: "Assign models per role (Light Chat, Agent, FIM), set context window budget, and configure idle auto-unload.",
+          chatModelLabel: "Light Chat model",
+          agentModelLabel: "Agent model (DSH)",
+          fimModelLabel: "FIM Autocomplete model",
+          autoPlaceholder: "Auto (local → Ollama/LM Studio → Cloud)",
+          ctxBudgetLabel: "Context budget (tokens)",
+          autoUnloadLabel: "Idle auto-unload (minutes)",
+          autoUnloadHint: "0 = keep resident in RAM",
+          chatLightModeLabel: "Light Chat Mode",
+          chatLightModeDesc:
+            "Omits heavy workspace tool schemas during lightweight chat turns to save tokens and improve TTFB.",
+          saveRouterBtn: "Save Routing",
+          budgetCompareHeading: "Live Comparison: Light Chat vs Agent",
+          chatLightCardTitle: "Light Chat",
+          agentCardTitle: "Agent Mode (8 tools)",
+          systemTokensLabel: "System prompt",
+          toolTokensLabel: "Tool schemas",
+          totalInputLabel: "Est. input tokens",
+          cacheSavingsLabel: "Est. Prompt Cache savings",
+        },
       },
       rendimiento: {
         title: "Performance & RAM",

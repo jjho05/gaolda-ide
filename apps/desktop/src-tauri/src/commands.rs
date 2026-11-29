@@ -15,6 +15,95 @@ const RPC_CONNECT_TIMEOUT_SECS: u64 = 3;
 const RPC_ENSURE_TIMEOUT_SECS: u64 = 35;
 const RPC_DEFAULT_TIMEOUT_SECS: u64 = 5;
 
+pub const ADAPTIVE_MIN_WIDTH: f64 = 720.0;
+pub const ADAPTIVE_MIN_HEIGHT: f64 = 520.0;
+pub const FALLBACK_WINDOW_WIDTH: f64 = 1024.0;
+pub const FALLBACK_WINDOW_HEIGHT: f64 = 680.0;
+const ADAPTIVE_WIDTH_RATIO: f64 = 0.88;
+const ADAPTIVE_HEIGHT_RATIO: f64 = 0.86;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AdaptiveWindowGeometry {
+    pub logical_width: f64,
+    pub logical_height: f64,
+    pub physical_x: i32,
+    pub physical_y: i32,
+}
+
+/// Computes an adaptive initial window size (~88% width × ~86% height of the monitor work area),
+/// clamped cleanly so it never exceeds the monitor work area on small displays and respects
+/// `min(min_w, work_w)` / `min(min_h, work_h)`.
+pub fn compute_adaptive_window_size(
+    work_w: f64,
+    work_h: f64,
+    min_w: f64,
+    min_h: f64,
+) -> (f64, f64) {
+    if !work_w.is_finite() || !work_h.is_finite() || work_w <= 0.0 || work_h <= 0.0 {
+        return (FALLBACK_WINDOW_WIDTH, FALLBACK_WINDOW_HEIGHT);
+    }
+
+    let safe_min_w = if min_w.is_finite() && min_w > 0.0 {
+        min_w.min(work_w)
+    } else {
+        work_w
+    };
+    let safe_min_h = if min_h.is_finite() && min_h > 0.0 {
+        min_h.min(work_h)
+    } else {
+        work_h
+    };
+
+    let target_w = (work_w * ADAPTIVE_WIDTH_RATIO).round();
+    let target_h = (work_h * ADAPTIVE_HEIGHT_RATIO).round();
+
+    (
+        target_w.clamp(safe_min_w, work_w),
+        target_h.clamp(safe_min_h, work_h),
+    )
+}
+
+/// Computes logical window size and centered physical origin within a monitor's `work_area`.
+pub fn compute_adaptive_window_geometry(
+    work_x: i32,
+    work_y: i32,
+    work_phys_w: u32,
+    work_phys_h: u32,
+    scale_factor: f64,
+    min_w: f64,
+    min_h: f64,
+) -> AdaptiveWindowGeometry {
+    let safe_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+
+    let logical_work_w = (work_phys_w as f64) / safe_scale;
+    let logical_work_h = (work_phys_h as f64) / safe_scale;
+    let (logical_width, logical_height) =
+        compute_adaptive_window_size(logical_work_w, logical_work_h, min_w, min_h);
+
+    let win_phys_w = (logical_width * safe_scale).round() as i64;
+    let win_phys_h = (logical_height * safe_scale).round() as i64;
+    let slack_x = ((work_phys_w as i64) - win_phys_w).max(0) / 2;
+    let slack_y = ((work_phys_h as i64) - win_phys_h).max(0) / 2;
+
+    AdaptiveWindowGeometry {
+        logical_width,
+        logical_height,
+        physical_x: work_x.saturating_add(slack_x.min(i32::MAX as i64) as i32),
+        physical_y: work_y.saturating_add(slack_y.min(i32::MAX as i64) as i32),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileFilterSpec {
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DaemonConnection {
     pub pid: u32,
@@ -687,6 +776,49 @@ pub async fn pick_folder_dialog(app: tauri::AppHandle) -> Result<Option<String>,
 }
 
 #[tauri::command]
+pub async fn pick_file_dialog(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    filters: Option<Vec<FileFilterSpec>>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = mpsc::sync_channel::<Option<String>>(1);
+    let resolved_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Select File");
+
+    let mut builder = app.dialog().file().set_title(resolved_title);
+    if let Some(filter_list) = filters {
+        for spec in filter_list {
+            let name = spec.name.trim();
+            let clean_exts: Vec<String> = spec
+                .extensions
+                .into_iter()
+                .map(|ext| ext.trim().trim_start_matches('.').to_string())
+                .filter(|ext| !ext.is_empty())
+                .collect();
+            if !name.is_empty() && !clean_exts.is_empty() {
+                let ext_refs: Vec<&str> = clean_exts.iter().map(String::as_str).collect();
+                builder = builder.add_filter(name, &ext_refs);
+            }
+        }
+    }
+
+    builder.pick_file(move |file| {
+        let path_str = file.map(|file_path| file_path.to_string());
+        let _ = tx.send(path_str);
+    });
+
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv()
+            .map_err(|err| format!("File dialog cancelled unexpectedly: {err}"))
+    })
+    .await
+    .map_err(|err| format!("File dialog task panicked: {err}"))?
+}
+
+#[tauri::command]
 pub async fn ensure_ide_host(
     project_id: Option<String>,
     workspace_path: Option<String>,
@@ -1280,5 +1412,61 @@ mod tests {
             conn.pid
         );
         assert!(discovery_after_exit.is_none());
+    }
+
+    #[test]
+    fn computes_adaptive_window_size_across_all_monitor_resolutions() {
+        // 800x600 small display: clamps cleanly to min bounds without exceeding work area
+        let (w800, h600) = compute_adaptive_window_size(800.0, 600.0, 720.0, 520.0);
+        assert!((w800 - 720.0).abs() <= 1.0 && w800 <= 800.0);
+        assert!((h600 - 520.0).abs() <= 1.0 && h600 <= 600.0);
+
+        // 1280x720 (13" laptop / 720p): ~88% x ~86%
+        let (w1280, h720) = compute_adaptive_window_size(1280.0, 720.0, 720.0, 520.0);
+        assert_eq!(w1280, 1126.0);
+        assert_eq!(h720, 619.0);
+        assert!(w1280 <= 1280.0 && h720 <= 720.0);
+
+        // 1440x900 (MacBook Air logical work area)
+        let (w1440, h900) = compute_adaptive_window_size(1440.0, 900.0, 720.0, 520.0);
+        assert_eq!(w1440, 1267.0);
+        assert_eq!(h900, 774.0);
+
+        // 1920x1080 (Full HD)
+        let (w1920, h1080) = compute_adaptive_window_size(1920.0, 1080.0, 720.0, 520.0);
+        assert_eq!(w1920, 1690.0);
+        assert_eq!(h1080, 929.0);
+
+        // 3840x2160 (4K UHD @1.0x)
+        let (w3840, h2160) = compute_adaptive_window_size(3840.0, 2160.0, 720.0, 520.0);
+        assert_eq!(w3840, 3379.0);
+        assert_eq!(h2160, 1858.0);
+
+        // Tiny sub-minimum display (640x480): never exceeds monitor work area
+        let (w640, h480) = compute_adaptive_window_size(640.0, 480.0, 720.0, 520.0);
+        assert_eq!(w640, 640.0);
+        assert_eq!(h480, 480.0);
+    }
+
+    #[test]
+    fn computes_centered_adaptive_window_geometry_for_hidpi_monitors() {
+        // Retina MacBook Air: 2880x1800 physical at 2.0 scale with 50px physical menu bar offset
+        let geom = compute_adaptive_window_geometry(0, 50, 2880, 1750, 2.0, 720.0, 520.0);
+        assert_eq!(geom.logical_width, 1267.0);
+        assert_eq!(geom.logical_height, 753.0);
+        assert!(geom.physical_x >= 0);
+        assert!(geom.physical_y >= 50);
+        assert!(geom.physical_x + (geom.logical_width * 2.0) as i32 <= 2880);
+        assert!(geom.physical_y + (geom.logical_height * 2.0) as i32 <= 50 + 1750);
+
+        // 4K 3840x2160 @2.0 -> 1920x1080 logical
+        let geom_4k_2x = compute_adaptive_window_geometry(0, 0, 3840, 2160, 2.0, 720.0, 520.0);
+        assert_eq!(geom_4k_2x.logical_width, 1690.0);
+        assert_eq!(geom_4k_2x.logical_height, 929.0);
+
+        // Invalid scale_factor falls back cleanly to 1.0
+        let geom_bad_scale = compute_adaptive_window_geometry(0, 0, 1280, 720, 0.0, 720.0, 520.0);
+        assert_eq!(geom_bad_scale.logical_width, 1126.0);
+        assert_eq!(geom_bad_scale.logical_height, 619.0);
     }
 }

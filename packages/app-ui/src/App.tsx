@@ -19,16 +19,19 @@ import {
   type DaemonClient,
   type HardwareSnapshot,
   type IdeHostStatus,
+  type PickNativeFileOptions,
   type Project,
   type ResourceProfile,
   createDaemonClient,
   isTauriRuntime,
+  pickNativeFile,
   pickNativeFolder,
 } from "./services/daemonClient.js";
 
 export interface AppProps {
   client?: DaemonClient;
   pickFolder?: () => Promise<string | null>;
+  pickFile?: (opts?: PickNativeFileOptions) => Promise<string | null>;
   initialTheme?: ThemeId;
   initialMode?: WorkbenchMode;
   initialLocale?: Locale;
@@ -225,6 +228,7 @@ function parsePartialUiPreferences(raw: unknown): UiPreferencesPatch {
 export function App({
   client: injectedClient,
   pickFolder,
+  pickFile,
   initialTheme,
   initialMode,
   initialLocale,
@@ -236,6 +240,12 @@ export function App({
     }
     return isTauriRuntime() ? pickNativeFolder : undefined;
   }, [pickFolder]);
+  const effectivePickFile = useMemo(() => {
+    if (pickFile) {
+      return pickFile;
+    }
+    return isTauriRuntime() ? pickNativeFile : undefined;
+  }, [pickFile]);
 
   const [locale, setLocale] = useState<Locale>(initialLocale ?? "es");
   const [theme, setTheme] = useState<ThemeId>(initialTheme ?? "gaolda-dark");
@@ -801,6 +811,8 @@ export function App({
         <main className="gaolda-main">
           {settingsOpen ? (
             <SettingsView
+              client={client}
+              pickFile={effectivePickFile}
               activeSection={settingsSection}
               onSelectSection={setSettingsSection}
               onClose={() => setSettingsOpen(false)}
