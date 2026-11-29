@@ -1483,4 +1483,47 @@ describe("daemon Model Hub, Provider & Hybrid Router RPC integration (Task 5)", 
     });
     expect(httpBypassRes.status).toBe(401);
   });
+
+  it("rejects non-64-hex expectedSha256 and non-GGUF downloads without expectedSha256", async () => {
+    const root = makeTempDir("gaolda-m2-gguf-guard-");
+    const modelsDir = path.join(root, "models");
+    const dlServer = await startMockHttpServer((req, res) => {
+      if (req.url === "/not-a-gguf.bin") {
+        res.writeHead(200, { "Content-Type": "application/octet-stream" });
+        res.end(Buffer.from("<html>not a gguf file</html>", "utf8"));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    activeServer = createDaemonServer({
+      runDir: path.join(root, "run"),
+      dbPath: path.join(root, "gaolda.sqlite"),
+      modelsDir,
+      runtimesDir: path.join(root, "runtimes"),
+      secretStore: new KeychainSecretStore({ fallback: { mode: "memory" } }),
+    });
+    const info = await activeServer.start();
+
+    try {
+      const badHexRes = await rpc(info, "models.download", {
+        url: `${dlServer.url}/not-a-gguf.bin`,
+        expectedSha256: "not-valid-hex",
+        fileName: "bad.gguf",
+      });
+      expect(badHexRes.body.error).toBeDefined();
+      expect(badHexRes.body.error?.code).toBe(-32602);
+
+      const nonGgufRes = await rpc(info, "models.download", {
+        url: `${dlServer.url}/not-a-gguf.bin`,
+        fileName: "not-a-gguf.gguf",
+      });
+      expect(nonGgufRes.body.error).toBeDefined();
+      expect(nonGgufRes.body.error?.message).toMatch(/GGUF/i);
+      expect(fs.existsSync(path.join(modelsDir, "not-a-gguf.gguf"))).toBe(false);
+    } finally {
+      await dlServer.close();
+    }
+  });
 });

@@ -52,7 +52,7 @@ function deriveModelDisplayName(fileName: string): string {
   return withoutExt.length > 0 ? withoutExt : fileName;
 }
 
-async function verifyGgufMagicHeader(filePath: string): Promise<void> {
+export async function verifyGgufMagicHeader(filePath: string): Promise<void> {
   const magic = Buffer.alloc(GGUF_MAGIC.byteLength);
   let handle: fs.promises.FileHandle | null = null;
   try {

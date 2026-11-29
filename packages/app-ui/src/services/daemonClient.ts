@@ -382,9 +382,11 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
       activeWs = socket;
 
       let disposed = false;
+      let openedAtMs: number | null = null;
+      const WS_MIN_UPTIME_MS = 2_000;
 
       const onOpen = () => {
-        wsReconnectAttempts = 0;
+        openedAtMs = Date.now();
       };
 
       const onMessage = (ev: { data?: unknown }) => {
@@ -422,6 +424,9 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
         }
         if (activeWs === socket) {
           activeWs = null;
+        }
+        if (openedAtMs !== null && Date.now() - openedAtMs >= WS_MIN_UPTIME_MS) {
+          wsReconnectAttempts = 0;
         }
         if (!wsClosedIntentional && listeners.size > 0) {
           scheduleWsReconnect(true);

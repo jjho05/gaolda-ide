@@ -75,4 +75,5 @@ export {
   type ImportLocalLlamaRuntimeOptions,
   importLocalGguf,
   importLocalLlamaRuntime,
+  verifyGgufMagicHeader,
 } from "./usb-importer.js";

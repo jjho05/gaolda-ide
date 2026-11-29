@@ -243,6 +243,10 @@ function writeOwnerOnlyFileVault(filePath: string, data: Record<string, string>)
  * Cross-OS secret store backed by macOS `security`, Linux `secret-tool`, and Windows PowerShell DPAPI
  * invoked strictly via `execFile` (zero shell interpolation).
  */
+function quoteSecurityArg(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
 export class KeychainSecretStore {
   private readonly serviceName: string;
   private readonly platform: NodeJS.Platform;
@@ -416,16 +420,9 @@ export class KeychainSecretStore {
 
   private async setOsSecret(account: string, secret: string): Promise<void> {
     if (this.platform === "darwin") {
-      const res = await this.runExec("security", [
-        "add-generic-password",
-        "-U",
-        "-a",
-        account,
-        "-s",
-        this.serviceName,
-        "-w",
-        secret,
-      ]);
+      const secretHex = Buffer.from(secret, "utf8").toString("hex");
+      const command = `add-generic-password -U -a ${quoteSecurityArg(account)} -s ${quoteSecurityArg(this.serviceName)} -X ${secretHex}\n`;
+      const res = await this.runExec("security", ["-i"], command);
       this.assertBackendResult("security", res, "setSecret", secret);
       return;
     }

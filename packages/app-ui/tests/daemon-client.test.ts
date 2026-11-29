@@ -627,4 +627,64 @@ describe("daemonClient", () => {
     expect(instances).toHaveLength(3);
     expect(discoveryCall).toBe(3);
   });
+
+  it("keeps exponential backoff when WS opens and drops immediately below min-uptime threshold", async () => {
+    vi.useFakeTimers();
+    try {
+      const instances: Array<{ emit: (event: string) => void }> = [];
+
+      class ImmediateDropWs {
+        private readonly listeners = new Map<string, Set<() => void>>();
+        constructor(_url: string, _protocols?: string | string[]) {
+          instances.push(this);
+        }
+        addEventListener(type: string, cb: () => void): void {
+          const set = this.listeners.get(type) ?? new Set();
+          set.add(cb);
+          this.listeners.set(type, set);
+        }
+        removeEventListener(type: string, cb: () => void): void {
+          this.listeners.get(type)?.delete(cb);
+        }
+        emit(type: string): void {
+          for (const cb of this.listeners.get(type) ?? []) {
+            cb();
+          }
+        }
+        close(): void {}
+      }
+
+      const client = createDaemonClient({
+        invokeImpl: async () => ({ host: "127.0.0.1", port: 49500, token: "t".repeat(64) }),
+        enablePolling: false,
+        webSocketImpl: ImmediateDropWs as never,
+        wsReconnectBaseDelayMs: 100,
+        wsReconnectMaxDelayMs: 1000,
+      });
+
+      const unsub = client.onEvent(() => {});
+      await vi.advanceTimersByTimeAsync(1);
+      expect(instances).toHaveLength(1);
+
+      // Open and immediately drop (< 2000ms) -> 1st reconnect at 100ms
+      instances[0]?.emit("open");
+      instances[0]?.emit("close");
+      await vi.advanceTimersByTimeAsync(99);
+      expect(instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(instances).toHaveLength(2);
+
+      // Open and immediately drop again -> backoff MUST double to 200ms (not reset to 100ms)
+      instances[1]?.emit("open");
+      instances[1]?.emit("close");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(instances).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(instances).toHaveLength(3);
+
+      unsub();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

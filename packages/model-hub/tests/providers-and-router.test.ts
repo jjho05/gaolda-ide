@@ -240,20 +240,13 @@ describe("KeychainSecretStore & maskApiKey (Review Focus #4)", () => {
     });
 
     await store.setSecret("anthropic-main", secret);
+    const expectedHex = Buffer.from(secret, "utf8").toString("hex");
     expect(calls[0]).toEqual({
       file: "security",
-      args: [
-        "add-generic-password",
-        "-U",
-        "-a",
-        "anthropic-main",
-        "-s",
-        "gaolda-ide",
-        "-w",
-        secret,
-      ],
-      stdin: undefined,
+      args: ["-i"],
+      stdin: `add-generic-password -U -a "anthropic-main" -s "gaolda-ide" -X ${expectedHex}\n`,
     });
+    expect(calls[0]?.args.join(" ")).not.toContain(secret);
 
     expect(await store.getSecret("anthropic-main")).toBe(secret);
     expect(calls[1]).toEqual({

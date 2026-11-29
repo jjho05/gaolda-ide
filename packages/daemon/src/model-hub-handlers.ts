@@ -62,6 +62,7 @@ import {
   normalizeValidatedBaseUrl,
   searchHuggingFaceGguf,
   validateProviderBaseUrl,
+  verifyGgufMagicHeader,
 } from "@gaolda/model-hub";
 import { z } from "zod";
 import type { GaoldaDb } from "./db.js";
@@ -71,6 +72,7 @@ const BYTES_PER_MIB = 1024 * 1024;
 const DEFAULT_CTX_TOKENS = 8192;
 const DEFAULT_PROVIDER_TEST_TIMEOUT_MS = 5_000;
 const SETTING_LLAMA_RUNTIME_METADATA = "llama_runtime_metadata";
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
 const SearchHfParamsSchema = z.object({
   query: z.string().default(""),
@@ -95,8 +97,16 @@ const DownloadModelParamsSchema = z
     catalogId: z.string().trim().min(1).optional(),
     id: z.string().trim().min(1).optional(),
     url: z.string().trim().min(1).optional(),
-    expectedSha256: z.string().trim().min(1).optional(),
-    sha256: z.string().trim().min(1).optional(),
+    expectedSha256: z
+      .string()
+      .trim()
+      .regex(SHA256_HEX_RE, "expectedSha256 must be a 64-character hex SHA-256 digest")
+      .optional(),
+    sha256: z
+      .string()
+      .trim()
+      .regex(SHA256_HEX_RE, "sha256 must be a 64-character hex SHA-256 digest")
+      .optional(),
     fileName: z.string().trim().min(1).optional(),
     name: z.string().trim().min(1).optional(),
     repoId: z.string().trim().min(1).nullable().optional(),
@@ -565,6 +575,9 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
     let defaultAgentModel: DshDefaultAgentModel | null = null;
     try {
       const resolved = await router.resolveRoute("agent", { offlineMode });
+      if (resolved.providerId === "gaolda-local") {
+        llamaController?.touchActivity();
+      }
       const matchingRoute = providersYamlEntries.find((route) => route.id === resolved.providerId);
       if (matchingRoute) {
         if (!matchingRoute.models.some((m) => m.id === resolved.model)) {
@@ -672,6 +685,15 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         if (downloaded.sizeBytes <= 0) {
           await fs.promises.rm(downloaded.path, { force: true }).catch(() => undefined);
           throw new Error(`Downloaded ${params.target} "${safeFileName}" is empty (0 bytes)`);
+        }
+
+        if (params.target === "model") {
+          try {
+            await verifyGgufMagicHeader(downloaded.path);
+          } catch (err) {
+            await fs.promises.rm(downloaded.path, { force: true }).catch(() => undefined);
+            throw err;
+          }
         }
 
         return await params.onDownloaded(downloaded);
