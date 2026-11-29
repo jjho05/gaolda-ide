@@ -187,6 +187,9 @@ export interface PickNativeFileOptions {
   filters?: NativeFileFilter[];
 }
 
+const WS_RPC_SUBPROTOCOL = "gaolda-rpc.v1";
+const WS_BEARER_SUBPROTOCOL_PREFIX = "gaolda-bearer.";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -324,7 +327,10 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
         if (wsClosedIntentional || listeners.size === 0) {
           return;
         }
-        const socket = new wsConstructor(`ws://${formatWsHost(conn.host)}:${conn.port}/ws`);
+        const socket = new wsConstructor(`ws://${formatWsHost(conn.host)}:${conn.port}/ws`, [
+          WS_RPC_SUBPROTOCOL,
+          `${WS_BEARER_SUBPROTOCOL_PREFIX}${conn.token}`,
+        ]);
         activeWs = socket;
 
         const onMessage = (ev: { data?: unknown }) => {

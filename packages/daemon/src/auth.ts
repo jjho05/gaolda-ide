@@ -13,6 +13,9 @@ export const DEFAULT_ALLOWED_ORIGINS = [
   "http://127.0.0.1",
 ] as const;
 
+export const WS_RPC_SUBPROTOCOL = "gaolda-rpc.v1";
+export const WS_BEARER_SUBPROTOCOL_PREFIX = "gaolda-bearer.";
+
 const DISCOVERY_FILENAME = "daemon.json";
 
 /**
@@ -301,6 +304,38 @@ export function extractBearerToken(header: string | string[] | undefined): strin
   }
   const match = /^Bearer[ \t]+([^\s]+)$/i.exec(header.trim());
   return match?.[1] ?? null;
+}
+
+/**
+ * Extracts a Bearer token presented via RFC 6455 `Sec-WebSocket-Protocol`
+ * when BOTH `gaolda-rpc.v1` and a single unambiguous `gaolda-bearer.<token>`
+ * subprotocol entry are offered by the WebSocket handshake request.
+ */
+export function extractWsSubprotocolBearer(header: string | string[] | undefined): string | null {
+  if (header === undefined) {
+    return null;
+  }
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  const protocols = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  if (!protocols.includes(WS_RPC_SUBPROTOCOL)) {
+    return null;
+  }
+
+  const bearerEntries = protocols.filter((entry) => entry.startsWith(WS_BEARER_SUBPROTOCOL_PREFIX));
+  const bearerEntry = bearerEntries[0];
+  if (!bearerEntry || bearerEntries.length !== 1) {
+    return null;
+  }
+
+  const token = bearerEntry.slice(WS_BEARER_SUBPROTOCOL_PREFIX.length);
+  if (token.length === 0 || /\s/.test(token)) {
+    return null;
+  }
+  return token;
 }
 
 /**

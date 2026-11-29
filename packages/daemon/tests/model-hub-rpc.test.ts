@@ -1339,4 +1339,148 @@ describe("daemon Model Hub, Provider & Hybrid Router RPC integration (Task 5)", 
     });
     expect(thirdRes.body.error).toBeUndefined();
   });
+
+  it("regression (Fix Round 1): authenticates /ws via Sec-WebSocket-Protocol without echoing token, streams live events, and rejects HTTP /rpc subprotocol bypass & query tokens", async () => {
+    const root = makeTempDir("gaolda-m2-ws-subprotocol-");
+    const modelsDir = path.join(root, "models");
+    const runtimesDir = path.join(root, "runtimes");
+    const fakeRuntime = path.join(root, "llama-server");
+    fs.writeFileSync(fakeRuntime, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(fakeRuntime, 0o755);
+
+    const payload = makeFakeGgufBuffer("ws-stream-payload");
+    const expectedSha = sha256Hex(payload);
+    const dlServer = await startMockHttpServer((req, res) => {
+      if (req.url === "/ws-stream.gguf") {
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(payload.byteLength),
+        });
+        res.end(payload);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    activeServer = createDaemonServer({
+      runDir: path.join(root, "run"),
+      dbPath: path.join(root, "gaolda.sqlite"),
+      modelsDir,
+      runtimesDir,
+      secretStore: new KeychainSecretStore({ fallback: { mode: "memory" } }),
+      hardwareProvider: () => ({
+        totalRamMb: 16384,
+        freeRamMb: 8192,
+        cpuCores: 8,
+        gpuBackend: "cpu",
+        recommendedProfile: "balanced",
+        activeProfile: "balanced",
+        ramCapsMb: { appTarget: 150, appHardMax: 200, ideTarget: 420, ideHardMax: 600 },
+      }),
+      llamaControllerOptions: {
+        spawnServer: () => ({
+          pid: 66123,
+          port: 49680,
+          ready: Promise.resolve(),
+          kill: async () => undefined,
+          onExit: () => () => undefined,
+        }),
+      },
+    });
+    const info = await activeServer.start();
+
+    // 1. Connect over /ws using ONLY RFC 6455 Sec-WebSocket-Protocol (browser/WebView pattern)
+    const events: Array<{ method?: string; params?: Record<string, unknown> }> = [];
+    let upgradeProtocolHeader: string | undefined;
+    const subWs = new WebSocket(`ws://${info.host}:${info.port}/ws`, [
+      "gaolda-rpc.v1",
+      `gaolda-bearer.${info.token}`,
+    ]);
+    subWs.once("upgrade", (res) => {
+      const hdr = res.headers["sec-websocket-protocol"];
+      upgradeProtocolHeader = Array.isArray(hdr) ? hdr.join(", ") : hdr;
+    });
+    subWs.on("message", (buf) => {
+      events.push(
+        JSON.parse(buf.toString()) as { method?: string; params?: Record<string, unknown> },
+      );
+    });
+    await new Promise<void>((resolve, reject) => {
+      subWs.once("open", () => resolve());
+      subWs.once("error", reject);
+    });
+
+    try {
+      // Response echoes ONLY gaolda-rpc.v1 — MUST NEVER leak gaolda-bearer.<token>
+      expect(subWs.protocol).toBe("gaolda-rpc.v1");
+      expect(upgradeProtocolHeader).toBe("gaolda-rpc.v1");
+      expect(upgradeProtocolHeader).not.toContain(info.token);
+
+      // Stream live models.downloadProgress + models.status over the subprotocol-authenticated socket
+      const dlRes = await rpc(info, "models.download", {
+        url: `${dlServer.url}/ws-stream.gguf`,
+        fileName: "ws-stream.gguf",
+        expectedSha256: expectedSha,
+        downloadId: "dl-ws-subprotocol",
+      });
+      expect(dlRes.body.error).toBeUndefined();
+      const imported = LocalModelEntrySchema.parse(dlRes.body.result);
+
+      await rpc(info, "models.importRuntime", { sourcePath: fakeRuntime, backend: "cpu" });
+      await rpc(info, "models.load", { id: imported.id, ctxSize: 4096 });
+
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.method === "models.downloadProgress")).toBe(true);
+        expect(events.some((e) => e.method === "models.status")).toBe(true);
+      });
+    } finally {
+      subWs.close();
+    }
+
+    // 2. Reject wrong bearer subprotocol, missing gaolda-rpc.v1 subprotocol, and ?token= query string
+    const expectUpgradeRejected = (wsUrl: string, protocols?: string[]) =>
+      new Promise<number>((resolve, reject) => {
+        const ws = protocols ? new WebSocket(wsUrl, protocols) : new WebSocket(wsUrl);
+        ws.once("unexpected-response", (_req, res) => {
+          resolve(res.statusCode ?? 0);
+          res.resume();
+        });
+        ws.once("open", () => {
+          ws.close();
+          reject(new Error(`Expected rejection for ${wsUrl}`));
+        });
+        ws.once("error", () => {
+          // ignored after unexpected-response
+        });
+      });
+
+    expect(
+      await expectUpgradeRejected(`ws://${info.host}:${info.port}/ws`, [
+        "gaolda-rpc.v1",
+        `gaolda-bearer.${"0".repeat(64)}`,
+      ]),
+    ).toBe(401);
+
+    expect(
+      await expectUpgradeRejected(`ws://${info.host}:${info.port}/ws`, [
+        `gaolda-bearer.${info.token}`,
+      ]),
+    ).toBe(401);
+
+    expect(
+      await expectUpgradeRejected(`ws://${info.host}:${info.port}/ws?token=${info.token}`),
+    ).toBe(401);
+
+    // 3. HTTP POST /rpc MUST STILL reject Sec-WebSocket-Protocol without Authorization: Bearer
+    const httpBypassRes = await fetch(`http://${info.host}:${info.port}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Sec-WebSocket-Protocol": `gaolda-rpc.v1, gaolda-bearer.${info.token}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "bypass", method: "daemon.status", params: {} }),
+    });
+    expect(httpBypassRes.status).toBe(401);
+  });
 });

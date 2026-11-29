@@ -233,7 +233,10 @@ export function App({
   initialMode,
   initialLocale,
 }: AppProps) {
-  const client = useMemo(() => injectedClient ?? createDaemonClient(), [injectedClient]);
+  const client = useMemo(
+    () => injectedClient ?? createDaemonClient({ enableWebSocket: true }),
+    [injectedClient],
+  );
   const effectivePickFolder = useMemo(() => {
     if (pickFolder) {
       return pickFolder;

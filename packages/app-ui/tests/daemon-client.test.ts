@@ -264,9 +264,10 @@ describe("daemonClient", () => {
     }
   });
 
-  it("preserves JSON-RPC error data on DaemonRpcClientError and streams WebSocket models.downloadProgress & models.status events cleanly", async () => {
+  it("preserves JSON-RPC error data on DaemonRpcClientError and streams WebSocket models.downloadProgress & models.status events cleanly via Sec-WebSocket-Protocol", async () => {
     const token = "e".repeat(64);
     let createdUrl = "";
+    let createdProtocols: string | string[] | undefined;
     const socketListeners: Record<string, Array<(ev: { data?: string }) => void>> = {
       open: [],
       message: [],
@@ -277,8 +278,9 @@ describe("daemonClient", () => {
 
     class MockWebSocket {
       readyState = 1;
-      constructor(url: string) {
+      constructor(url: string, protocols?: string | string[]) {
         createdUrl = url;
+        createdProtocols = protocols;
       }
       addEventListener(type: string, cb: (ev: { data?: string }) => void) {
         socketListeners[type]?.push(cb);
@@ -337,6 +339,7 @@ describe("daemonClient", () => {
       expect(createdUrl).toBe("ws://127.0.0.1:49222/ws");
     });
     expect(createdUrl).not.toContain(token);
+    expect(createdProtocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${token}`]);
 
     for (const cb of socketListeners.message ?? []) {
       cb({
@@ -384,5 +387,43 @@ describe("daemonClient", () => {
     unsubscribe();
     expect(closedMock).toHaveBeenCalledTimes(1);
     expect(typeof pickNativeFile).toBe("function");
+  });
+
+  it("uses globalThis.WebSocket with Sec-WebSocket-Protocol when enableWebSocket is true", async () => {
+    const token = "f".repeat(64);
+    let capturedUrl = "";
+    let capturedProtocols: string | string[] | undefined;
+
+    class GlobalMockWs {
+      readyState = 1;
+      constructor(url: string, protocols?: string | string[]) {
+        capturedUrl = url;
+        capturedProtocols = protocols;
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    vi.stubGlobal("WebSocket", GlobalMockWs);
+    try {
+      const client = createDaemonClient({
+        invokeImpl: async () => ({ pid: 99, host: "127.0.0.1", port: 49225, token }),
+        fetchImpl: async () => jsonRpcOkResponse(1, {}),
+        enablePolling: false,
+        enableWebSocket: true,
+      });
+      const unsub = client.onEvent(() => {});
+      await vi.waitFor(() => {
+        expect(capturedUrl).toBe("ws://127.0.0.1:49225/ws");
+      });
+      expect(capturedUrl).not.toContain(token);
+      expect(capturedProtocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${token}`]);
+      unsub();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

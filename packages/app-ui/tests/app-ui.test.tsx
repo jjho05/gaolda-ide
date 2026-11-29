@@ -3,7 +3,7 @@ import path from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
-import type { DaemonEvent } from "../src/services/daemonClient.js";
+import { type DaemonEvent, DaemonRpcClientError } from "../src/services/daemonClient.js";
 
 function makeEcoHardware(totalRamMb = 8192) {
   return {
@@ -1590,7 +1590,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     };
     let offline = false;
     const providers: Array<Record<string, unknown>> = [];
-    let resolveCatalogDownload!: (val: unknown) => void;
+    let rejectCatalogDownload!: (reason: unknown) => void;
 
     const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "hardware.snapshot") return makeEcoHardware(16384);
@@ -1663,8 +1663,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         };
       }
       if (method === "models.download") {
-        return new Promise((resolve) => {
-          resolveCatalogDownload = resolve;
+        return new Promise((_resolve, reject) => {
+          rejectCatalogDownload = reject;
         });
       }
       if (method === "models.cancelDownload") {
@@ -1825,19 +1825,18 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     fireEvent.click(screen.getByRole("button", { name: /Cancel Download/i }));
     await waitFor(() => expect(call).toHaveBeenCalledWith("models.cancelDownload", { downloadId }));
     await act(async () => {
-      resolveCatalogDownload({
-        id: "qwen2.5-coder-1.5b-instruct-q4_k_m",
-        name: "Qwen2.5-Coder 1.5B Instruct (Q4_K_M)",
-        repoId: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
-        fileName: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
-        quantization: "Q4_K_M",
-        sizeBytes: 1_120_000_000,
-        sha256: "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046",
-        localPath: "/models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
-        source: "catalog",
-        createdAt: "2026-11-29T00:00:00.000Z",
-      });
+      rejectCatalogDownload(
+        new DaemonRpcClientError(
+          'Download cancelled for "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"',
+          {
+            code: -32603,
+            data: { code: "DOWNLOAD_CANCELLED" },
+          },
+        ),
+      );
     });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText(/Cancelled/i)).toBeInTheDocument();
 
     // HF Search
     fireEvent.change(screen.getByLabelText(/Search Hugging Face GGUF/i), {
@@ -1917,5 +1916,260 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(css).toMatch(/repeat\(\s*auto-fit\s*,\s*minmax\(min\(100%,/);
     expect(css).toMatch(/@media\s*\(\s*max-width:\s*1120px\s*\)/);
     expect(css).toMatch(/@media\s*\(\s*max-width:\s*860px\s*\)/);
+  });
+
+  it("regression (Fix Round 1): preserves unsaved Hybrid Router edits across Prompt Caching toggles and hardware refreshes without duplicate RPCs, and handles DOWNLOAD_CANCELLED cleanly on runtime install", async () => {
+    let hardwareFreeRamMb = 4200;
+    let totalRamMb = 8192;
+    const rpcCounts = new Map<string, number>();
+    let rejectRuntimeInstall!: (reason: unknown) => void;
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      rpcCounts.set(method, (rpcCounts.get(method) ?? 0) + 1);
+      if (method === "hardware.snapshot") {
+        return {
+          ...makeEcoHardware(totalRamMb),
+          freeRamMb: hardwareFreeRamMb,
+        };
+      }
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") {
+        return { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: false };
+      }
+      if (method === "models.list") return [];
+      if (method === "models.catalog") {
+        return [
+          {
+            id: "qwen2.5-coder-1.5b-instruct-q4_k_m",
+            name: "Qwen2.5-Coder 1.5B Instruct (Q4_K_M)",
+            repoId: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+            fileName: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+            quantization: "Q4_K_M",
+            parameterLabel: "1.5B",
+            sizeBytes: 1_120_000_000,
+            sha256: "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046",
+            downloadUrl:
+              "https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+            minProfile: "eco",
+            defaultCtx: 8192,
+            supportsFim: true,
+            description: "Ultra-light coding model.",
+          },
+        ];
+      }
+      if (method === "models.runtimeStatus") {
+        return {
+          installed: false,
+          binaryPath: null,
+          backend: "metal",
+          version: null,
+          sha256: null,
+        };
+      }
+      if (method === "models.activeStatus") {
+        return {
+          state: "unloaded",
+          modelId: null,
+          modelName: null,
+          port: null,
+          baseUrl: null,
+          pid: null,
+          ctxSize: null,
+          estimatedRamMb: null,
+          tokensPerSec: null,
+          lastUsedAt: null,
+        };
+      }
+      if (method === "models.estimateRam") {
+        return {
+          ggufBytes: 1_120_000_000,
+          ctxTokens: Number(params?.ctxTokens ?? 8192),
+          kvCacheBytes: 1_073_741_824,
+          estimatedRamBytes: 2_361_741_824,
+          estimatedRamMb: 2252,
+          freeRamBytes: hardwareFreeRamMb * 1024 * 1024,
+          freeRamMb: hardwareFreeRamMb,
+          ratio: 2252 / hardwareFreeRamMb,
+          fit: "green",
+          suggestedCtx: null,
+          requiresConfirmation: false,
+        };
+      }
+      if (method === "providers.list") return [];
+      if (method === "router.getConfig") {
+        return {
+          chatModel: null,
+          agentModel: null,
+          fimModel: null,
+          contextTokenBudget: 8192,
+          chatLightMode: true,
+          autoUnloadMinutes: 10,
+          lanHosts: [],
+        };
+      }
+      if (method === "router.estimateTurnTokens") {
+        return {
+          mode: params?.mode === "agent" ? "agent" : "chat",
+          systemTokens: params?.mode === "agent" ? 1850 : 360,
+          toolSchemaTokens: params?.mode === "agent" ? 1920 : 0,
+          promptTokens: 32,
+          estimatedInputTokens: params?.mode === "agent" ? 3802 : 392,
+          promptCacheEnabled: params?.promptCacheEnabled !== false,
+          estimatedCacheSavingsPct: params?.promptCacheEnabled === false ? 0 : 75,
+        };
+      }
+      if (method === "models.installRuntime") {
+        return new Promise((_resolve, reject) => {
+          rejectRuntimeInstall = reject;
+        });
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} initialLocale="en" />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
+    );
+
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Models \(Model Hub\)/i })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Models \(Model Hub\)/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Cloud APIs/i })).toBeInTheDocument();
+      expect(rpcCounts.get("router.getConfig")).toBe(1);
+      expect(rpcCounts.get("models.list")).toBe(1);
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Cloud APIs/i }));
+
+    const chatInput = screen.getByLabelText(/Light Chat model/i) as HTMLInputElement;
+    const agentInput = screen.getByLabelText(/Agent model \(DSH\)/i) as HTMLInputElement;
+    const ctxSelect = screen.getByLabelText(/Context budget \(tokens\)/i) as HTMLSelectElement;
+    const unloadInput = screen.getByLabelText(/Idle auto-unload/i) as HTMLInputElement;
+
+    fireEvent.change(chatInput, { target: { value: "anthropic:claude-sonnet-4-20250514" } });
+    fireEvent.change(agentInput, { target: { value: "llama-server:qwen-7b" } });
+    fireEvent.change(ctxSelect, { target: { value: "16384" } });
+    fireEvent.change(unloadInput, { target: { value: "25" } });
+
+    const baselineTokenCalls = rpcCounts.get("router.estimateTurnTokens") ?? 0;
+    const baselineListCalls = rpcCounts.get("models.list") ?? 0;
+    const baselineRouterCalls = rpcCounts.get("router.getConfig") ?? 0;
+
+    // 1. Toggle Prompt Caching checkbox -> must NOT reset Hybrid Router edits or re-fetch all 6 RPCs
+    const promptCacheCheckbox = screen.getByLabelText(/Enable Prompt Caching/i) as HTMLInputElement;
+    fireEvent.click(promptCacheCheckbox);
+
+    await waitFor(() => {
+      expect(rpcCounts.get("router.estimateTurnTokens")).toBe(baselineTokenCalls + 2);
+    });
+    expect(rpcCounts.get("models.list")).toBe(baselineListCalls);
+    expect(rpcCounts.get("router.getConfig")).toBe(baselineRouterCalls);
+    expect(chatInput.value).toBe("anthropic:claude-sonnet-4-20250514");
+    expect(agentInput.value).toBe("llama-server:qwen-7b");
+    expect(ctxSelect.value).toBe("16384");
+    expect(unloadInput.value).toBe("25");
+
+    // 2. Refresh Hardware -> hardware prop changes; must recompute estimates ONLY without wiping edits
+    totalRamMb = 16384;
+    hardwareFreeRamMb = 10240;
+    const baselineEstimateRamCalls = rpcCounts.get("models.estimateRam") ?? 0;
+    fireEvent.click(screen.getByRole("button", { name: /Refresh Hardware/i }));
+
+    await waitFor(() => {
+      expect(rpcCounts.get("models.estimateRam")).toBeGreaterThan(baselineEstimateRamCalls);
+    });
+    expect(rpcCounts.get("models.list")).toBe(baselineListCalls);
+    expect(rpcCounts.get("router.getConfig")).toBe(baselineRouterCalls);
+    expect(chatInput.value).toBe("anthropic:claude-sonnet-4-20250514");
+    expect(agentInput.value).toBe("llama-server:qwen-7b");
+    expect(ctxSelect.value).toBe("16384");
+    expect(unloadInput.value).toBe("25");
+
+    // 3. Cancel runtime install rejecting with DOWNLOAD_CANCELLED must NOT display role="alert"
+    fireEvent.click(screen.getByRole("tab", { name: /Local \(GGUF\)/i }));
+    fireEvent.change(screen.getByLabelText(/Verified runtime download URL/i), {
+      target: { value: "https://example.com/llama-server" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Download Runtime/i }));
+
+    await waitFor(() => expect(rpcCounts.get("models.installRuntime")).toBe(1));
+    await act(async () => {
+      rejectRuntimeInstall(
+        new DaemonRpcClientError('Download cancelled for "llama-server"', {
+          code: -32603,
+          data: { code: "DOWNLOAD_CANCELLED" },
+        }),
+      );
+    });
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText(/Cancelled/i)).toBeInTheDocument();
+  });
+
+  it("regression (Fix Round 1): default App daemon client enables WebSocket streaming with Sec-WebSocket-Protocol", async () => {
+    const token = "a".repeat(64);
+    let wsUrl = "";
+    let wsProtocols: string | string[] | undefined;
+
+    class AppMockWebSocket {
+      readyState = 1;
+      constructor(url: string, protocols?: string | string[]) {
+        wsUrl = url;
+        wsProtocols = protocols;
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    const previousTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_daemon_connection") {
+          return { pid: 5050, host: "127.0.0.1", port: 49333, token };
+        }
+        return null;
+      },
+    };
+    vi.stubGlobal("WebSocket", AppMockWebSocket);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+        let result: unknown = {};
+        if (body.method === "hardware.snapshot") result = makeEcoHardware();
+        if (body.method === "projects.list") result = [];
+        if (body.method === "ide.status") result = { state: "hibernated", url: null };
+        if (body.method === "settings.get") {
+          result = { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: false };
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    try {
+      const { unmount } = render(<App initialLocale="en" />);
+      await waitFor(() => {
+        expect(wsUrl).toBe("ws://127.0.0.1:49333/ws");
+      });
+      expect(wsUrl).not.toContain(token);
+      expect(wsProtocols).toEqual(["gaolda-rpc.v1", `gaolda-bearer.${token}`]);
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+      win.__TAURI_INTERNALS__ = previousTauri;
+    }
   });
 });

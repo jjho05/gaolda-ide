@@ -291,6 +291,16 @@ function isOversizeRpcError(err: unknown): err is DaemonRpcClientError & {
   return /confirmOversize/i.test(err.message);
 }
 
+function isDownloadCancelledError(err: unknown): boolean {
+  if (err instanceof DaemonRpcClientError && isRecord(err.data)) {
+    return err.data.code === "DOWNLOAD_CANCELLED";
+  }
+  if (isRecord(err) && isRecord(err.data)) {
+    return err.data.code === "DOWNLOAD_CANCELLED";
+  }
+  return false;
+}
+
 function isLoopbackHttpUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -413,6 +423,18 @@ export function ModelHubView({
   );
 
   const mountedRef = useRef(true);
+  const hardwareRef = useRef(hardware);
+  hardwareRef.current = hardware;
+  const cloudPromptCacheRef = useRef(cloudPromptCache);
+  cloudPromptCacheRef.current = cloudPromptCache;
+  const localModelsRef = useRef(localModels);
+  localModelsRef.current = localModels;
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
+  const routingRef = useRef(routing);
+  routingRef.current = routing;
+  const hasLoadedHubRef = useRef(false);
+  const routerDirtyRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -432,6 +454,7 @@ export function ModelHubView({
       modelsToEval: readonly LocalModelEntry[],
       catalogToEval: readonly CatalogModelEntry[],
       ctxTokens: number,
+      hardwareSnapshot: HardwareSnapshot | null = hardwareRef.current,
     ) => {
       const nextMap: Record<string, RamEstimate> = {};
       const allItems: Array<{ key: string; id: string; sizeBytes: number }> = [
@@ -453,9 +476,9 @@ export function ModelHubView({
             });
             nextMap[item.key] = isRamEstimate(res)
               ? res
-              : estimateRamFallback(item.sizeBytes, ctxTokens, hardware);
+              : estimateRamFallback(item.sizeBytes, ctxTokens, hardwareSnapshot);
           } catch {
-            nextMap[item.key] = estimateRamFallback(item.sizeBytes, ctxTokens, hardware);
+            nextMap[item.key] = estimateRamFallback(item.sizeBytes, ctxTokens, hardwareSnapshot);
           }
         }),
       );
@@ -464,7 +487,7 @@ export function ModelHubView({
         setRamEstimates((prev) => ({ ...prev, ...nextMap }));
       }
     },
-    [hardware, rpc],
+    [rpc],
   );
 
   const refreshTokenBudgetPreview = useCallback(
@@ -536,22 +559,46 @@ export function ModelHubView({
     }
 
     setRouting(nextRouting);
-    setChatModelInput(nextRouting.chatModel ?? "");
-    setAgentModelInput(nextRouting.agentModel ?? "");
-    setFimModelInput(nextRouting.fimModel ?? "");
-    setCtxBudgetInput(nextRouting.contextTokenBudget);
-    setAutoUnloadInput(nextRouting.autoUnloadMinutes);
-    setChatLightInput(nextRouting.chatLightMode);
+    if (!routerDirtyRef.current) {
+      setChatModelInput(nextRouting.chatModel ?? "");
+      setAgentModelInput(nextRouting.agentModel ?? "");
+      setFimModelInput(nextRouting.fimModel ?? "");
+      setCtxBudgetInput(nextRouting.contextTokenBudget);
+      setAutoUnloadInput(nextRouting.autoUnloadMinutes);
+      setChatLightInput(nextRouting.chatLightMode);
+    }
 
     await Promise.allSettled([
       computeAndCacheEstimates(nextModels, nextCatalog, nextRouting.contextTokenBudget),
-      refreshTokenBudgetPreview(cloudPromptCache),
+      refreshTokenBudgetPreview(cloudPromptCacheRef.current),
     ]);
-  }, [cloudPromptCache, computeAndCacheEstimates, refreshTokenBudgetPreview, rpc]);
+  }, [computeAndCacheEstimates, refreshTokenBudgetPreview, rpc]);
 
   useEffect(() => {
-    void refreshHubState();
+    hasLoadedHubRef.current = false;
+    routerDirtyRef.current = false;
+    let cancelled = false;
+    void refreshHubState().finally(() => {
+      if (!cancelled) {
+        hasLoadedHubRef.current = true;
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [refreshHubState]);
+
+  useEffect(() => {
+    if (!hasLoadedHubRef.current) {
+      return;
+    }
+    void computeAndCacheEstimates(
+      localModelsRef.current,
+      catalogRef.current,
+      routingRef.current.contextTokenBudget,
+      hardware,
+    );
+  }, [computeAndCacheEstimates, hardware]);
 
   useEffect(() => {
     const unsubscribe = client.onEvent((event) => {
@@ -794,6 +841,7 @@ export function ModelHubView({
     }));
     setHubBusy(true);
     setHubError(null);
+    setHubNotice(null);
     try {
       const status = await rpc.installRuntime({
         url: trimmedUrl,
@@ -807,7 +855,11 @@ export function ModelHubView({
       setRuntimeUrl("");
       setRuntimeSha("");
     } catch (err) {
-      setHubError(extractErrorMessage(err));
+      if (isDownloadCancelledError(err)) {
+        setHubNotice(t.discover.downloadStates.cancelled);
+      } else {
+        setHubError(extractErrorMessage(err));
+      }
     } finally {
       setDownloadsById((prev) => {
         const next = { ...prev };
@@ -849,6 +901,7 @@ export function ModelHubView({
       },
     }));
     setHubError(null);
+    setHubNotice(null);
 
     try {
       await rpc.downloadModel({
@@ -862,7 +915,11 @@ export function ModelHubView({
       });
       await refreshHubState();
     } catch (err) {
-      setHubError(extractErrorMessage(err));
+      if (isDownloadCancelledError(err)) {
+        setHubNotice(t.discover.downloadStates.cancelled);
+      } else {
+        setHubError(extractErrorMessage(err));
+      }
     } finally {
       setDownloadsById((prev) => {
         const next = { ...prev };
@@ -881,6 +938,7 @@ export function ModelHubView({
         delete next[downloadId];
         return next;
       });
+      setHubNotice(t.discover.downloadStates.cancelled);
     } catch (err) {
       setHubError(extractErrorMessage(err));
     }
@@ -1115,6 +1173,7 @@ export function ModelHubView({
         chatLightMode: chatLightInput,
       });
       if (isModelRoutingConfig(updated)) {
+        routerDirtyRef.current = false;
         setRouting(updated);
         setChatModelInput(updated.chatModel ?? "");
         setAgentModelInput(updated.agentModel ?? "");
@@ -2105,7 +2164,10 @@ export function ModelHubView({
                   className="gaolda-input"
                   placeholder={t.router.autoPlaceholder}
                   value={chatModelInput}
-                  onChange={(e) => setChatModelInput(e.target.value)}
+                  onChange={(e) => {
+                    routerDirtyRef.current = true;
+                    setChatModelInput(e.target.value);
+                  }}
                 />
               </div>
               <div className="gaolda-field">
@@ -2117,7 +2179,10 @@ export function ModelHubView({
                   className="gaolda-input"
                   placeholder={t.router.autoPlaceholder}
                   value={agentModelInput}
-                  onChange={(e) => setAgentModelInput(e.target.value)}
+                  onChange={(e) => {
+                    routerDirtyRef.current = true;
+                    setAgentModelInput(e.target.value);
+                  }}
                 />
               </div>
               <div className="gaolda-field">
@@ -2129,7 +2194,10 @@ export function ModelHubView({
                   className="gaolda-input"
                   placeholder={t.router.autoPlaceholder}
                   value={fimModelInput}
-                  onChange={(e) => setFimModelInput(e.target.value)}
+                  onChange={(e) => {
+                    routerDirtyRef.current = true;
+                    setFimModelInput(e.target.value);
+                  }}
                 />
               </div>
               <div className="gaolda-field">
@@ -2138,7 +2206,10 @@ export function ModelHubView({
                   id="gaolda-router-ctx"
                   className="gaolda-select"
                   value={ctxBudgetInput}
-                  onChange={(e) => setCtxBudgetInput(Number.parseInt(e.target.value, 10))}
+                  onChange={(e) => {
+                    routerDirtyRef.current = true;
+                    setCtxBudgetInput(Number.parseInt(e.target.value, 10));
+                  }}
                 >
                   <option value={2048}>2048</option>
                   <option value={4096}>4096</option>
@@ -2161,6 +2232,7 @@ export function ModelHubView({
                   onChange={(e) => {
                     const n = Number.parseInt(e.target.value, 10);
                     if (Number.isInteger(n) && n >= 0 && n <= 1440) {
+                      routerDirtyRef.current = true;
                       setAutoUnloadInput(n);
                     }
                   }}
@@ -2179,7 +2251,10 @@ export function ModelHubView({
                 aria-label={t.router.chatLightModeLabel}
                 aria-checked={chatLightInput}
                 className={`gaolda-switch-btn ${chatLightInput ? "gaolda-switch-btn--on" : ""}`}
-                onClick={() => setChatLightInput((prev) => !prev)}
+                onClick={() => {
+                  routerDirtyRef.current = true;
+                  setChatLightInput((prev) => !prev);
+                }}
               >
                 {chatLightInput
                   ? messages.settings.editor.enabledText

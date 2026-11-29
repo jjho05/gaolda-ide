@@ -38,8 +38,10 @@ import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import {
   DEFAULT_ALLOWED_ORIGINS,
+  WS_RPC_SUBPROTOCOL,
   ensureSecureRunDir,
   extractBearerToken,
+  extractWsSubprotocolBearer,
   generateBearerToken,
   isOriginAllowed,
   removeDiscoveryFile,
@@ -556,6 +558,41 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return { ok: true, status: 200, reason: "OK" };
   }
 
+  function isAuthorizedWsUpgrade(req: http.IncomingMessage): {
+    ok: boolean;
+    status: number;
+    reason: string;
+    extraHeader?: string;
+  } {
+    if (!isOriginAllowed(req.headers.origin, allowedOrigins)) {
+      return { ok: false, status: 403, reason: "Forbidden" };
+    }
+
+    const authHeaderToken = extractBearerToken(req.headers.authorization);
+    if (req.headers.authorization !== undefined) {
+      if (!activeToken || !verifyBearerToken(authHeaderToken, activeToken)) {
+        return {
+          ok: false,
+          status: 401,
+          reason: "Unauthorized",
+          extraHeader: "WWW-Authenticate: Bearer",
+        };
+      }
+      return { ok: true, status: 200, reason: "OK" };
+    }
+
+    const subprotocolToken = extractWsSubprotocolBearer(req.headers["sec-websocket-protocol"]);
+    if (!activeToken || !verifyBearerToken(subprotocolToken, activeToken)) {
+      return {
+        ok: false,
+        status: 401,
+        reason: "Unauthorized",
+        extraHeader: "WWW-Authenticate: Bearer",
+      };
+    }
+    return { ok: true, status: 200, reason: "OK" };
+  }
+
   async function handleHttpRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -640,6 +677,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     const wsServer = new WebSocketServer({
       noServer: true,
       maxPayload: MAX_PAYLOAD_BYTES,
+      // Select ONLY the RPC protocol version — NEVER echo `gaolda-bearer.<token>` in handshake response.
+      handleProtocols: (protocols) =>
+        protocols.has(WS_RPC_SUBPROTOCOL) ? WS_RPC_SUBPROTOCOL : false,
     });
 
     wsServer.on("connection", (ws) => {
@@ -669,7 +709,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       return;
     }
 
-    const authResult = isAuthorizedRequest(req);
+    const authResult = isAuthorizedWsUpgrade(req);
     if (!authResult.ok) {
       writeUpgradeRejection(socket, authResult.status, authResult.reason, authResult.extraHeader);
       return;
