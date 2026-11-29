@@ -617,7 +617,8 @@ export class HybridModelRouter {
     const { role, configuredSpec, offlineMode, routingConfig, cloudProviders, localStatus } =
       params;
 
-    // 1. Check cloud provider prefix/id early so Offline Mode fails closed before network probing.
+    // 1. Check explicit cloud provider ID/kind prefix early so Offline Mode fails closed before network probing.
+    // Bare `p.defaultModel` matches wait until step 4 so local llama-server and Ollama/LM Studio win for shared tags.
     const split = splitFirstColon(configuredSpec);
     const prefix = split ? split[0] : null;
     const modelRest = split ? split[1] : null;
@@ -626,7 +627,6 @@ export class HybridModelRouter {
       (p) =>
         p.id === configuredSpec ||
         p.provider === configuredSpec ||
-        p.defaultModel === configuredSpec ||
         (prefix !== null && (p.id === prefix || p.provider === prefix)),
     );
     if (
@@ -714,6 +714,28 @@ export class HybridModelRouter {
       if (blockedLan) {
         throw new OfflineModeError(`LAN provider route "${configuredSpec}"`);
       }
+    }
+
+    // 4. Fallback: bare `defaultModel` match against configured cloud providers after local/external checks
+    const fallbackCloudByModel =
+      cloudProviders.find((p) => p.enabled && p.defaultModel === configuredSpec) ??
+      cloudProviders.find((p) => p.defaultModel === configuredSpec);
+    if (fallbackCloudByModel) {
+      if (offlineMode) {
+        throw new OfflineModeError(`route "${role}" (${configuredSpec})`);
+      }
+      if (!fallbackCloudByModel.enabled) {
+        throw new ModelRouteNotFoundError(
+          `Cloud provider route "${configuredSpec}" for role "${role}" is disabled`,
+        );
+      }
+      return this.makeCloudRoute(
+        role,
+        fallbackCloudByModel,
+        fallbackCloudByModel.defaultModel,
+        routingConfig,
+        cloudProviders,
+      );
     }
 
     throw new ModelRouteNotFoundError(

@@ -698,4 +698,133 @@ describe("HybridModelRouter (Offline Guard, Prompt Cache, Token Budget & DSH Rou
       }
     }
   });
+
+  it("prioritizes local llama-server and reachable Ollama over cloud defaultModel when a bare model tag is shared", async () => {
+    const sharedTag = "qwen2.5-coder:7b";
+    const sharedCloudProviders: CloudProviderConfig[] = [
+      {
+        id: "openrouter-main",
+        provider: "openrouter",
+        displayName: "OpenRouter",
+        baseUrl: "https://openrouter.ai/api/v1",
+        defaultModel: sharedTag,
+        hasApiKey: true,
+        keyHint: "...1234",
+        promptCacheEnabled: true,
+        enabled: true,
+        updatedAt: "2026-11-29T00:00:00Z",
+      },
+    ];
+
+    const secretStore = new KeychainSecretStore({
+      fallback: {
+        mode: "memory",
+        initialSecrets: { "openrouter-main": "sk-or-secret" },
+      },
+    });
+
+    // 1. Shared bare tag active on llama-server -> resolves to llama-server both online and offline
+    const llamaRouter = new HybridModelRouter({
+      secretStore,
+      cloudProviders: sharedCloudProviders,
+      routingConfig: {
+        ...baseRoutingConfig,
+        chatModel: sharedTag,
+      },
+      externalProviders: [],
+      getLocalModelStatus: () => ({
+        state: "ready",
+        modelId: sharedTag,
+        modelName: sharedTag,
+        port: 41234,
+        baseUrl: "http://127.0.0.1:41234",
+        pid: 12345,
+        ctxSize: 8192,
+        estimatedRamMb: 2048,
+        tokensPerSec: 38,
+        lastUsedAt: "2026-11-29T00:00:00Z",
+      }),
+    });
+
+    const llamaOnline = await llamaRouter.resolveRoute("chat", { offlineMode: false });
+    expect(llamaOnline.source).toBe("llama-server");
+    expect(llamaOnline.isLocal).toBe(true);
+
+    const llamaOffline = await llamaRouter.resolveRoute("chat", { offlineMode: true });
+    expect(llamaOffline.source).toBe("llama-server");
+    expect(llamaOffline.isLocal).toBe(true);
+
+    // 2. Shared bare tag on reachable loopback Ollama (llama-server unloaded) -> resolves to Ollama both online and offline
+    const ollamaRouter = new HybridModelRouter({
+      secretStore,
+      cloudProviders: sharedCloudProviders,
+      routingConfig: {
+        ...baseRoutingConfig,
+        chatModel: sharedTag,
+      },
+      externalProviders: [
+        {
+          id: "ollama-local",
+          kind: "ollama",
+          scope: "local",
+          baseUrl: "http://127.0.0.1:11434",
+          reachable: true,
+          models: [sharedTag],
+          latencyMs: 2.0,
+        },
+      ],
+      getLocalModelStatus: () => ({
+        state: "unloaded",
+        modelId: null,
+        modelName: null,
+        port: null,
+        baseUrl: null,
+        pid: null,
+        ctxSize: null,
+        estimatedRamMb: null,
+        tokensPerSec: null,
+        lastUsedAt: null,
+      }),
+    });
+
+    const ollamaOnline = await ollamaRouter.resolveRoute("chat", { offlineMode: false });
+    expect(ollamaOnline.source).toBe("ollama");
+    expect(ollamaOnline.model).toBe(sharedTag);
+
+    const ollamaOffline = await ollamaRouter.resolveRoute("chat", { offlineMode: true });
+    expect(ollamaOffline.source).toBe("ollama");
+    expect(ollamaOffline.model).toBe(sharedTag);
+
+    // 3. No local/external match -> falls back to cloud defaultModel online, and fails closed with OfflineModeError offline
+    const cloudFallbackRouter = new HybridModelRouter({
+      secretStore,
+      cloudProviders: sharedCloudProviders,
+      routingConfig: {
+        ...baseRoutingConfig,
+        chatModel: sharedTag,
+      },
+      externalProviders: [],
+      getLocalModelStatus: () => ({
+        state: "unloaded",
+        modelId: null,
+        modelName: null,
+        port: null,
+        baseUrl: null,
+        pid: null,
+        ctxSize: null,
+        estimatedRamMb: null,
+        tokensPerSec: null,
+        lastUsedAt: null,
+      }),
+    });
+
+    const cloudFallback = await cloudFallbackRouter.resolveRoute("chat", { offlineMode: false });
+    expect(cloudFallback.source).toBe("cloud");
+    expect(cloudFallback.providerId).toBe("openrouter-main");
+    expect(cloudFallback.model).toBe(sharedTag);
+
+    await expect(
+      cloudFallbackRouter.resolveRoute("chat", { offlineMode: true }),
+    ).rejects.toBeInstanceOf(OfflineModeError);
+  });
 });

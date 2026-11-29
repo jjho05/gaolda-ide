@@ -50,7 +50,7 @@ export interface EnsureAgentHostOptions {
   providerRoutes?: readonly DshProviderRoute[];
   providerEnvSecrets?: Readonly<Record<string, string>>;
   providerEnv?: Readonly<Record<string, string>>;
-  defaultAgentModel?: DshDefaultAgentModel;
+  defaultAgentModel?: DshDefaultAgentModel | null;
 }
 
 export interface ReconfigureAgentProvidersOptions {
@@ -58,7 +58,7 @@ export interface ReconfigureAgentProvidersOptions {
   providerRoutes?: readonly DshProviderRoute[];
   providerEnvSecrets?: Readonly<Record<string, string>>;
   providerEnv?: Readonly<Record<string, string>>;
-  defaultAgentModel?: DshDefaultAgentModel;
+  defaultAgentModel?: DshDefaultAgentModel | null;
 }
 
 export interface AgentHostController {
@@ -356,7 +356,10 @@ function createDefaultSpawnHost(
     const effectiveLocale = runOpts?.locale ?? defaultLocale;
     const effectiveOffline = runOpts?.offlineMode ?? defaultOffline;
     const effectiveRoutes = runOpts?.providerRoutes ?? defaultRoutes;
-    const effectiveDefaultModel = runOpts?.defaultAgentModel ?? defaultAgentModel;
+    const effectiveDefaultModel =
+      runOpts?.defaultAgentModel === null
+        ? undefined
+        : (runOpts?.defaultAgentModel ?? defaultAgentModel);
     const effectiveSecrets = runOpts?.providerEnvSecrets ?? defaultEnvSecrets;
     const effectiveEnv = runOpts?.providerEnv ?? defaultEnv;
 
@@ -691,7 +694,18 @@ export class LazyAgentHostController implements AgentHostController {
         ? { defaultAgentModel: opts.defaultAgentModel }
         : {}),
     };
-    this.spawnHost = opts.spawnHost ?? createDefaultSpawnHost(opts);
+    this.spawnHost =
+      opts.spawnHost ??
+      createDefaultSpawnHost({
+        ...(opts.dshBinPath !== undefined ? { dshBinPath: opts.dshBinPath } : {}),
+        ...(opts.dshHomeDir !== undefined ? { dshHomeDir: opts.dshHomeDir } : {}),
+        ...(opts.gaoldaPluginPath !== undefined ? { gaoldaPluginPath: opts.gaoldaPluginPath } : {}),
+        ...(opts.nodeExecutable !== undefined ? { nodeExecutable: opts.nodeExecutable } : {}),
+        ...(opts.bootTimeoutMs !== undefined ? { bootTimeoutMs: opts.bootTimeoutMs } : {}),
+        ...(opts.stopGraceMs !== undefined ? { stopGraceMs: opts.stopGraceMs } : {}),
+        ...(opts.theme !== undefined ? { theme: opts.theme } : {}),
+        ...(opts.locale !== undefined ? { locale: opts.locale } : {}),
+      });
   }
 
   private resolveEffectiveOptions(
@@ -707,7 +721,13 @@ export class LazyAgentHostController implements AgentHostController {
     if (opts?.providerEnv !== undefined && opts.providerEnvSecrets === undefined) {
       merged.providerEnvSecrets = undefined;
     }
-    return Object.keys(merged).length > 0 ? merged : undefined;
+    if (merged.defaultAgentModel === null) {
+      merged.defaultAgentModel = undefined;
+    }
+    const compacted = Object.fromEntries(
+      Object.entries(merged).filter(([, value]) => value !== undefined),
+    ) as EnsureAgentHostOptions;
+    return Object.keys(compacted).length > 0 ? compacted : undefined;
   }
 
   status(): AgentHostStatus {
@@ -778,28 +798,39 @@ export class LazyAgentHostController implements AgentHostController {
         ? { providerEnvSecrets: config.providerEnvSecrets }
         : {}),
       ...(config.providerEnv !== undefined ? { providerEnv: config.providerEnv } : {}),
-      ...(config.defaultAgentModel !== undefined
+      ...(config.defaultAgentModel !== undefined && config.defaultAgentModel !== null
         ? { defaultAgentModel: config.defaultAgentModel }
         : {}),
     };
+    if (config.defaultAgentModel === null) {
+      nextDefaults.defaultAgentModel = undefined;
+    }
     if (config.providerEnvSecrets !== undefined && config.providerEnv === undefined) {
       nextDefaults.providerEnv = undefined;
     }
     if (config.providerEnv !== undefined && config.providerEnvSecrets === undefined) {
       nextDefaults.providerEnvSecrets = undefined;
     }
-    this.defaultOpts = nextDefaults;
+    this.defaultOpts = Object.fromEntries(
+      Object.entries(nextDefaults).filter(([, value]) => value !== undefined),
+    ) as EnsureAgentHostOptions;
     this.defaultConfigVersion++;
 
-    const activeWorkspace = this.activeBoot?.workspacePath ?? this.currentWorkspacePath;
+    const activeWorkspace =
+      this.activeBoot?.workspacePath ??
+      this.pendingRetarget?.workspacePath ??
+      this.currentWorkspacePath;
     if (
       !activeWorkspace ||
-      (this.state === "hibernated" && this.activeBoot === null && this.activeProcess === null)
+      (this.state === "hibernated" &&
+        this.activeBoot === null &&
+        this.activeProcess === null &&
+        this.pendingRetarget === null)
     ) {
       return null;
     }
 
-    return this.retargetWorkspace(activeWorkspace, this.resolveEffectiveOptions(undefined));
+    return this.retargetWorkspace(activeWorkspace);
   }
 
   hibernate(): Promise<void> {
@@ -863,7 +894,10 @@ export class LazyAgentHostController implements AgentHostController {
         if (this.intentSeq !== myIntent) {
           return makeHibernatedStatus();
         }
-        return await this.startBoot(targetWorkspace, myIntent, effectiveOpts, configFingerprint);
+        const finalOpts =
+          opts === undefined ? this.resolveEffectiveOptions(undefined) : effectiveOpts;
+        const finalFingerprint = computeHostConfigFingerprint(finalOpts ?? {});
+        return await this.startBoot(targetWorkspace, myIntent, finalOpts, finalFingerprint);
       } finally {
         if (this.pendingRetarget?.promise === task) {
           this.pendingRetarget = null;
