@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import {
   type ActiveLocalModelStatus,
   ActiveLocalModelStatusSchema,
@@ -29,6 +30,7 @@ const DEFAULT_HEALTH_POLL_INTERVAL_MS = 50;
 const DEFAULT_STOP_GRACE_MS = 1_500;
 const HEALTH_REQUEST_TIMEOUT_MS = 500;
 const POST_SIGKILL_FAILSAFE_MS = 1_000;
+const POSIX_GROUP_POLL_INTERVAL_MS = 15;
 const GPU_OFFLOAD_LAYERS = 99;
 const LOOPBACK_HOST = "127.0.0.1";
 
@@ -87,6 +89,7 @@ export interface LlamaServerControllerOptions {
   stopGraceMs?: number;
   spawnServer?: (opts: SpawnLlamaServerOptions) => LlamaServerProcess | Promise<LlamaServerProcess>;
   onStatusChange?: (status: ActiveLocalModelStatus) => void;
+  onError?: (err: unknown) => void;
   now?: () => number;
 }
 
@@ -303,6 +306,19 @@ function terminateWindowsProcessTree(pid: number): Promise<void> {
   });
 }
 
+function isPosixProcessGroupAlive(pgid: number): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "EPERM";
+  }
+}
+
 function signalPosixProcessTree(child: ChildProcess, signal: NodeJS.Signals | number): void {
   const pid = child.pid;
   if (!pid || pid <= 0) {
@@ -330,11 +346,14 @@ async function waitForChildTermination(
   signal: NodeJS.Signals | number,
 ): Promise<void> {
   const pid = child.pid;
-  if (procState.exited || !pid || pid <= 0 || procState.spawnError !== null) {
+  if (!pid || pid <= 0 || procState.spawnError !== null) {
     return;
   }
 
   if (process.platform === "win32") {
+    if (procState.exited) {
+      return;
+    }
     await new Promise<void>((resolve) => {
       let settled = false;
       const finish = () => {
@@ -358,19 +377,37 @@ async function waitForChildTermination(
     return;
   }
 
+  if (procState.exited && !isPosixProcessGroupAlive(pid)) {
+    return;
+  }
+
   await new Promise<void>((resolve) => {
     let settled = false;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
     let failsafeTimer: ReturnType<typeof setTimeout> | null = null;
+    let groupPollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const isGroupDone = (): boolean => procState.exited && !isPosixProcessGroupAlive(pid);
 
     const finish = () => {
       if (settled) return;
       settled = true;
       if (graceTimer !== null) clearTimeout(graceTimer);
       if (failsafeTimer !== null) clearTimeout(failsafeTimer);
-      child.off("exit", finish);
-      child.off("error", finish);
+      if (groupPollTimer !== null) clearInterval(groupPollTimer);
+      child.off("exit", onLeaderExit);
+      child.off("error", onLeaderError);
       resolve();
+    };
+
+    const ensureGroupPolling = () => {
+      if (groupPollTimer !== null) return;
+      groupPollTimer = setInterval(() => {
+        if (isGroupDone()) {
+          finish();
+        }
+      }, POSIX_GROUP_POLL_INTERVAL_MS);
+      groupPollTimer.unref?.();
     };
 
     const armFailsafe = () => {
@@ -379,29 +416,60 @@ async function waitForChildTermination(
       failsafeTimer.unref?.();
     };
 
-    child.once("exit", finish);
-    child.once("error", finish);
+    const onLeaderExit = () => {
+      if (isGroupDone()) {
+        finish();
+        return;
+      }
+      // Leader exited, but grandchild member(s) in the detached group remain alive;
+      // keep grace/failsafe timers armed and poll until ESRCH instead of resolving early.
+      ensureGroupPolling();
+    };
+
+    const onLeaderError = () => {
+      if (isGroupDone()) {
+        finish();
+      } else {
+        ensureGroupPolling();
+      }
+    };
+
+    child.once("exit", onLeaderExit);
+    child.once("error", onLeaderError);
 
     if (signal === "SIGKILL") {
       armFailsafe();
       signalPosixProcessTree(child, "SIGKILL");
-      if (procState.exited) finish();
+      if (isGroupDone()) {
+        finish();
+      } else {
+        ensureGroupPolling();
+      }
       return;
     }
 
     graceTimer = setTimeout(() => {
       graceTimer = null;
-      if (procState.exited) {
+      if (isGroupDone()) {
         finish();
         return;
       }
       armFailsafe();
       signalPosixProcessTree(child, "SIGKILL");
+      if (isGroupDone()) {
+        finish();
+      } else {
+        ensureGroupPolling();
+      }
     }, stopGraceMs);
     graceTimer.unref?.();
 
     signalPosixProcessTree(child, signal);
-    if (procState.exited) finish();
+    if (isGroupDone()) {
+      finish();
+    } else if (procState.exited) {
+      ensureGroupPolling();
+    }
   });
 }
 
@@ -598,6 +666,7 @@ export class LlamaServerController {
   private readonly healthPollIntervalMs: number;
   private readonly stopGraceMs: number;
   private readonly onStatusChange: ((status: ActiveLocalModelStatus) => void) | undefined;
+  private readonly onError: ((err: unknown) => void) | undefined;
   private readonly now: () => number;
 
   private configuredRuntime: LlamaRuntimeStatus | null = null;
@@ -632,6 +701,7 @@ export class LlamaServerController {
     this.healthPollIntervalMs = opts.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
     this.stopGraceMs = opts.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
     this.onStatusChange = opts.onStatusChange;
+    this.onError = opts.onError;
     this.now = opts.now ?? (() => Date.now());
 
     if (opts.runtime !== undefined) {
@@ -729,11 +799,11 @@ export class LlamaServerController {
       return;
     }
 
-    const nowMs = this.now();
-    this.lastUsedMonoMs = nowMs;
+    const wallNowMs = this.now();
+    this.lastUsedMonoMs = performance.now();
     this.currentStatus = {
       ...this.currentStatus,
-      lastUsedAt: new Date(nowMs).toISOString(),
+      lastUsedAt: new Date(wallNowMs).toISOString(),
       ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
     };
     this.scheduleIdleTimer(this.epoch);
@@ -930,7 +1000,7 @@ export class LlamaServerController {
       return;
     }
 
-    const elapsed = Math.max(0, this.now() - this.lastUsedMonoMs);
+    const elapsed = Math.max(0, performance.now() - this.lastUsedMonoMs);
     const delayMs = Math.max(1, this.idleUnloadMs - elapsed);
 
     this.idleTimer = setTimeout(() => {
@@ -939,7 +1009,7 @@ export class LlamaServerController {
         return;
       }
 
-      const currentElapsed = this.now() - this.lastUsedMonoMs;
+      const currentElapsed = performance.now() - this.lastUsedMonoMs;
       if (currentElapsed < this.idleUnloadMs) {
         this.scheduleIdleTimer(expectedEpoch);
         return;
@@ -955,13 +1025,32 @@ export class LlamaServerController {
           return;
         }
         await this.stopActiveProcess();
+      }).catch((err) => {
+        // Never allow background idle-unload queue errors to become unhandled rejections.
+        this.reportObserverError(err);
       });
     }, delayMs);
     this.idleTimer.unref?.();
   }
 
+  private reportObserverError(err: unknown): void {
+    try {
+      this.onError?.(err);
+    } catch {
+      // Ignore secondary observer errors.
+    }
+  }
+
   private emitStatusChange(): void {
-    this.onStatusChange?.(this.status());
+    if (!this.onStatusChange) {
+      return;
+    }
+    try {
+      this.onStatusChange(this.status());
+    } catch (err) {
+      // Isolate status-listener faults so process lifecycle and teardown never wedge or leak.
+      this.reportObserverError(err);
+    }
   }
 
   private resolveRunnableRuntime(hardwareBackend: GpuBackend): {
@@ -1049,9 +1138,9 @@ export class LlamaServerController {
       baseUrl: null,
       tokensPerSec: null,
     };
-    this.emitStatusChange();
 
     try {
+      this.emitStatusChange();
       await this.killManagedProcess(procToStop);
     } finally {
       this.currentStatus = makeUnloadedStatus();
@@ -1241,8 +1330,8 @@ export class LlamaServerController {
       }
 
       this.activeBoot = null;
-      const nowMs = this.now();
-      this.lastUsedMonoMs = nowMs;
+      const wallNowMs = this.now();
+      this.lastUsedMonoMs = performance.now();
       this.currentStatus = ActiveLocalModelStatusSchema.parse({
         state: "ready",
         modelId: model.id,
@@ -1253,7 +1342,7 @@ export class LlamaServerController {
         ctxSize,
         estimatedRamMb,
         tokensPerSec: null,
-        lastUsedAt: new Date(nowMs).toISOString(),
+        lastUsedAt: new Date(wallNowMs).toISOString(),
       });
       this.scheduleIdleTimer(bootEpoch);
       this.emitStatusChange();

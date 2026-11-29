@@ -21,6 +21,7 @@ import {
 
 const tempDirs: string[] = [];
 const activeControllers: LlamaServerController[] = [];
+const pidsToCleanup: number[] = [];
 
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -54,6 +55,20 @@ async function waitForCondition(
     await new Promise((r) => setTimeout(r, intervalMs));
   }
   throw new Error(`Timed out waiting for condition after ${timeoutMs}ms`);
+}
+
+async function waitForFileContent(filePath: string, timeoutMs = 3_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, "utf8").trim();
+      if (raw.length > 0) {
+        return raw;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`Timed out waiting for file "${filePath}"`);
 }
 
 async function waitForFileJson<T>(filePath: string, timeoutMs = 3_000): Promise<T> {
@@ -120,8 +135,10 @@ interface FakeServerScriptOptions {
   bootMetaPath: string;
   health503Count?: number;
   ignoreSigterm?: boolean;
+  leaderExitsOnSigterm?: boolean;
   spawnGrandchild?: boolean;
   grandchildPidPath?: string;
+  grandchildIgnoreSigterm?: boolean;
   neverBecomeHealthy?: boolean;
   exitImmediatelyCode?: number;
 }
@@ -130,7 +147,9 @@ function writeFakeLlamaServerScript(opts: FakeServerScriptOptions): string {
   const scriptPath = path.join(opts.dir, opts.name ?? "fake-llama-server.mjs");
   const health503Count = opts.health503Count ?? 0;
   const ignoreSigterm = opts.ignoreSigterm ?? false;
+  const leaderExitsOnSigterm = opts.leaderExitsOnSigterm ?? false;
   const spawnGrandchild = opts.spawnGrandchild ?? false;
+  const grandchildIgnoreSigterm = opts.grandchildIgnoreSigterm ?? ignoreSigterm;
   const neverBecomeHealthy = opts.neverBecomeHealthy ?? false;
   const exitImmediatelyCode = opts.exitImmediatelyCode ?? null;
 
@@ -147,7 +166,11 @@ if (exitCode !== null) {
   process.exit(exitCode);
 }
 
-if (${JSON.stringify(ignoreSigterm)}) {
+if (${JSON.stringify(leaderExitsOnSigterm)}) {
+  process.on("SIGTERM", () => {
+    process.exit(0);
+  });
+} else if (${JSON.stringify(ignoreSigterm)}) {
   process.on("SIGTERM", () => {});
 }
 
@@ -165,16 +188,18 @@ const ngl = Number(getFlagValue("-ngl"));
 
 let grandchildPid = null;
 if (${JSON.stringify(spawnGrandchild)}) {
+  const gcPath = ${JSON.stringify(opts.grandchildPidPath ?? null)};
+  const gcCode = [
+    ${JSON.stringify(grandchildIgnoreSigterm)} ? "process.on('SIGTERM', () => {});" : "",
+    gcPath ? "require('node:fs').writeFileSync(" + JSON.stringify(gcPath) + ", String(process.pid));" : "",
+    "setInterval(() => {}, 1000);",
+  ].filter(Boolean).join(" ");
   const gc = spawn(
     process.execPath,
-    ["-e", ${JSON.stringify(ignoreSigterm ? "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);" : "setInterval(() => {}, 1000);")}],
+    ["-e", gcCode],
     { stdio: "ignore" },
   );
   grandchildPid = gc.pid ?? null;
-  const gcPath = ${JSON.stringify(opts.grandchildPidPath ?? null)};
-  if (gcPath && grandchildPid) {
-    fs.writeFileSync(gcPath, String(grandchildPid));
-  }
 }
 
 let healthCalls = 0;
@@ -228,6 +253,16 @@ afterEach(async () => {
     const ctrl = activeControllers.pop();
     if (ctrl) {
       await ctrl.dispose().catch(() => undefined);
+    }
+  }
+  while (pidsToCleanup.length > 0) {
+    const pid = pidsToCleanup.pop();
+    if (pid && isPidAlive(pid)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already exited
+      }
     }
   }
   while (tempDirs.length > 0) {
@@ -627,15 +662,16 @@ describe("LlamaServerController (Review Focus #3)", () => {
 
     const st1 = await ctrl1.load(model, { hardware });
     const meta1 = await waitForFileJson<{ pid: number; grandchildPid: number }>(meta1Path);
+    const gc1Pid = Number(await waitForFileContent(gc1Path));
     expect(st1.pid).toBe(meta1.pid);
-    expect(meta1.grandchildPid).toBeGreaterThan(0);
+    expect(gc1Pid).toBeGreaterThan(0);
     expect(isPidAlive(meta1.pid)).toBe(true);
-    expect(isPidAlive(meta1.grandchildPid)).toBe(true);
+    expect(isPidAlive(gc1Pid)).toBe(true);
 
     await ctrl1.unload();
     expect(ctrl1.status().state).toBe("unloaded");
     expect(isPidAlive(meta1.pid)).toBe(false);
-    expect(isPidAlive(meta1.grandchildPid)).toBe(false);
+    expect(isPidAlive(gc1Pid)).toBe(false);
 
     // 2. Stubborn SIGTERM-ignoring parent + grandchild killed via SIGKILL escalation (or taskkill on Windows) on dispose()
     const meta2Path = path.join(dir, "meta2.json");
@@ -658,14 +694,15 @@ describe("LlamaServerController (Review Focus #3)", () => {
 
     const st2 = await ctrl2.load(model, { hardware });
     const meta2 = await waitForFileJson<{ pid: number; grandchildPid: number }>(meta2Path);
+    const gc2Pid = Number(await waitForFileContent(gc2Path));
     expect(st2.pid).toBe(meta2.pid);
     expect(isPidAlive(meta2.pid)).toBe(true);
-    expect(isPidAlive(meta2.grandchildPid)).toBe(true);
+    expect(isPidAlive(gc2Pid)).toBe(true);
 
     await ctrl2.dispose();
     expect(ctrl2.status().state).toBe("unloaded");
     expect(isPidAlive(meta2.pid)).toBe(false);
-    expect(isPidAlive(meta2.grandchildPid)).toBe(false);
+    expect(isPidAlive(gc2Pid)).toBe(false);
 
     // Controller rejects new loads after dispose()
     await expect(ctrl2.load(model, { hardware })).rejects.toThrow(/disposed/i);
@@ -854,5 +891,173 @@ http.createServer((req, res) => {
     ctrl.setIdleUnloadMs(50);
     await waitForCondition(() => ctrl.status().state === "unloaded", 2_000);
     expect(kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("isolates throwing onStatusChange callbacks across loading, ready, unloading, unexpected exit, and idle without leaking child processes", async () => {
+    const dir = makeTempDir("gaolda-llama-throw-listener-");
+    const model = makeModelEntry(dir);
+    const hardware = makeHardware();
+    const seenStates: string[] = [];
+    const capturedErrors: unknown[] = [];
+
+    const bootMeta1 = path.join(dir, "boot-1.json");
+    const script1 = writeFakeLlamaServerScript({ dir, name: "s1.mjs", bootMetaPath: bootMeta1 });
+
+    const ctrl = createController({
+      binaryPath: script1,
+      runnerExecutable: process.execPath,
+      healthPollIntervalMs: 15,
+      stopGraceMs: 100,
+      onStatusChange: (s) => {
+        seenStates.push(s.state);
+        throw new Error(`listener failed on ${s.state}`);
+      },
+      onError: (err) => {
+        capturedErrors.push(err);
+      },
+    });
+
+    // Throwing during loading & ready must not break load() or leave process orphaned
+    const ready = await ctrl.load(model, { hardware });
+    expect(ready.state).toBe("ready");
+    const pid1 = ready.pid ?? 0;
+    pidsToCleanup.push(pid1);
+    expect(isPidAlive(pid1)).toBe(true);
+    expect(seenStates).toEqual(["loading", "ready"]);
+    expect(capturedErrors).toHaveLength(2);
+
+    ctrl.touchActivity(44.1);
+    expect(ctrl.status().tokensPerSec).toBe(44.1);
+
+    // Throwing during unloading & unloaded must still kill child and leave state unloaded
+    await ctrl.unload();
+    expect(ctrl.status().state).toBe("unloaded");
+    expect(isPidAlive(pid1)).toBe(false);
+    expect(seenStates).toEqual(["loading", "ready", "ready", "unloading", "unloaded"]);
+
+    // Throwing during idle auto-unload must still kill child cleanly without unhandled rejections
+    const bootMeta2 = path.join(dir, "boot-2.json");
+    const script2 = writeFakeLlamaServerScript({ dir, name: "s2.mjs", bootMetaPath: bootMeta2 });
+    ctrl.setRuntime({
+      installed: true,
+      binaryPath: script2,
+      backend: "metal",
+      version: null,
+      sha256: null,
+    });
+    ctrl.setIdleUnloadMs(60);
+
+    const ready2 = await ctrl.load(model, { hardware });
+    const pid2 = ready2.pid ?? 0;
+    pidsToCleanup.push(pid2);
+    expect(isPidAlive(pid2)).toBe(true);
+
+    await waitForCondition(() => ctrl.status().state === "unloaded", 2_000);
+    await waitForCondition(() => !isPidAlive(pid2), 2_000);
+    expect(ctrl.status().pid).toBeNull();
+
+    // Throwing during unexpected exit transition must not throw uncaught exceptions
+    ctrl.setIdleUnloadMs(0);
+    const ready3 = await ctrl.load(model, { hardware });
+    const pid3 = ready3.pid ?? 0;
+    pidsToCleanup.push(pid3);
+    process.kill(pid3, "SIGKILL");
+    await waitForCondition(() => ctrl.status().state === "unloaded", 2_000);
+  });
+
+  it("escalates to SIGKILL when POSIX leader exits cleanly on SIGTERM while grandchild ignores SIGTERM", async () => {
+    const dir = makeTempDir("gaolda-llama-leader-exits-gc-stubborn-");
+    const model = makeModelEntry(dir);
+    const hardware = makeHardware();
+
+    const meta1Path = path.join(dir, "meta-leader-exit-1.json");
+    const gc1Path = path.join(dir, "gc-leader-exit-1.pid");
+    const script1 = writeFakeLlamaServerScript({
+      dir,
+      name: "leader-exit-1.mjs",
+      bootMetaPath: meta1Path,
+      leaderExitsOnSigterm: true,
+      spawnGrandchild: true,
+      grandchildPidPath: gc1Path,
+      grandchildIgnoreSigterm: true,
+    });
+
+    const ctrl1 = createController({
+      binaryPath: script1,
+      runnerExecutable: process.execPath,
+      healthPollIntervalMs: 15,
+      stopGraceMs: 100,
+    });
+
+    await ctrl1.load(model, { hardware });
+    const meta1 = await waitForFileJson<{ pid: number; grandchildPid: number }>(meta1Path);
+    const gc1Pid = Number(await waitForFileContent(gc1Path));
+    pidsToCleanup.push(meta1.pid, gc1Pid);
+    expect(isPidAlive(meta1.pid)).toBe(true);
+    expect(isPidAlive(gc1Pid)).toBe(true);
+
+    await ctrl1.unload();
+    expect(ctrl1.status().state).toBe("unloaded");
+    expect(isPidAlive(meta1.pid)).toBe(false);
+    expect(isPidAlive(gc1Pid)).toBe(false);
+
+    const meta2Path = path.join(dir, "meta-leader-exit-2.json");
+    const gc2Path = path.join(dir, "gc-leader-exit-2.pid");
+    const script2 = writeFakeLlamaServerScript({
+      dir,
+      name: "leader-exit-2.mjs",
+      bootMetaPath: meta2Path,
+      leaderExitsOnSigterm: true,
+      spawnGrandchild: true,
+      grandchildPidPath: gc2Path,
+      grandchildIgnoreSigterm: true,
+    });
+
+    const ctrl2 = createController({
+      binaryPath: script2,
+      runnerExecutable: process.execPath,
+      healthPollIntervalMs: 15,
+      stopGraceMs: 100,
+    });
+
+    await ctrl2.load(model, { hardware });
+    const meta2 = await waitForFileJson<{ pid: number; grandchildPid: number }>(meta2Path);
+    const gc2Pid = Number(await waitForFileContent(gc2Path));
+    pidsToCleanup.push(meta2.pid, gc2Pid);
+    expect(isPidAlive(meta2.pid)).toBe(true);
+    expect(isPidAlive(gc2Pid)).toBe(true);
+
+    await ctrl2.dispose();
+    expect(ctrl2.status().state).toBe("unloaded");
+    expect(isPidAlive(meta2.pid)).toBe(false);
+    expect(isPidAlive(gc2Pid)).toBe(false);
+  });
+
+  it("triggers idle auto-unload via monotonic performance.now() even when injected now() returns a static timestamp", async () => {
+    const dir = makeTempDir("gaolda-llama-static-now-");
+    const bootMetaPath = path.join(dir, "static-now-boot.json");
+    const scriptPath = writeFakeLlamaServerScript({ dir, bootMetaPath });
+    const model = makeModelEntry(dir);
+    const hardware = makeHardware();
+    const fixedIso = "2026-11-28T20:15:00.000Z";
+    const fixedEpochMs = Date.parse(fixedIso);
+
+    const ctrl = createController({
+      binaryPath: scriptPath,
+      runnerExecutable: process.execPath,
+      idleUnloadMs: 80,
+      healthPollIntervalMs: 15,
+      now: () => fixedEpochMs,
+    });
+
+    const ready = await ctrl.load(model, { hardware });
+    expect(ready.state).toBe("ready");
+    expect(ready.lastUsedAt).toBe(fixedIso);
+    const pid = ready.pid ?? 0;
+    expect(isPidAlive(pid)).toBe(true);
+
+    await waitForCondition(() => ctrl.status().state === "unloaded", 2_000);
+    await waitForCondition(() => !isPidAlive(pid), 2_000);
+    expect(ctrl.status().pid).toBeNull();
   });
 });
