@@ -95,6 +95,8 @@ export const IdeHostStatusSchema = z.object({
   url: z.string().nullable(),
   workspacePath: z.string().nullable().default(null),
   pid: z.number().int().positive().nullable().default(null),
+  activeWorktreeId: z.string().nullable().optional(),
+  activeWorktreeBranch: z.string().nullable().optional(),
 });
 export type IdeHostStatus = z.infer<typeof IdeHostStatusSchema>;
 

@@ -5,6 +5,7 @@ import type { CloudProviderConfig, LocalModelEntry } from "@gaolda/contracts";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { type GaoldaDb, openGaoldaDb } from "../src/db.js";
+import { createMilestone3Store } from "../src/milestone3-store.js";
 import { ModelStore } from "../src/model-store.js";
 
 const tempDirs: string[] = [];
@@ -43,6 +44,7 @@ describe("SQLite migration 002_model_hub", () => {
     expect(migrations1.map((m) => ({ version: m.version, name: m.name }))).toEqual([
       { version: 1, name: "001_initial_projects_and_settings" },
       { version: 2, name: "002_model_hub" },
+      { version: 3, name: "003_milestone3_trust_worktrees_mcp_clis_vsix" },
     ]);
 
     const localModelCols = db1
@@ -97,7 +99,7 @@ describe("SQLite migration 002_model_hub", () => {
     // Reopening applies migrations idempotently
     const db2 = trackDb(openGaoldaDb(dbPath));
     const migrations2 = db2.getAppliedMigrations();
-    expect(migrations2.map((m) => m.version)).toEqual([1, 2]);
+    expect(migrations2.map((m) => m.version)).toEqual([1, 2, 3]);
     db2.close();
   });
 
@@ -134,7 +136,7 @@ describe("SQLite migration 002_model_hub", () => {
     legacy.close();
 
     const upgraded = trackDb(openGaoldaDb(dbPath));
-    expect(upgraded.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2]);
+    expect(upgraded.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2, 3]);
     expect(upgraded.getSetting("activeProfile")).toBe("eco");
     expect(
       upgraded.queryOne<{ name: string }>(
@@ -358,5 +360,107 @@ describe("ModelStore CRUD & routing config persistence", () => {
       autoUnloadMinutes: 10,
       lanHosts: [],
     });
+  });
+
+  it("persists Milestone 3 trust grants, worktrees, MCP servers, CLI sessions, and VSIX records", () => {
+    const dir = makeTempDir("gaolda-m3-store-");
+    const db = trackDb(openGaoldaDb(path.join(dir, "gaolda.sqlite")));
+    const m3 = createMilestone3Store(db);
+    const now = "2026-12-01T15:00:00.000Z";
+    const hash = "c".repeat(64);
+
+    // Trust grant
+    expect(m3.getTrustRecord("proj-1")).toBeNull();
+    m3.saveTrustRecord("proj-1", hash, now);
+    expect(m3.getTrustRecord("proj-1")).toEqual({
+      projectId: "proj-1",
+      approvedHash: hash,
+      approvedAt: now,
+    });
+    expect(m3.revokeTrustRecord("proj-1")).toBe(true);
+    expect(m3.getTrustRecord("proj-1")).toBeNull();
+
+    // Worktrees + promotion exclusivity
+    m3.upsertWorktree({
+      id: "wt-1",
+      projectId: "proj-1",
+      taskId: "task-1",
+      branch: "gaolda/task-1",
+      baseBranch: "main",
+      path: "/repo/.gaolda/worktrees/task-1",
+      status: "active",
+      promotedToIde: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    m3.upsertWorktree({
+      id: "wt-2",
+      projectId: "proj-1",
+      taskId: "task-2",
+      branch: "gaolda/task-2",
+      baseBranch: "main",
+      path: "/repo/.gaolda/worktrees/task-2",
+      status: "active",
+      promotedToIde: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    m3.setPromotedWorktree("wt-1");
+    expect(m3.getWorktree("wt-1")?.promotedToIde).toBe(true);
+    expect(m3.getWorktree("wt-2")?.promotedToIde).toBe(false);
+    m3.setPromotedWorktree("wt-2");
+    expect(m3.getWorktree("wt-1")?.promotedToIde).toBe(false);
+    expect(m3.getWorktree("wt-2")?.promotedToIde).toBe(true);
+    expect(m3.updateWorktreeStatus("wt-2", "merged")?.promotedToIde).toBe(false);
+
+    // MCP servers (envKeys only, zero raw secrets)
+    m3.upsertMcpServer({
+      id: "mcp-1",
+      projectId: "proj-1",
+      name: "git-tools",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "mcp-git"],
+      url: null,
+      envKeys: ["GITHUB_TOKEN"],
+      enabled: true,
+      source: "claude",
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(m3.listMcpServers("proj-1")).toHaveLength(1);
+    expect(m3.deleteMcpServer("mcp-1")).toBe(true);
+
+    // CLI sessions & VSIX
+    m3.upsertCliSession({
+      id: "cli-1",
+      projectId: "proj-1",
+      worktreeId: "wt-1",
+      cliId: "claude",
+      kind: "claude",
+      mode: "structured",
+      status: "running",
+      resumeToken: "res-123",
+      cwd: "/repo/.gaolda/worktrees/task-1",
+      pid: 4242,
+      exitCode: null,
+      startedAt: now,
+      endedAt: null,
+    });
+    expect(m3.listCliSessions("proj-1")[0]?.resumeToken).toBe("res-123");
+
+    m3.upsertInstalledVsix({
+      id: "gaolda.demo",
+      publisher: "gaolda",
+      name: "demo",
+      version: "0.1.0",
+      displayName: "Demo Extension",
+      description: "Offline VSIX",
+      installPath: "/tmp/plugins/gaolda.demo-0.1.0",
+      sha256: hash,
+      installedAt: now,
+    });
+    expect(m3.listInstalledVsix()).toHaveLength(1);
+    expect(m3.deleteInstalledVsix("gaolda.demo")).toBe(true);
   });
 });

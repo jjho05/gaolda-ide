@@ -2,10 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   ActiveLocalModelStateSchema,
   ActiveLocalModelStatusSchema,
+  BusMessageSchema,
   CatalogModelEntrySchema,
+  CliAvailabilitySchema,
+  CliHarnessProfileSchema,
+  CliSessionSchema,
+  CliTurnCardSchema,
   CloudProviderConfigSchema,
   CloudProviderKindSchema,
   CloudProviderSaveParamsSchema,
+  ComposerPlanSchema,
   DaemonDiscoverySchema,
   DaemonStatusSchema,
   DownloadProgressEventSchema,
@@ -14,11 +20,15 @@ import {
   ExternalProviderDiscoverySchema,
   ExternalProviderKindSchema,
   ExternalProviderScopeSchema,
+  FimRequestSchema,
+  FimResponseSchema,
   GpuBackendSchema,
   HardwareSnapshotSchema,
   HfModelResultSchema,
   IdeHostStatusSchema,
   IdeModeSchema,
+  InlineEditProposalSchema,
+  InstalledVsixSchema,
   JsonRpcErrorSchema,
   JsonRpcRequestSchema,
   JsonRpcSuccessSchema,
@@ -26,6 +36,8 @@ import {
   LocalModelEntrySchema,
   LocalModelSourceSchema,
   LocaleSchema,
+  McpServerConfigSchema,
+  McpServerInputSchema,
   ModelRoutingConfigPatchSchema,
   ModelRoutingConfigSchema,
   ProjectSchema,
@@ -34,11 +46,15 @@ import {
   RamFitStatusSchema,
   ResourceProfileSchema,
   RpcMethodSchema,
+  SafeTaskIdSchema,
+  SkillEntrySchema,
   StartupModeSchema,
   ThemeSchema,
+  TrustGrantStateSchema,
   TurnTokenEstimateSchema,
   UiPreferencesPatchSchema,
   UiPreferencesSchema,
+  WorktreeEntrySchema,
   deriveProjectId,
   normalizeRepoPath,
 } from "../src/index.js";
@@ -671,6 +687,276 @@ describe("contracts: Milestone 2 Model Hub schemas & RPC methods", () => {
         params: {},
       });
       expect(req.method).toBe(method);
+    }
+  });
+});
+
+describe("contracts: Milestone 3 Trust, Worktrees, MCP, Skills, 5 CLIs & Cursor Layer", () => {
+  it("rejects path traversal and shell metacharacters in SafeTaskIdSchema", () => {
+    expect(SafeTaskIdSchema.parse("task-auth_01.fix")).toBe("task-auth_01.fix");
+    expect(SafeTaskIdSchema.safeParse("../escape").success).toBe(false);
+    expect(SafeTaskIdSchema.safeParse("a/b").success).toBe(false);
+    expect(SafeTaskIdSchema.safeParse("a;rm -rf").success).toBe(false);
+    expect(SafeTaskIdSchema.safeParse("..").success).toBe(false);
+  });
+
+  it("validates TrustGrant, Worktree, MCP, Skill, CLI, Bus, Cursor, and VSIX schemas", () => {
+    const hash = "a".repeat(64);
+    const now = "2026-12-01T15:00:00.000Z";
+
+    expect(
+      TrustGrantStateSchema.parse({
+        projectId: "proj-1",
+        status: "trusted",
+        currentHash: hash,
+        approvedHash: hash,
+        approvedAt: now,
+        artifacts: [{ path: ".mcp.json", kind: "mcp", sha256: hash }],
+      }).status,
+    ).toBe("trusted");
+
+    expect(
+      WorktreeEntrySchema.parse({
+        id: "wt-1",
+        projectId: "proj-1",
+        taskId: "fix-login",
+        branch: "gaolda/fix-login",
+        baseBranch: "main",
+        path: "/repo/.gaolda/worktrees/fix-login",
+        status: "active",
+        promotedToIde: false,
+        createdAt: now,
+        updatedAt: now,
+      }).branch,
+    ).toBe("gaolda/fix-login");
+
+    expect(
+      McpServerInputSchema.safeParse({
+        name: "bad-stdio",
+        transport: "stdio",
+      }).success,
+    ).toBe(false);
+    expect(
+      McpServerInputSchema.safeParse({
+        name: "bad-http",
+        transport: "http",
+      }).success,
+    ).toBe(false);
+    expect(
+      McpServerConfigSchema.parse({
+        id: "mcp-fs",
+        projectId: "proj-1",
+        name: "filesystem",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-filesystem"],
+        url: null,
+        envKeys: ["MCP_ROOT"],
+        enabled: true,
+        source: "claude",
+        createdAt: now,
+        updatedAt: now,
+      }).envKeys,
+    ).toEqual(["MCP_ROOT"]);
+
+    expect(
+      SkillEntrySchema.parse({
+        id: "repo:tdd",
+        name: "tdd",
+        description: "Test-driven workflow",
+        path: "/repo/.gaolda/skills/tdd/SKILL.md",
+        scope: "repo",
+        triggers: ["test"],
+        hasScripts: false,
+        trusted: true,
+        bodyPreview: "Write failing tests first.",
+      }).name,
+    ).toBe("tdd");
+
+    expect(
+      CliHarnessProfileSchema.parse({
+        id: "claude",
+        kind: "claude",
+        displayName: "Claude Code",
+        command: "claude",
+        structuredArgs: ["--output-format", "stream-json"],
+        promptArgFlag: "-p",
+        resumeArgFlag: "--resume",
+      }).protocol,
+    ).toBe("ndjson");
+
+    expect(
+      CliAvailabilitySchema.parse({
+        id: "codex",
+        kind: "codex",
+        displayName: "Codex CLI",
+        command: "codex",
+        installed: false,
+        resolvedPath: null,
+        supportsStructured: true,
+        supportsResume: true,
+        source: "builtin",
+      }).kind,
+    ).toBe("codex");
+
+    expect(
+      CliSessionSchema.parse({
+        id: "sess-1",
+        projectId: "proj-1",
+        worktreeId: "wt-1",
+        cliId: "claude",
+        kind: "claude",
+        mode: "structured",
+        status: "running",
+        cwd: "/repo/.gaolda/worktrees/fix-login",
+        startedAt: now,
+      }).mode,
+    ).toBe("structured");
+
+    expect(
+      CliTurnCardSchema.parse({
+        id: "turn-1",
+        sessionId: "sess-1",
+        index: 0,
+        kind: "assistant",
+        title: "Assistant",
+        content: "Done.",
+        timestamp: now,
+      }).kind,
+    ).toBe("assistant");
+
+    expect(
+      BusMessageSchema.parse({
+        id: "msg-1",
+        projectId: "proj-1",
+        sender: "claude",
+        topic: "task.done",
+        payload: { ok: true },
+        timestamp: now,
+      }).topic,
+    ).toBe("task.done");
+
+    expect(
+      FimRequestSchema.parse({
+        documentId: "doc-1",
+        filePath: "src/index.ts",
+        prefix: "const x = ",
+      }).debounceMs,
+    ).toBe(180);
+
+    expect(
+      FimResponseSchema.parse({
+        documentId: "doc-1",
+        completion: "42;",
+        cached: false,
+        routeKind: "local-infill",
+        modelId: "qwen-1.5b",
+        latencyMs: 32,
+      }).completion,
+    ).toBe("42;");
+
+    expect(
+      InlineEditProposalSchema.parse({
+        id: "ie-1",
+        filePath: "src/index.ts",
+        baseHash: hash,
+        instruction: "Rename x to count",
+        startLine: 1,
+        endLine: 3,
+        hunks: [
+          {
+            id: "h1",
+            startLine: 1,
+            endLine: 1,
+            originalLines: ["const x = 1;"],
+            proposedLines: ["const count = 1;"],
+            status: "pending",
+          },
+        ],
+        modelUsed: "qwen-3b",
+        createdAt: now,
+      }).hunks,
+    ).toHaveLength(1);
+
+    expect(
+      ComposerPlanSchema.parse({
+        id: "cmp-1",
+        projectId: "proj-1",
+        prompt: "Update @file:src/index.ts",
+        summary: "Updated constant",
+        contextItems: [],
+        changes: [],
+        modelUsed: "qwen-3b",
+        createdAt: now,
+      }).id,
+    ).toBe("cmp-1");
+
+    expect(
+      InstalledVsixSchema.parse({
+        id: "acme.demo",
+        publisher: "acme",
+        name: "demo",
+        version: "1.0.0",
+        displayName: "Acme Demo",
+        installPath: "/home/.gaolda/plugins/acme.demo-1.0.0",
+        sha256: hash,
+        installedAt: now,
+      }).id,
+    ).toBe("acme.demo");
+
+    expect(
+      IdeHostStatusSchema.parse({
+        state: "ready",
+        url: "http://127.0.0.1:4100",
+        workspacePath: "/repo/.gaolda/worktrees/fix-login",
+        pid: 1234,
+        activeWorktreeId: "wt-1",
+        activeWorktreeBranch: "gaolda/fix-login",
+      }).activeWorktreeBranch,
+    ).toBe("gaolda/fix-login");
+  });
+
+  it("registers all Milestone 3 RPC_METHODS", () => {
+    const expectedM3 = [
+      "trust.status",
+      "trust.grant",
+      "trust.revoke",
+      "worktrees.list",
+      "worktrees.create",
+      "worktrees.diff",
+      "worktrees.runTests",
+      "worktrees.merge",
+      "worktrees.discard",
+      "worktrees.promoteToIde",
+      "mcp.list",
+      "mcp.save",
+      "mcp.remove",
+      "mcp.importConfigs",
+      "mcp.listTools",
+      "skills.list",
+      "clis.discover",
+      "clis.sessions",
+      "clis.start",
+      "clis.sendInput",
+      "clis.resize",
+      "clis.stop",
+      "clis.logs",
+      "bus.publish",
+      "bus.list",
+      "cursor.fim",
+      "cursor.resolveContext",
+      "cursor.inlineEdit",
+      "cursor.applyInlineEdit",
+      "cursor.composer",
+      "cursor.applyComposerChange",
+      "extensions.listVsix",
+      "extensions.installVsix",
+      "extensions.removeVsix",
+    ] as const;
+
+    for (const method of expectedM3) {
+      expect(RPC_METHODS).toContain(method);
+      expect(RpcMethodSchema.parse(method)).toBe(method);
     }
   });
 });
