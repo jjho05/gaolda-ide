@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
+import { MESSAGES } from "../src/i18n/messages.js";
 import { type DaemonEvent, DaemonRpcClientError } from "../src/services/daemonClient.js";
 
 function makeEcoHardware(totalRamMb = 8192) {
@@ -221,7 +222,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     // Embedded DeepSeek Harness iframe mounts lazily via agent.ensure without debug bar or PIDs
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("agent.ensure", { projectId: "abc1234567890def" });
-      expect(screen.getByTitle(/Gaolda Agents \(DeepSeek Harness\)/i)).toHaveAttribute(
+      expect(screen.getByTitle(/^Gaolda Agents$/i)).toHaveAttribute(
         "src",
         "http://127.0.0.1:49888/?gaolda_embed=testsecret",
       );
@@ -242,9 +243,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     // Clicking Agents status in StatusBar opens Settings -> Agentes where Hibernate Agents lives
     fireEvent.click(screen.getByRole("button", { name: /Agents: Listo/i }));
     await waitFor(() =>
-      expect(
-        screen.getByRole("heading", { name: /Agentes \(DeepSeek Harness\)/i }),
-      ).toBeInTheDocument(),
+      expect(screen.getByRole("heading", { name: /^Agentes$/i })).toBeInTheDocument(),
     );
 
     fireEvent.click(screen.getByRole("button", { name: /^Hibernar Agents$/i }));
@@ -767,8 +766,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" }),
     );
 
-    expect(screen.getByText(/Hydrating Eclipse Theia for demo/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Eclipse Theia Hibernated/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Starting Gaolda IDE for demo/i)).toBeInTheDocument();
+    expect(screen.queryByText(/IDE Editor Hibernated/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Wake IDE/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeDisabled();
 
@@ -843,7 +842,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "2222222222222222" }),
     );
     expect(screen.queryByTitle(/Gaolda IDE Workspace/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Hydrating Eclipse Theia for beta/i)).toBeInTheDocument();
+    expect(screen.getByText(/Starting Gaolda IDE for beta/i)).toBeInTheDocument();
 
     await act(async () => {
       rejectBeta(new Error("Theia port bind failed"));
@@ -905,7 +904,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
-    await waitFor(() => expect(screen.getByText(/Eclipse Theia Hibernated/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/IDE Editor Hibernated/i)).toBeInTheDocument());
 
     fireEvent.change(screen.getByLabelText(/Active repository/i), {
       target: { value: "2222222222222222" },
@@ -927,7 +926,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         "http://127.0.0.1:49302",
       ),
     );
-    expect(screen.queryByText(/Eclipse Theia Hibernated/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/IDE Editor Hibernated/i)).not.toBeInTheDocument();
   });
 
   it("disables Hibernate IDE / Wake IDE during in-flight operations, retries boot cleanly, and clears hibernated state on non-hibernated status event", async () => {
@@ -985,7 +984,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Retry Boot/i }));
     await waitFor(() =>
-      expect(screen.getByText(/Hydrating Eclipse Theia for alpha/i)).toBeInTheDocument(),
+      expect(screen.getByText(/Starting Gaolda IDE for alpha/i)).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeDisabled();
 
@@ -1011,7 +1010,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     await act(async () => {
       resolveHibernate({ state: "hibernated", url: null, workspacePath: null, pid: null });
     });
-    await waitFor(() => expect(screen.getByText(/Eclipse Theia Hibernated/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/IDE Editor Hibernated/i)).toBeInTheDocument());
     expect(screen.getByRole("button", { name: /Wake IDE/i })).toBeEnabled();
 
     act(() => {
@@ -1092,7 +1091,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         "http://127.0.0.1:49701",
       );
     });
-    expect(screen.queryByText(/Hydrating Eclipse Theia/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Starting Gaolda IDE/i)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/Active repository/i), {
       target: { value: "2222222222222222" },
@@ -1140,7 +1139,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         /Failed to terminate Theia host \(EPERM\)/i,
       );
     });
-    expect(screen.queryByText(/Eclipse Theia Hibernated/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/IDE Editor Hibernated/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/0 MiB IDE RAM/i)).not.toBeInTheDocument();
     expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument();
   });
@@ -1501,9 +1500,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     fireEvent.click(screen.getByRole("button", { name: /Models \(Model Hub\)/i }));
 
     // Offline Mode banner must be shown cleanly
-    await waitFor(() =>
-      expect(screen.getByText(/Offline Mode \(Fair\) active/i)).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByText(/Offline Mode active/i)).toBeInTheDocument());
 
     // Local models + Green/Yellow/Red traffic-light badges render
     expect(screen.getByText("Qwen 2.5 Coder 1.5B")).toBeInTheDocument();
@@ -1900,7 +1897,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     fireEvent.click(screen.getByRole("button", { name: /Models \(Model Hub\)/i }));
     await waitFor(() => expect(screen.getByRole("tab", { name: /Discover/i })).toBeInTheDocument());
     fireEvent.click(screen.getByRole("tab", { name: /Discover/i }));
-    expect(screen.getAllByText(/Offline Mode \(Fair\) active/i).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText(/Offline Mode active/i).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByRole("button", { name: /Search Hugging Face/i })).toBeDisabled();
     await waitFor(() => expect(screen.getByRole("button", { name: /^Download$/i })).toBeDisabled());
   });
@@ -2046,7 +2043,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Cloud APIs/i }));
 
     const chatInput = screen.getByLabelText(/Light Chat model/i) as HTMLInputElement;
-    const agentInput = screen.getByLabelText(/Agent model \(DSH\)/i) as HTMLInputElement;
+    const agentInput = screen.getByLabelText(/^Agent model$/i) as HTMLInputElement;
     const ctxSelect = screen.getByLabelText(/Context budget \(tokens\)/i) as HTMLSelectElement;
     const unloadInput = screen.getByLabelText(/Idle auto-unload/i) as HTMLInputElement;
 
@@ -2235,5 +2232,44 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       vi.unstubAllGlobals();
       win.__TAURI_INTERNALS__ = previousTauri;
     }
+  });
+
+  it("keeps all user-facing UI strings (es/en) free of leaked internal engine names or codenames", () => {
+    const collectStrings = (node: unknown, prefix = ""): Array<{ path: string; value: string }> => {
+      if (typeof node === "string") {
+        return [{ path: prefix, value: node }];
+      }
+      if (node && typeof node === "object") {
+        return Object.entries(node).flatMap(([k, v]) =>
+          collectStrings(v, prefix ? `${prefix}.${k}` : k),
+        );
+      }
+      return [];
+    };
+
+    const forbiddenPatterns: Array<{ label: string; regex: RegExp }> = [
+      { label: "DeepSeek Harness", regex: /deepseek[\s-]?harness/i },
+      { label: "DSH", regex: /\bdsh\b/i },
+      { label: "Cordis", regex: /\bcordis\b/i },
+      { label: "Eclipse Theia / Theia", regex: /\btheia\b|\beclipse\s+theia\b/i },
+      { label: "Monaco", regex: /\bmonaco\b/i },
+      { label: "Ring 1/2/3", regex: /\bring\s+[123]\b/i },
+      { label: "Internal P2 codename", regex: /\bp2\b/i },
+      { label: "Internal package scope", regex: /@deepseek-ai\/|@gaolda\//i },
+      { label: "Internal plugin IDs", regex: /deepseek-account|ui-brand-official|\botel\b/i },
+      { label: "Feria / Fair mode tag", regex: /\(feria\)|\(fair\)/i },
+    ];
+
+    const violations: string[] = [];
+    for (const locale of ["es", "en"] as const) {
+      for (const entry of collectStrings(MESSAGES[locale], locale)) {
+        for (const rule of forbiddenPatterns) {
+          if (rule.regex.test(entry.value)) {
+            violations.push(`${entry.path} matched ${rule.label}: "${entry.value}"`);
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });

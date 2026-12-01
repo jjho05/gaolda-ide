@@ -237,7 +237,7 @@ function createDefaultSpawnHost(
   return async (workspacePath: string, runOpts?: EnsureIdeHostOptions): Promise<IdeHostProcess> => {
     if (!fs.existsSync(backendMainPath)) {
       throw new Error(
-        `Eclipse Theia backend bundle not found at "${backendMainPath}". Run "pnpm --filter @gaolda/theia-ide build" first.`,
+        `Gaolda IDE host bundle not found at "${backendMainPath}". Run "pnpm --filter @gaolda/theia-ide build" first.`,
       );
     }
 
@@ -451,11 +451,11 @@ function createDefaultSpawnHost(
       await Promise.race([spawnErrorSeen, delay(50)]);
       await kill("SIGKILL");
       if (procState.spawnError) {
-        throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
+        throw new Error(`Failed to start Gaolda IDE host: ${procState.spawnError.message}`, {
           cause: procState.spawnError,
         });
       }
-      throw new Error("Failed to obtain child PID for spawned Theia backend");
+      throw new Error("Failed to obtain child PID for spawned Gaolda IDE host");
     }
 
     const ready = (async () => {
@@ -464,14 +464,14 @@ function createDefaultSpawnHost(
 
       while (!probeAbort.signal.aborted && Date.now() <= deadline) {
         if (procState.spawnError) {
-          throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
+          throw new Error(`Failed to start Gaolda IDE host: ${procState.spawnError.message}`, {
             cause: procState.spawnError,
           });
         }
         if (procState.exited) {
           const tail = stderrChunks.join("").trim();
           throw new Error(
-            `Theia backend exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
+            `Gaolda IDE host exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
           );
         }
 
@@ -494,21 +494,21 @@ function createDefaultSpawnHost(
 
       if (probeAbort.signal.aborted) {
         if (procState.spawnError) {
-          throw new Error(`Failed to start Theia backend: ${procState.spawnError.message}`, {
+          throw new Error(`Failed to start Gaolda IDE host: ${procState.spawnError.message}`, {
             cause: procState.spawnError,
           });
         }
         if (procState.exited) {
           const tail = stderrChunks.join("").trim();
           throw new Error(
-            `Theia backend exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
+            `Gaolda IDE host exited before becoming ready (code=${procState.exitCode ?? "null"}, signal=${procState.exitSignal ?? "null"})${tail ? `: ${tail}` : ""}`,
           );
         }
-        throw new Error("Theia backend boot aborted");
+        throw new Error("Gaolda IDE host boot aborted");
       }
 
       throw new Error(
-        `Timed out waiting for Theia backend on port ${port} after ${bootTimeoutMs}ms`,
+        `Timed out waiting for Gaolda IDE host on port ${port} after ${bootTimeoutMs}ms`,
       );
     })();
     ready.catch(() => undefined);

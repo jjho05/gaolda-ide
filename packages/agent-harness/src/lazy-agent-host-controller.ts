@@ -518,7 +518,9 @@ function createDefaultSpawnHost(
     child.once("error", (err) => {
       procState.spawnError = err;
       resolveSpawnError();
-      rejectReadyUrl(new Error(`Failed to start DeepSeek Harness: ${err.message}`, { cause: err }));
+      rejectReadyUrl(
+        new Error(`Failed to start Gaolda Agents host: ${err.message}`, { cause: err }),
+      );
     });
 
     child.once("exit", (code, signal) => {
@@ -533,7 +535,7 @@ function createDefaultSpawnHost(
       const tail = stderrChunks.join("").trim();
       rejectReadyUrl(
         new Error(
-          `DeepSeek Harness exited before becoming ready (code=${code ?? "null"}, signal=${signal ?? "null"})${tail ? `: ${tail}` : ""}`,
+          `Gaolda Agents host exited before becoming ready (code=${code ?? "null"}, signal=${signal ?? "null"})${tail ? `: ${tail}` : ""}`,
         ),
       );
       for (const listener of exitListeners) {
@@ -544,7 +546,7 @@ function createDefaultSpawnHost(
     const kill = async (signal: NodeJS.Signals | number = "SIGTERM"): Promise<void> => {
       aborted = true;
       clearTimeout(bootTimer);
-      rejectReadyUrl(new Error("DeepSeek Harness boot aborted"));
+      rejectReadyUrl(new Error("Gaolda Agents host boot aborted"));
       const gw = gateway;
       gateway = null;
       if (gw) {
@@ -629,11 +631,11 @@ function createDefaultSpawnHost(
       await Promise.race([spawnErrorSeen, delay(50)]);
       await kill("SIGKILL");
       if (procState.spawnError) {
-        throw new Error(`Failed to start DeepSeek Harness: ${procState.spawnError.message}`, {
+        throw new Error(`Failed to start Gaolda Agents host: ${procState.spawnError.message}`, {
           cause: procState.spawnError,
         });
       }
-      throw new Error("Failed to obtain child PID for spawned DeepSeek Harness");
+      throw new Error("Failed to obtain child PID for spawned Gaolda Agents host");
     }
 
     return {

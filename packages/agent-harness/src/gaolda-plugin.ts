@@ -144,6 +144,7 @@ function buildEmbedBootstrapScript(themeId: string): string {
   document.title = "Gaolda Agents";
   var bodyObserverAttached = false;
   function applyTheme() {
+    document.title = "Gaolda Agents";
     if (!document.body) return;
     if (document.body.getAttribute("data-gaolda-theme") !== theme) {
       document.body.setAttribute("data-gaolda-theme", theme);
