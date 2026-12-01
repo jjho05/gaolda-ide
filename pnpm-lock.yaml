@@ -105,6 +105,16 @@ importers:
         specifier: ^3.24.2
         version: 3.25.76
 
+  packages/cursor-layer:
+    dependencies:
+      '@gaolda/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.7
+
   packages/daemon:
     dependencies:
       '@gaolda/agent-harness':
@@ -113,9 +123,15 @@ importers:
       '@gaolda/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@gaolda/cursor-layer':
+        specifier: workspace:*
+        version: link:../cursor-layer
       '@gaolda/model-hub':
         specifier: workspace:*
         version: link:../model-hub
+      '@gaolda/orchestrator':
+        specifier: workspace:*
+        version: link:../orchestrator
       '@gaolda/theia-ide':
         specifier: workspace:*
         version: link:../theia-ide
@@ -141,6 +157,16 @@ importers:
       '@gaolda/contracts':
         specifier: workspace:*
         version: link:../contracts
+
+  packages/orchestrator:
+    dependencies:
+      '@gaolda/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.7
 
   packages/theia-ide:
     dependencies:

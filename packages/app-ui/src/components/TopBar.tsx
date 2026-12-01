@@ -17,6 +17,9 @@ export interface TopBarProps {
   sidebarVisible: boolean;
   onToggleSidebar: () => void;
   onToggleSettings: () => void;
+  activeWorktreeBranch?: string | null;
+  onReturnToMainRepo?: () => void;
+  onOpenCursorOverlay?: () => void;
   busy: boolean;
   theme: ThemeId;
   messages: Messages;
@@ -34,6 +37,9 @@ export function TopBar({
   sidebarVisible,
   onToggleSidebar,
   onToggleSettings,
+  activeWorktreeBranch,
+  onReturnToMainRepo,
+  onOpenCursorOverlay,
   busy,
   theme,
   messages,
@@ -140,6 +146,35 @@ export function TopBar({
       </div>
 
       <div className="gaolda-topbar-right">
+        {activeWorktreeBranch && (
+          <div className="gaolda-worktree-pill" data-testid="active-worktree-pill">
+            <span>
+              {messages.m3.topbarWorktreePrefix}: {activeWorktreeBranch}
+            </span>
+            {onReturnToMainRepo && (
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact"
+                onClick={onReturnToMainRepo}
+                disabled={busy}
+              >
+                {messages.m3.topbarReturnMainRepo}
+              </button>
+            )}
+          </div>
+        )}
+
+        {onOpenCursorOverlay && activeProject && (
+          <button
+            type="button"
+            className="gaolda-topbar-ghost-btn"
+            onClick={onOpenCursorOverlay}
+            disabled={busy}
+          >
+            <span>{messages.m3.topbarQuickEditBtn}</span>
+          </button>
+        )}
+
         {!settingsOpen && activeMode === "app" && activeProject && (
           <button
             type="button"

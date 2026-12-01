@@ -1,26 +1,43 @@
 import {
   type ActiveLocalModelStatus,
   type AgentHostStatus,
+  type BusMessage,
   type CatalogModelEntry,
+  type CliAvailability,
+  type CliSession,
+  type CliTurnCard,
   type CloudProviderConfig,
+  type ComposerPlan,
   type DaemonDiscovery,
   DaemonDiscoverySchema,
   type DaemonStatus,
   type EditorSettings,
   type ExternalProviderDiscovery,
+  type FimResponse,
   type HardwareSnapshot,
   type HfModelResult,
   type IdeHostStatus,
+  type InlineEditProposal,
+  type InstalledVsix,
   JsonRpcErrorSchema,
   JsonRpcResponseSchema,
   type LlamaRuntimeStatus,
   type LocalModelEntry,
+  type McpImportResult,
+  type McpServerConfig,
+  type McpToolInfo,
   type ModelRoutingConfig,
   type Project,
   type RamEstimate,
+  type ResolvedContextItem,
   type RpcMethod,
+  type SkillEntry,
+  type TrustGrantState,
   type TurnTokenEstimate,
   type UiPreferences,
+  type WorktreeDiffSummary,
+  type WorktreeEntry,
+  type WorktreeTestResult,
 } from "@gaolda/contracts";
 
 const DEFAULT_RPC_TIMEOUT_MS = 5000;
@@ -68,6 +85,45 @@ export interface RpcMethodResultMap {
   "router.getConfig": ModelRoutingConfig;
   "router.setConfig": ModelRoutingConfig;
   "router.estimateTurnTokens": TurnTokenEstimate;
+  "trust.status": TrustGrantState;
+  "trust.grant": TrustGrantState;
+  "trust.revoke": TrustGrantState;
+  "worktrees.list": WorktreeEntry[];
+  "worktrees.create": WorktreeEntry;
+  "worktrees.diff": WorktreeDiffSummary;
+  "worktrees.runTests": WorktreeTestResult;
+  "worktrees.merge": {
+    merged: boolean;
+    strategy: string;
+    commitSha: string;
+    worktree: WorktreeEntry | null;
+  };
+  "worktrees.discard": { discarded: boolean; worktree: WorktreeEntry | null };
+  "worktrees.promoteToIde": { worktree: WorktreeEntry | null; ideStatus: IdeHostStatus };
+  "mcp.list": McpServerConfig[];
+  "mcp.save": McpServerConfig;
+  "mcp.remove": { removed: boolean };
+  "mcp.importConfigs": McpImportResult;
+  "mcp.listTools": { serverId: string; tools: McpToolInfo[] };
+  "skills.list": SkillEntry[];
+  "clis.discover": CliAvailability[];
+  "clis.sessions": CliSession[];
+  "clis.start": CliSession;
+  "clis.sendInput": { ok: boolean };
+  "clis.resize": { ok: boolean };
+  "clis.stop": { stopped: boolean; session: CliSession | null };
+  "clis.logs": { session: CliSession | null; turns: CliTurnCard[]; rawLog: string };
+  "bus.publish": BusMessage;
+  "bus.list": BusMessage[];
+  "cursor.fim": FimResponse;
+  "cursor.resolveContext": ResolvedContextItem[];
+  "cursor.inlineEdit": InlineEditProposal;
+  "cursor.applyInlineEdit": { appliedCount: number; newHash: string; updatedContent: string };
+  "cursor.composer": ComposerPlan;
+  "cursor.applyComposerChange": { applied: boolean; newHash: string | null };
+  "extensions.listVsix": InstalledVsix[];
+  "extensions.installVsix": InstalledVsix;
+  "extensions.removeVsix": { removed: boolean };
 }
 
 /**

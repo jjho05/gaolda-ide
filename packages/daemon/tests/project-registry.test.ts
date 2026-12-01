@@ -41,7 +41,7 @@ describe("SQLite database & migrations", () => {
     expect(fs.existsSync(dbPath)).toBe(true);
     expect(db1.getJournalMode().toLowerCase()).toBe("wal");
     const initialMigrations = db1.getAppliedMigrations();
-    expect(initialMigrations.map((m) => m.version)).toEqual([1, 2]);
+    expect(initialMigrations.map((m) => m.version)).toEqual([1, 2, 3]);
 
     expect(db1.getSetting("activeProfile")).toBeNull();
     db1.setSetting("activeProfile", "balanced");

@@ -56,6 +56,15 @@ Commands:
   models status [--json]                                               Show active local model runtime status
   providers discover [--lan <url>] [--json]                            Discover Ollama / LM Studio nodes
   providers list [--json]                                              List configured cloud providers
+  trust status|grant|revoke <projectId> [--json]                       Manage Repository Trust Grant
+  worktrees list [projectId] [--json]                                  List active Git worktrees
+  worktrees create <projectId> <taskId> [--json]                       Create isolated Git worktree
+  worktrees promote <worktreeId> [--json]                              Promote worktree to active IDE
+  worktrees merge|discard <worktreeId> [--json]                        Merge (squash) or discard worktree
+  agents clis|sessions [projectId] [--json]                            Discover 5 CLIs or list sessions
+  mcp list|import [projectId] [--json]                                 List or import MCP configs
+  skills list [projectId] [--json]                                     List discovered SKILL.md skills
+  extensions list|install-vsix [<path>] [--json]                       Manage offline .vsix extensions
   daemon start [--json]                                                Start gaolda-daemon if not running
   daemon stop [--json]                                                 Stop running gaolda-daemon
 
@@ -115,6 +124,21 @@ type ParsedCommand =
   | { kind: "models_status"; json: boolean }
   | { kind: "providers_discover"; json: boolean; lanHosts: string[] }
   | { kind: "providers_list"; json: boolean }
+  | { kind: "trust_cmd"; json: boolean; action: "status" | "grant" | "revoke"; projectId: string }
+  | { kind: "worktrees_list"; json: boolean; projectId?: string }
+  | { kind: "worktrees_create"; json: boolean; projectId: string; taskId: string }
+  | {
+      kind: "worktrees_action";
+      json: boolean;
+      action: "promote" | "merge" | "discard";
+      worktreeId: string;
+    }
+  | { kind: "agents_clis"; json: boolean; projectId?: string }
+  | { kind: "agents_sessions"; json: boolean; projectId?: string }
+  | { kind: "mcp_cmd"; json: boolean; action: "list" | "import"; projectId?: string }
+  | { kind: "skills_list"; json: boolean; projectId?: string }
+  | { kind: "extensions_list"; json: boolean }
+  | { kind: "extensions_install"; json: boolean; vsixPath: string }
   | { kind: "daemon_start"; json: boolean }
   | { kind: "daemon_stop"; json: boolean };
 
@@ -570,6 +594,101 @@ function parseCommandArgs(argv: string[]): ParsedCommand {
 
     case "providers":
       return parseProvidersSubcommand(flags);
+
+    case "trust": {
+      const sub = positionals[1];
+      const projectId = positionals[2];
+      if ((sub !== "status" && sub !== "grant" && sub !== "revoke") || !projectId) {
+        return usageError("Usage: gaolda trust status|grant|revoke <projectId> [--json]");
+      }
+      return { kind: "trust_cmd", json, action: sub, projectId };
+    }
+
+    case "worktrees": {
+      const sub = positionals[1];
+      if (sub === "list") {
+        return {
+          kind: "worktrees_list",
+          json,
+          ...(positionals[2] ? { projectId: positionals[2] } : {}),
+        };
+      }
+      if (sub === "create") {
+        const projectId = positionals[2];
+        const taskId = positionals[3];
+        if (!projectId || !taskId) {
+          return usageError("Usage: gaolda worktrees create <projectId> <taskId> [--json]");
+        }
+        return { kind: "worktrees_create", json, projectId, taskId };
+      }
+      if (sub === "promote" || sub === "merge" || sub === "discard") {
+        const worktreeId = positionals[2];
+        if (!worktreeId) {
+          return usageError(`Usage: gaolda worktrees ${sub} <worktreeId> [--json]`);
+        }
+        return { kind: "worktrees_action", json, action: sub, worktreeId };
+      }
+      return usageError("Unknown worktrees subcommand (list|create|promote|merge|discard)");
+    }
+
+    case "agents": {
+      const sub = positionals[1];
+      if (sub === "clis") {
+        return {
+          kind: "agents_clis",
+          json,
+          ...(positionals[2] ? { projectId: positionals[2] } : {}),
+        };
+      }
+      if (sub === "sessions") {
+        return {
+          kind: "agents_sessions",
+          json,
+          ...(positionals[2] ? { projectId: positionals[2] } : {}),
+        };
+      }
+      return usageError("Unknown agents subcommand (clis|sessions)");
+    }
+
+    case "mcp": {
+      const sub = positionals[1];
+      if (sub === "list" || sub === "import") {
+        return {
+          kind: "mcp_cmd",
+          json,
+          action: sub,
+          ...(positionals[2] ? { projectId: positionals[2] } : {}),
+        };
+      }
+      return usageError("Unknown mcp subcommand (list|import)");
+    }
+
+    case "skills": {
+      const sub = positionals[1];
+      if (sub === "list") {
+        return {
+          kind: "skills_list",
+          json,
+          ...(positionals[2] ? { projectId: positionals[2] } : {}),
+        };
+      }
+      return usageError("Unknown skills subcommand (list)");
+    }
+
+    case "extensions": {
+      const sub = positionals[1];
+      if (sub === "list") {
+        return { kind: "extensions_list", json };
+      }
+      if (sub === "install-vsix") {
+        const vsixPath = positionals[2];
+        if (!vsixPath) {
+          return usageError("Usage: gaolda extensions install-vsix <path> [--json]");
+        }
+        return { kind: "extensions_install", json, vsixPath: path.resolve(vsixPath) };
+      }
+      return usageError("Unknown extensions subcommand (list|install-vsix)");
+    }
 
     case "daemon": {
       const optErr = assertAllowedOptions(usedOptions, new Set(), "daemon");
@@ -1158,6 +1277,202 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
         return {
           exitCode: 0,
           stdout: parsed.json ? formatJson(res.value) : formatCloudProvidersHuman(res.value),
+          stderr: "",
+        };
+      }
+
+      case "trust_cmd": {
+        const method =
+          parsed.action === "grant"
+            ? "trust.grant"
+            : parsed.action === "revoke"
+              ? "trust.revoke"
+              : "trust.status";
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call(method, { projectId: parsed.projectId }),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : `Trust (${res.value.projectId}): ${res.value.status} [${res.value.currentHash.slice(0, 12)}]\n`,
+          stderr: "",
+        };
+      }
+
+      case "worktrees_list": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("worktrees.list", parsed.projectId ? { projectId: parsed.projectId } : {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : res.value.length === 0
+              ? "No worktrees registered.\n"
+              : formatTable(
+                  ["ID", "BRANCH", "STATUS", "IDE", "PATH"],
+                  res.value.map((w) => [
+                    w.id,
+                    w.branch,
+                    w.status,
+                    w.promotedToIde ? "hot" : "-",
+                    w.path,
+                  ]),
+                ),
+          stderr: "",
+        };
+      }
+
+      case "worktrees_create": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("worktrees.create", {
+            projectId: parsed.projectId,
+            taskId: parsed.taskId,
+          }),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : `Created worktree ${res.value.id} (${res.value.branch}) at ${res.value.path}\n`,
+          stderr: "",
+        };
+      }
+
+      case "worktrees_action": {
+        const res = await withLiveClient<unknown>(runDir, deps, async (client) => {
+          if (parsed.action === "promote") {
+            return client.call("worktrees.promoteToIde", { worktreeId: parsed.worktreeId });
+          }
+          if (parsed.action === "merge") {
+            return client.call("worktrees.merge", {
+              worktreeId: parsed.worktreeId,
+              strategy: "squash",
+            });
+          }
+          return client.call("worktrees.discard", { worktreeId: parsed.worktreeId });
+        });
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : `Worktree ${parsed.action} complete.\n`,
+          stderr: "",
+        };
+      }
+
+      case "agents_clis": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("clis.discover", parsed.projectId ? { projectId: parsed.projectId } : {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : formatTable(
+                ["ID", "NAME", "INSTALLED", "STRUCTURED", "RESUME"],
+                res.value.map((c) => [
+                  c.id,
+                  c.displayName,
+                  c.installed ? "yes" : "no",
+                  c.supportsStructured ? "yes" : "no",
+                  c.supportsResume ? "yes" : "no",
+                ]),
+              ),
+          stderr: "",
+        };
+      }
+
+      case "agents_sessions": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("clis.sessions", parsed.projectId ? { projectId: parsed.projectId } : {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : res.value.length === 0
+              ? "No CLI sessions.\n"
+              : formatTable(
+                  ["ID", "CLI", "MODE", "STATUS", "CWD"],
+                  res.value.map((s) => [s.id, s.cliId, s.mode, s.status, s.cwd]),
+                ),
+          stderr: "",
+        };
+      }
+
+      case "mcp_cmd": {
+        const method = parsed.action === "import" ? "mcp.importConfigs" : "mcp.list";
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call(method, parsed.projectId ? { projectId: parsed.projectId } : {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : `${formatJson(res.value)}`,
+          stderr: "",
+        };
+      }
+
+      case "skills_list": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("skills.list", parsed.projectId ? { projectId: parsed.projectId } : {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : res.value.length === 0
+              ? "No SKILL.md skills discovered.\n"
+              : formatTable(
+                  ["ID", "NAME", "SCOPE", "SCRIPTS", "TRUSTED"],
+                  res.value.map((s) => [
+                    s.id,
+                    s.name,
+                    s.scope,
+                    s.hasScripts ? "yes" : "no",
+                    s.trusted ? "yes" : "no",
+                  ]),
+                ),
+          stderr: "",
+        };
+      }
+
+      case "extensions_list": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("extensions.listVsix", {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : res.value.length === 0
+              ? "No offline .vsix extensions installed.\n"
+              : formatTable(
+                  ["ID", "NAME", "VERSION"],
+                  res.value.map((e) => [e.id, e.displayName, e.version]),
+                ),
+          stderr: "",
+        };
+      }
+
+      case "extensions_install": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("extensions.installVsix", { vsixPath: parsed.vsixPath }),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : `Installed ${res.value.id}@${res.value.version}\n`,
           stderr: "",
         };
       }

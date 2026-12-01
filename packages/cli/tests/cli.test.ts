@@ -597,4 +597,63 @@ describe("gaolda CLI models and providers headless commands (Task 5)", () => {
       expect(res.stderr).toContain("Usage:");
     }
   });
+
+  it("executes Milestone 3 CLI subcommands (trust, worktrees, agents clis, mcp, skills, extensions)", async () => {
+    const root = makeTempDir("gaolda-cli-m3-");
+    const runDir = path.join(root, "run");
+    const repoDir = path.join(root, "repo");
+    fs.mkdirSync(repoDir, { recursive: true });
+
+    const srv = createDaemonServer({
+      runDir,
+      dbPath: path.join(root, "gaolda.sqlite"),
+      pluginsDir: path.join(root, "plugins"),
+      userSkillsDir: path.join(root, "user-skills"),
+      homeDir: root,
+    });
+    await srv.start();
+    try {
+      const reg = await runCli(["projects", "add", repoDir, "--name", "cli-m3", "--json"], {
+        runDir,
+      });
+      expect(reg.exitCode).toBe(0);
+      const projectId = (JSON.parse(reg.stdout) as { id: string }).id;
+
+      const trustStatus = await runCli(["trust", "status", projectId, "--json"], { runDir });
+      expect(trustStatus.exitCode).toBe(0);
+      expect((JSON.parse(trustStatus.stdout) as { status: string }).status).toBe("untrusted");
+
+      const trustGrant = await runCli(["trust", "grant", projectId, "--json"], { runDir });
+      expect(trustGrant.exitCode).toBe(0);
+      expect((JSON.parse(trustGrant.stdout) as { status: string }).status).toBe("trusted");
+
+      const clis = await runCli(["agents", "clis", "--json"], { runDir });
+      expect(clis.exitCode).toBe(0);
+      expect((JSON.parse(clis.stdout) as Array<{ kind: string }>).map((c) => c.kind)).toEqual([
+        "claude",
+        "opencode",
+        "codex",
+        "pi",
+        "gemini",
+      ]);
+
+      const wtList = await runCli(["worktrees", "list", projectId, "--json"], { runDir });
+      expect(wtList.exitCode).toBe(0);
+      expect(JSON.parse(wtList.stdout)).toEqual([]);
+
+      const mcpList = await runCli(["mcp", "list", projectId, "--json"], { runDir });
+      expect(mcpList.exitCode).toBe(0);
+      expect(JSON.parse(mcpList.stdout)).toEqual([]);
+
+      const skills = await runCli(["skills", "list", projectId, "--json"], { runDir });
+      expect(skills.exitCode).toBe(0);
+      expect(JSON.parse(skills.stdout)).toEqual([]);
+
+      const exts = await runCli(["extensions", "list", "--json"], { runDir });
+      expect(exts.exitCode).toBe(0);
+      expect(JSON.parse(exts.stdout)).toEqual([]);
+    } finally {
+      await srv.stop();
+    }
+  });
 });

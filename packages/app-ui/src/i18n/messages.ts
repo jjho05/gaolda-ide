@@ -119,6 +119,7 @@ export interface Messages {
       files: string;
       modelos: string;
       agentes: string;
+      extensiones: string;
       rendimiento: string;
       privacidad: string;
     };
@@ -418,6 +419,109 @@ export interface Messages {
       telemetryVerified: string;
     };
   };
+  m3: {
+    topbarWorktreePrefix: string;
+    topbarReturnMainRepo: string;
+    topbarQuickEditBtn: string;
+    fleet: {
+      worktreesHeading: string;
+      worktreesDesc: string;
+      refreshBtn: string;
+      taskIdLabel: string;
+      taskIdPlaceholder: string;
+      createWorktreeBtn: string;
+      emptyWorktrees: string;
+      promotedBadge: string;
+      diffBtn: string;
+      promoteBtn: string;
+      mergeBtn: string;
+      discardBtn: string;
+      cleanDiff: string;
+      createdNotice: string;
+      mergedNotice: string;
+      discardedNotice: string;
+      clisHeading: string;
+      clisDesc: string;
+      offlineCliNote: string;
+      installedBadge: string;
+      missingBadge: string;
+      cliModeLabel: string;
+      modeStructured: string;
+      modePty: string;
+      cliPromptLabel: string;
+      cliPromptPlaceholder: string;
+      launchCliBtn: string;
+      inspectLogsBtn: string;
+      stopCliBtn: string;
+      turnCardsTab: string;
+      rawLogTab: string;
+      sendInputLabel: string;
+      sendInputPlaceholder: string;
+      sendInputBtn: string;
+    };
+    extensionsTrust: {
+      title: string;
+      subtitle: string;
+      trustHeading: string;
+      trustDesc: string;
+      noProjectHint: string;
+      trustArtifactsLabel: string;
+      grantTrustBtn: string;
+      revokeTrustBtn: string;
+      trustGrantedNotice: string;
+      trustRevokedNotice: string;
+      trustStates: {
+        trusted: string;
+        untrusted: string;
+        stale: string;
+      };
+      mcpHeading: string;
+      mcpDesc: string;
+      importMcpBtn: string;
+      importedMcpPrefix: string;
+      mcpNameLabel: string;
+      mcpNamePlaceholder: string;
+      mcpTransportLabel: string;
+      mcpTargetLabel: string;
+      addMcpBtn: string;
+      emptyMcp: string;
+      probeToolsBtn: string;
+      removeBtn: string;
+      skillsHeading: string;
+      skillsDesc: string;
+      emptySkills: string;
+      vsixHeading: string;
+      vsixDesc: string;
+      vsixPathLabel: string;
+      browseVsixBtn: string;
+      installVsixBtn: string;
+      vsixInstalledPrefix: string;
+      emptyVsix: string;
+    };
+    cursor: {
+      dialogLabel: string;
+      inlineTab: string;
+      composerTab: string;
+      closeBtn: string;
+      noActiveProject: string;
+      filePathLabel: string;
+      startLineLabel: string;
+      endLineLabel: string;
+      instructionLabel: string;
+      instructionPlaceholder: string;
+      generateBtn: string;
+      applyAcceptedBtn: string;
+      rejectAllBtn: string;
+      appliedHunksPrefix: string;
+      composerPromptLabel: string;
+      composerPromptPlaceholder: string;
+      runComposerBtn: string;
+      contextResolvedPrefix: string;
+      applyFileBtn: string;
+      appliedBadge: string;
+      appliedFilePrefix: string;
+    };
+  };
   errors: {
     invalidProjectPayload: string;
   };
@@ -549,6 +653,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         files: "Archivos, Terminal y Git",
         modelos: "Modelos (Model Hub)",
         agentes: "Agentes",
+        extensiones: "MCP, Skills y Extensiones",
         rendimiento: "Rendimiento y RAM",
         privacidad: "Privacidad y Offline",
       },
@@ -866,6 +971,115 @@ export const MESSAGES: Record<Locale, Messages> = {
         telemetryVerified: "Verificado · 0 conexiones de telemetría",
       },
     },
+    m3: {
+      topbarWorktreePrefix: "Worktree",
+      topbarReturnMainRepo: "Volver al repo principal",
+      topbarQuickEditBtn: "Editar / Composer (⌘K)",
+      fleet: {
+        worktreesHeading: "Worktrees multi-repo",
+        worktreesDesc:
+          "Crea ramas aisladas en .gaolda/worktrees, revisa el diff consolidado o promueve un worktree al editor IDE.",
+        refreshBtn: "Actualizar",
+        taskIdLabel: "ID de tarea para worktree",
+        taskIdPlaceholder: "feat-auth-fix",
+        createWorktreeBtn: "Crear worktree",
+        emptyWorktrees: "Sin worktrees activos para este repositorio.",
+        promotedBadge: "Activo en IDE",
+        diffBtn: "Ver diff",
+        promoteBtn: "Abrir en IDE",
+        mergeBtn: "Merge (Squash)",
+        discardBtn: "Descartar",
+        cleanDiff: "Sin cambios pendientes en este worktree.",
+        createdNotice: "Worktree creado:",
+        mergedNotice: "Worktree fusionado en la rama base.",
+        discardedNotice: "Worktree descartado y rama limpiada.",
+        clisHeading: "Adaptador universal de CLIs externos",
+        clisDesc:
+          "Orquesta Claude Code, OpenCode, Codex CLI, Pi y Gemini CLI en modo Turn Cards estructurado o terminal PTY.",
+        offlineCliNote: "Modo Offline activo: claves cloud removidas del entorno",
+        installedBadge: "Instalado",
+        missingBadge: "No encontrado",
+        cliModeLabel: "Modo de ejecución CLI",
+        modeStructured: "Turn Cards (JSON)",
+        modePty: "Terminal PTY",
+        cliPromptLabel: "Instrucción inicial para CLI",
+        cliPromptPlaceholder: "Describe la tarea para el CLI en el worktree…",
+        launchCliBtn: "Iniciar CLI",
+        inspectLogsBtn: "Ver salida",
+        stopCliBtn: "Detener",
+        turnCardsTab: "Turn Cards",
+        rawLogTab: "Log crudo / PTY",
+        sendInputLabel: "Enviar entrada a la sesión",
+        sendInputPlaceholder: "Escribe entrada interactiva…",
+        sendInputBtn: "Enviar",
+      },
+      extensionsTrust: {
+        title: "MCP, Skills y Extensiones",
+        subtitle:
+          "Control de confianza por repositorio (SHA-256), servidores MCP, catálogo SKILL.md e instalación offline de .vsix.",
+        trustHeading: "Confianza del repositorio (Trust Grant)",
+        trustDesc:
+          "Bloquea la ejecución de MCPs, hooks y scripts de SKILL.md del repositorio hasta tu aprobación explícita.",
+        noProjectHint:
+          "Registra o selecciona un repositorio para gestionar su estado de confianza.",
+        trustArtifactsLabel: "Artefactos sensibles detectados",
+        grantTrustBtn: "Confiar en repositorio",
+        revokeTrustBtn: "Revocar confianza",
+        trustGrantedNotice: "Confianza aprobada para la huella SHA-256 actual.",
+        trustRevokedNotice: "Confianza revocada.",
+        trustStates: {
+          trusted: "Confiable",
+          untrusted: "Sin aprobar",
+          stale: "Modificado (requiere re-aprobar)",
+        },
+        mcpHeading: "Servidores MCP",
+        mcpDesc: "Administra servidores stdio/HTTP/SSE o importa configuraciones existentes.",
+        importMcpBtn: "Importar Claude / Cursor / VS Code",
+        importedMcpPrefix: "Servidores MCP importados:",
+        mcpNameLabel: "Nombre del servidor MCP",
+        mcpNamePlaceholder: "github-tools",
+        mcpTransportLabel: "Transporte MCP",
+        mcpTargetLabel: "Comando o URL MCP",
+        addMcpBtn: "Agregar MCP",
+        emptyMcp: "No hay servidores MCP registrados todavía.",
+        probeToolsBtn: "Listar herramientas",
+        removeBtn: "Quitar",
+        skillsHeading: "Skills portables (SKILL.md)",
+        skillsDesc: "Skills descubiertas en el repositorio actual y en ~/.gaolda/skills.",
+        emptySkills: "No se detectaron archivos SKILL.md.",
+        vsixHeading: "Extensiones .vsix offline",
+        vsixDesc:
+          "Instala paquetes .vsix locales sin conexión validando firma ZIP, manifiesto y protección anti-traversal.",
+        vsixPathLabel: "Ruta del archivo .vsix",
+        browseVsixBtn: "Seleccionar .vsix",
+        installVsixBtn: "Instalar .vsix",
+        vsixInstalledPrefix: "Extensión instalada:",
+        emptyVsix: "Sin extensiones .vsix instaladas offline.",
+      },
+      cursor: {
+        dialogLabel: "Edición Inline y Composer",
+        inlineTab: "Edición Inline (⌘K)",
+        composerTab: "Composer @context (⌘I)",
+        closeBtn: "Cerrar",
+        noActiveProject: "Abre o registra un repositorio primero para editar archivos.",
+        filePathLabel: "Ruta relativa del archivo",
+        startLineLabel: "Línea inicio",
+        endLineLabel: "Línea fin",
+        instructionLabel: "Instrucción de edición",
+        instructionPlaceholder: "Refactoriza esta función para validar entrada…",
+        generateBtn: "Generar diff",
+        applyAcceptedBtn: "Aplicar bloques aceptados",
+        rejectAllBtn: "Descartar",
+        appliedHunksPrefix: "Bloques aplicados:",
+        composerPromptLabel: "Instrucción de Composer con @context",
+        composerPromptPlaceholder: "Usa @file:ruta @symbol:nombre @git para planear cambios…",
+        runComposerBtn: "Generar plan",
+        contextResolvedPrefix: "Contexto resuelto:",
+        applyFileBtn: "Aplicar archivo",
+        appliedBadge: "Aplicado",
+        appliedFilePrefix: "Archivo actualizado:",
+      },
+    },
     errors: {
       invalidProjectPayload: "El daemon devolvió un payload de proyecto inválido.",
     },
@@ -998,6 +1212,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         files: "Files, Terminal & Git",
         modelos: "Models (Model Hub)",
         agentes: "Agents",
+        extensiones: "MCP, Skills & Extensions",
         rendimiento: "Performance & RAM",
         privacidad: "Privacy & Offline",
       },
@@ -1310,6 +1525,114 @@ export const MESSAGES: Record<Locale, Messages> = {
         telemetryDesc:
           "Gaolda IDE, local service, editor, and agents engine run with telemetry and analytics completely disabled.",
         telemetryVerified: "Verified · Zero telemetry connections",
+      },
+    },
+    m3: {
+      topbarWorktreePrefix: "Worktree",
+      topbarReturnMainRepo: "Return to main repo",
+      topbarQuickEditBtn: "Edit / Composer (⌘K)",
+      fleet: {
+        worktreesHeading: "Multi-Repo Worktrees",
+        worktreesDesc:
+          "Create isolated branches under .gaolda/worktrees, inspect consolidated diffs, or promote any worktree to the live IDE.",
+        refreshBtn: "Refresh",
+        taskIdLabel: "Worktree task ID",
+        taskIdPlaceholder: "feat-auth-fix",
+        createWorktreeBtn: "Create Worktree",
+        emptyWorktrees: "No active worktrees for this repository.",
+        promotedBadge: "Hot in IDE",
+        diffBtn: "View Diff",
+        promoteBtn: "Open in IDE",
+        mergeBtn: "Merge (Squash)",
+        discardBtn: "Discard",
+        cleanDiff: "No pending changes in this worktree.",
+        createdNotice: "Worktree created:",
+        mergedNotice: "Worktree merged into base branch.",
+        discardedNotice: "Worktree discarded and branch cleaned up.",
+        clisHeading: "Universal External CLI Adapter",
+        clisDesc:
+          "Orchestrate Claude Code, OpenCode, Codex CLI, Pi, and Gemini CLI with structured Turn Cards or live PTY.",
+        offlineCliNote: "Offline Mode active: cloud keys scrubbed from env",
+        installedBadge: "Installed",
+        missingBadge: "Not Found",
+        cliModeLabel: "CLI execution mode",
+        modeStructured: "Turn Cards (JSON)",
+        modePty: "Interactive PTY",
+        cliPromptLabel: "Initial CLI prompt",
+        cliPromptPlaceholder: "Describe the task for the CLI inside the worktree…",
+        launchCliBtn: "Launch CLI",
+        inspectLogsBtn: "Inspect Output",
+        stopCliBtn: "Stop",
+        turnCardsTab: "Turn Cards",
+        rawLogTab: "Raw Log / PTY",
+        sendInputLabel: "Send session input",
+        sendInputPlaceholder: "Type interactive input…",
+        sendInputBtn: "Send",
+      },
+      extensionsTrust: {
+        title: "MCP, Skills & Extensions",
+        subtitle:
+          "SHA-256 Repository Trust Grant, MCP servers, portable SKILL.md catalog, and offline .vsix installer.",
+        trustHeading: "Repository Trust Grant",
+        trustDesc:
+          "Blocks repository MCP servers, hooks, and SKILL.md scripts until you explicitly approve the current SHA-256 fingerprint.",
+        noProjectHint: "Register or select a repository to manage its trust grant.",
+        trustArtifactsLabel: "Sensitive artifacts detected",
+        grantTrustBtn: "Trust Repository",
+        revokeTrustBtn: "Revoke Trust",
+        trustGrantedNotice: "Repository trust granted for current SHA-256 fingerprint.",
+        trustRevokedNotice: "Repository trust revoked.",
+        trustStates: {
+          trusted: "Trusted",
+          untrusted: "Untrusted",
+          stale: "Modified (re-approval required)",
+        },
+        mcpHeading: "MCP Servers",
+        mcpDesc: "Manage stdio/HTTP/SSE servers or import existing configurations.",
+        importMcpBtn: "Import Claude / Cursor / VS Code",
+        importedMcpPrefix: "Imported MCP servers:",
+        mcpNameLabel: "MCP server name",
+        mcpNamePlaceholder: "github-tools",
+        mcpTransportLabel: "MCP transport",
+        mcpTargetLabel: "MCP command or URL",
+        addMcpBtn: "Add MCP",
+        emptyMcp: "No MCP servers configured yet.",
+        probeToolsBtn: "List Tools",
+        removeBtn: "Remove",
+        skillsHeading: "Portable Skills (SKILL.md)",
+        skillsDesc: "Skills discovered in the current repository and ~/.gaolda/skills.",
+        emptySkills: "No SKILL.md files discovered.",
+        vsixHeading: "Offline .vsix Extensions",
+        vsixDesc:
+          "Install local .vsix packages offline with ZIP integrity, manifest validation, and traversal protection.",
+        vsixPathLabel: ".vsix file path",
+        browseVsixBtn: "Browse .vsix",
+        installVsixBtn: "Install .vsix",
+        vsixInstalledPrefix: "Extension installed:",
+        emptyVsix: "No offline .vsix extensions installed.",
+      },
+      cursor: {
+        dialogLabel: "Inline Edit & Composer",
+        inlineTab: "Inline Edit (⌘K)",
+        composerTab: "Composer @context (⌘I)",
+        closeBtn: "Close",
+        noActiveProject: "Open or register a repository first to edit files.",
+        filePathLabel: "Relative file path",
+        startLineLabel: "Start line",
+        endLineLabel: "End line",
+        instructionLabel: "Edit instruction",
+        instructionPlaceholder: "Refactor this function to validate input…",
+        generateBtn: "Generate Diff",
+        applyAcceptedBtn: "Apply Accepted Hunks",
+        rejectAllBtn: "Discard",
+        appliedHunksPrefix: "Applied hunks:",
+        composerPromptLabel: "Composer prompt with @context",
+        composerPromptPlaceholder: "Use @file:path @symbol:name @git to plan edits…",
+        runComposerBtn: "Generate Plan",
+        contextResolvedPrefix: "Resolved context:",
+        applyFileBtn: "Apply File",
+        appliedBadge: "Applied",
+        appliedFilePrefix: "Updated file:",
       },
     },
     errors: {

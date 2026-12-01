@@ -130,6 +130,85 @@ const MIGRATIONS: readonly DbMigration[] = [
         .run("model_routing_config", DEFAULT_ROUTING_CONFIG_JSON, new Date().toISOString());
     },
   },
+  {
+    version: 3,
+    name: "003_milestone3_trust_worktrees_mcp_clis_vsix",
+    up: (sqlite) => {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS trust_grants (
+          project_id TEXT PRIMARY KEY,
+          approved_hash TEXT NOT NULL,
+          approved_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS worktrees (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          task_id TEXT NOT NULL,
+          branch TEXT NOT NULL,
+          base_branch TEXT NOT NULL,
+          path TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL DEFAULT 'active',
+          promoted_to_ide INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(project_id, task_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_worktrees_project_id
+          ON worktrees (project_id);
+
+        CREATE TABLE IF NOT EXISTS mcp_servers (
+          id TEXT PRIMARY KEY,
+          project_id TEXT,
+          name TEXT NOT NULL,
+          transport TEXT NOT NULL,
+          command TEXT,
+          args_json TEXT NOT NULL DEFAULT '[]',
+          url TEXT,
+          env_keys_json TEXT NOT NULL DEFAULT '[]',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          source TEXT NOT NULL DEFAULT 'gaolda',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_mcp_servers_project_id
+          ON mcp_servers (project_id);
+
+        CREATE TABLE IF NOT EXISTS cli_sessions (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          worktree_id TEXT,
+          cli_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          status TEXT NOT NULL,
+          resume_token TEXT,
+          cwd TEXT NOT NULL,
+          pid INTEGER,
+          exit_code INTEGER,
+          started_at TEXT NOT NULL,
+          ended_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cli_sessions_project_id
+          ON cli_sessions (project_id);
+
+        CREATE TABLE IF NOT EXISTS installed_vsix (
+          id TEXT PRIMARY KEY,
+          publisher TEXT NOT NULL,
+          name TEXT NOT NULL,
+          version TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          install_path TEXT NOT NULL UNIQUE,
+          sha256 TEXT NOT NULL,
+          installed_at TEXT NOT NULL
+        );
+      `);
+    },
+  },
 ];
 
 function runMigrations(sqlite: Database.Database): void {

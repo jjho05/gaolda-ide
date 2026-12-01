@@ -23,7 +23,9 @@
   "dependencies": {
     "@gaolda/agent-harness": "workspace:*",
     "@gaolda/contracts": "workspace:*",
+    "@gaolda/cursor-layer": "workspace:*",
     "@gaolda/model-hub": "workspace:*",
+    "@gaolda/orchestrator": "workspace:*",
     "@gaolda/theia-ide": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "ws": "^8.18.1",
