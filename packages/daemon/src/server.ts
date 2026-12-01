@@ -28,6 +28,11 @@ import {
   UiPreferencesPatchSchema,
   UiPreferencesSchema,
 } from "@gaolda/contracts";
+import type {
+  ComposerLlmGenerator,
+  FimRouteTarget,
+  InlineEditLlmGenerator,
+} from "@gaolda/cursor-layer";
 import type { LlamaServerController, LlamaServerControllerOptions } from "@gaolda/model-hub";
 import {
   type IdeHostController,
@@ -55,6 +60,7 @@ import {
   writeEditorSettingsPatch,
 } from "./editor-settings.js";
 import { type HardwareProbeIO, probeHardware } from "./hardware-profiler.js";
+import { createMilestone3Context } from "./milestone3-handlers.js";
 import {
   type DaemonSecretStore,
   createModelHubContext,
@@ -154,6 +160,12 @@ export interface DaemonServerOptions {
   discoveryTimeoutMs?: number;
   ollamaBaseUrl?: string;
   lmStudioBaseUrl?: string;
+  pluginsDir?: string;
+  userSkillsDir?: string;
+  homeDir?: string;
+  inlineEditGenerator?: InlineEditLlmGenerator;
+  composerGenerator?: ComposerLlmGenerator;
+  fimRouteResolver?: () => Promise<FimRouteTarget | null> | FimRouteTarget | null;
 }
 
 /**
@@ -466,6 +478,89 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     buildHardwareSnapshot: () => buildHardwareSnapshot(),
     broadcastEvent,
     isStopping: () => stopping,
+  });
+
+  function enrichIdeStatus(rawStatus: ReturnType<IdeHostController["status"]>) {
+    const promoted = milestone3.getActivePromotedWorktree();
+    if (
+      promoted &&
+      rawStatus.workspacePath &&
+      normalizeWorkspacePath(rawStatus.workspacePath) === normalizeWorkspacePath(promoted.path)
+    ) {
+      return IdeHostStatusSchema.parse({
+        ...rawStatus,
+        activeWorktreeId: promoted.id,
+        activeWorktreeBranch: promoted.branch,
+      });
+    }
+    return IdeHostStatusSchema.parse(rawStatus);
+  }
+
+  const milestone3 = createMilestone3Context({
+    ...(opts.pluginsDir !== undefined ? { pluginsDir: opts.pluginsDir } : {}),
+    ...(opts.userSkillsDir !== undefined ? { userSkillsDir: opts.userSkillsDir } : {}),
+    ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+    ...(opts.fetchImpl !== undefined ? { fetchImpl: opts.fetchImpl } : {}),
+    ...(opts.inlineEditGenerator !== undefined
+      ? { inlineEditGenerator: opts.inlineEditGenerator }
+      : {}),
+    ...(opts.composerGenerator !== undefined ? { composerGenerator: opts.composerGenerator } : {}),
+    getRegistry: () => requireRegistry(),
+    getUiPreferences: getPersistedUiPreferences,
+    broadcastEvent,
+    promoteWorkspaceToIde: async (wtPath, wtId, wtBranch) => {
+      const normalized = normalizeWorkspacePath(wtPath);
+      const { locale } = getPersistedUiPreferences();
+      await ideController.ensureRunning(normalized, { locale });
+      const liveStatus = IdeHostStatusSchema.parse({
+        ...ideController.status(),
+        activeWorktreeId: wtId,
+        activeWorktreeBranch: wtBranch,
+      });
+      broadcastEvent({ method: "ide.status", params: liveStatus });
+      return liveStatus;
+    },
+    resolveFimRoute: async () => {
+      if (opts.fimRouteResolver) {
+        return opts.fimRouteResolver();
+      }
+      const cfg = await modelHub.getAgentProviderConfig();
+      const routes = cfg.providerRoutes ?? [];
+      const secrets = cfg.providerEnvSecrets ?? {};
+      const localRoute = routes.find((r) => r.id === "gaolda-local");
+      if (localRoute) {
+        return {
+          kind: "local-infill",
+          baseUrl: localRoute.baseUrl.replace(/\/v1\/?$/, ""),
+          modelId: localRoute.models[0]?.id ?? "local",
+          isRemote: false,
+        };
+      }
+      const fallback = routes[0];
+      if (!fallback) return null;
+      const apiKey = fallback.apiKeyEnv ? (secrets[fallback.apiKeyEnv] ?? null) : null;
+      return {
+        kind: "openai-chat",
+        baseUrl: fallback.baseUrl,
+        modelId: fallback.models[0]?.id ?? fallback.id,
+        apiKey,
+        isRemote: !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(fallback.baseUrl),
+      };
+    },
+    resolveChatCompletionEndpoint: async () => {
+      const cfg = await modelHub.getAgentProviderConfig();
+      const routes = cfg.providerRoutes ?? [];
+      const secrets = cfg.providerEnvSecrets ?? {};
+      const preferred = routes.find((r) => r.id === cfg.defaultAgentModel?.provider) ?? routes[0];
+      if (!preferred) return null;
+      const apiKey = preferred.apiKeyEnv ? (secrets[preferred.apiKeyEnv] ?? null) : null;
+      return {
+        baseUrl: preferred.baseUrl,
+        modelId: cfg.defaultAgentModel?.model ?? preferred.models[0]?.id ?? preferred.id,
+        apiKey,
+        isRemote: !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(preferred.baseUrl),
+      };
+    },
   });
 
   async function dispatchJsonRpc(rawText: string): Promise<JsonRpcResponse> {
@@ -822,6 +917,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
           modelHub.disposeOnStop().catch(() => {
             // Ensure daemon teardown completes even if llama-server teardown throws
           }),
+          milestone3.disposeOnStop().catch(() => {
+            // Ensure daemon teardown completes even if external CLI teardown throws
+          }),
         ]);
         registry = null;
         if (db !== null) {
@@ -941,7 +1039,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return writeEditorSettingsPatch(theiaSettingsPath, parsed.data);
   });
 
-  handlers.set("ide.status", () => IdeHostStatusSchema.parse(ideController.status()));
+  handlers.set("ide.status", () => enrichIdeStatus(ideController.status()));
 
   handlers.set("ide.ensure", async (params) => {
     if (stopping) {
@@ -987,6 +1085,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     }
 
     const { locale } = getPersistedUiPreferences();
+    const promoted = milestone3.getActivePromotedWorktree();
+    if (promoted && normalizeWorkspacePath(promoted.path) !== workspacePath) {
+      milestone3.clearPromotedWorktree();
+    }
     const ensurePromise = ideController.ensureRunning(workspacePath, { locale });
     const initiatedStatus = IdeHostStatusSchema.parse(ideController.status());
     broadcastEvent({
@@ -1144,6 +1246,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     handlers.set(method, handler);
   });
 
+  milestone3.registerHandlers((method, handler) => {
+    handlers.set(method, handler);
+  });
+
   return {
     start(): Promise<DaemonDiscovery> {
       if (discovery && !stopPromise) {
@@ -1181,6 +1287,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
             db = openGaoldaDb(dbPath);
             registry = new ProjectRegistry(db);
             modelHub.initOnStart(db);
+            milestone3.initOnStart(db);
 
             wss = createBoundWss();
 
@@ -1233,6 +1340,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
             }
             await closeTransports();
             await modelHub.disposeOnStop().catch(() => undefined);
+            await milestone3.disposeOnStop().catch(() => undefined);
             registry = null;
             if (db !== null) {
               db.close();

@@ -123,9 +123,15 @@ importers:
       '@gaolda/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@gaolda/cursor-layer':
+        specifier: workspace:*
+        version: link:../cursor-layer
       '@gaolda/model-hub':
         specifier: workspace:*
         version: link:../model-hub
+      '@gaolda/orchestrator':
+        specifier: workspace:*
+        version: link:../orchestrator
       '@gaolda/theia-ide':
         specifier: workspace:*
         version: link:../theia-ide
