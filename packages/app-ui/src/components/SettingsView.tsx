@@ -17,6 +17,8 @@ import type {
   ResourceProfile,
 } from "../services/daemonClient.js";
 import { ModelHubView } from "./ModelHubView.js";
+import { TrustMcpSkillsView } from "./TrustMcpSkillsView.js";
+import { WorktreeFleetPanel } from "./WorktreeFleetPanel.js";
 
 export type SettingsSection =
   | "general"
@@ -24,6 +26,7 @@ export type SettingsSection =
   | "files"
   | "modelos"
   | "agentes"
+  | "extensiones"
   | "rendimiento"
   | "privacidad";
 
@@ -41,6 +44,8 @@ export interface SettingsViewProps {
   ideStatus: IdeHostStatus;
   agentStatus: AgentHostStatus;
   projects: Project[];
+  activeProjectId?: string | null;
+  onPromotedWorktreeToIde?: (ideStatus: IdeHostStatus) => void;
   onChangeLocale: (locale: Locale) => Promise<void>;
   onChangeTheme: (theme: ThemeId) => Promise<void>;
   onChangeStartupMode: (mode: StartupMode) => Promise<void>;
@@ -102,6 +107,8 @@ export function SettingsView({
   ideStatus,
   agentStatus,
   projects,
+  activeProjectId,
+  onPromotedWorktreeToIde,
   onChangeLocale,
   onChangeTheme,
   onChangeStartupMode,
@@ -130,6 +137,7 @@ export function SettingsView({
   const gaoldaCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
     { id: "modelos", label: t.categories.modelos },
     { id: "agentes", label: t.categories.agentes },
+    { id: "extensiones", label: t.categories.extensiones },
     { id: "rendimiento", label: t.categories.rendimiento },
     { id: "privacidad", label: t.categories.privacidad },
   ];
@@ -158,6 +166,7 @@ export function SettingsView({
   const showFiles = isSearching || activeSection === "files";
   const showModelos = !isSearching && activeSection === "modelos";
   const showAgentes = !isSearching && activeSection === "agentes";
+  const showExtensiones = !isSearching && activeSection === "extensiones";
   const showRendimiento = !isSearching && activeSection === "rendimiento";
   const showPrivacidad = isSearching || activeSection === "privacidad";
 
@@ -1128,11 +1137,27 @@ export function SettingsView({
               )}
             </div>
 
-            <div className="gaolda-settings-section">
-              <h2 className="gaolda-section-heading">{t.agentes.clisHeading}</h2>
-              <p className="gaolda-setting-desc">{t.agentes.clisDesc}</p>
-            </div>
+            <WorktreeFleetPanel
+              client={client}
+              projects={projects}
+              activeProjectId={activeProjectId ?? projects[0]?.id ?? null}
+              offlineMode={offlineMode}
+              {...(onPromotedWorktreeToIde !== undefined
+                ? { onPromotedToIde: onPromotedWorktreeToIde }
+                : {})}
+              messages={messages}
+            />
           </div>
+        )}
+
+        {showExtensiones && (
+          <TrustMcpSkillsView
+            client={client}
+            projects={projects}
+            activeProjectId={activeProjectId ?? projects[0]?.id ?? null}
+            pickFile={pickFile}
+            messages={messages}
+          />
         )}
 
         {showRendimiento && (

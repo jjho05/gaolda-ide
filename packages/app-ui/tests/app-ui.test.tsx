@@ -2272,4 +2272,239 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     }
     expect(violations).toEqual([]);
   });
+
+  it("supports Milestone 3 UI flows: Worktrees + Promote-to-IDE pill, 5 CLIs, Trust/MCP/Skills/VSIX, and Cmd+K / Cmd+I Cursor overlay", async () => {
+    const project = {
+      id: "proj-m3",
+      name: "demo-m3",
+      path: "/tmp/demo-m3",
+      createdAt: "2026-12-01T15:00:00.000Z",
+      lastOpenedAt: null,
+    };
+    const hash = "a".repeat(64);
+    let trusted = false;
+    const worktrees: Array<Record<string, unknown>> = [];
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware(16384);
+      if (method === "projects.list") return [project];
+      if (method === "ide.status")
+        return { state: "hibernated", url: null, workspacePath: null, pid: null };
+      if (method === "agent.status")
+        return {
+          state: "hibernated",
+          url: null,
+          workspacePath: null,
+          pid: null,
+          engine: "deepseek-harness",
+        };
+      if (method === "settings.get") {
+        return { locale: "en", theme: "gaolda-dark", startupMode: "app", offlineMode: false };
+      }
+      if (method === "editorSettings.get") return {};
+      if (method === "worktrees.list") return worktrees;
+      if (method === "worktrees.create") {
+        const entry = {
+          id: "wt-1",
+          projectId: project.id,
+          taskId: String(params?.taskId ?? "fix"),
+          branch: `gaolda/${String(params?.taskId ?? "fix")}`,
+          baseBranch: "main",
+          path: "/tmp/demo-m3/.gaolda/worktrees/fix",
+          status: "active",
+          promotedToIde: false,
+          createdAt: "2026-12-01T15:00:00.000Z",
+          updatedAt: "2026-12-01T15:00:00.000Z",
+        };
+        worktrees.push(entry);
+        return entry;
+      }
+      if (method === "worktrees.promoteToIde") {
+        return {
+          worktree: { ...worktrees[0], promotedToIde: true },
+          ideStatus: {
+            state: "ready",
+            url: "http://127.0.0.1:41999",
+            workspacePath: "/tmp/demo-m3/.gaolda/worktrees/fix",
+            pid: 9999,
+            activeWorktreeId: "wt-1",
+            activeWorktreeBranch: "gaolda/feat-ui",
+          },
+        };
+      }
+      if (method === "clis.discover") {
+        return [
+          {
+            id: "claude",
+            kind: "claude",
+            displayName: "Claude Code",
+            command: "claude",
+            installed: true,
+            resolvedPath: "/usr/bin/claude",
+            supportsStructured: true,
+            supportsResume: true,
+            source: "builtin",
+          },
+          {
+            id: "codex",
+            kind: "codex",
+            displayName: "Codex CLI",
+            command: "codex",
+            installed: false,
+            resolvedPath: null,
+            supportsStructured: true,
+            supportsResume: true,
+            source: "builtin",
+          },
+        ];
+      }
+      if (method === "clis.sessions") return [];
+      if (method === "trust.status") {
+        return {
+          projectId: project.id,
+          status: trusted ? "trusted" : "untrusted",
+          currentHash: hash,
+          approvedHash: trusted ? hash : null,
+          approvedAt: trusted ? "2026-12-01T15:00:00.000Z" : null,
+          artifacts: [{ path: ".mcp.json", kind: "mcp", sha256: hash }],
+        };
+      }
+      if (method === "trust.grant") {
+        trusted = true;
+        return {
+          projectId: project.id,
+          status: "trusted",
+          currentHash: hash,
+          approvedHash: hash,
+          approvedAt: "2026-12-01T15:00:00.000Z",
+          artifacts: [{ path: ".mcp.json", kind: "mcp", sha256: hash }],
+        };
+      }
+      if (method === "mcp.list") return [];
+      if (method === "skills.list") return [];
+      if (method === "extensions.listVsix") return [];
+      if (method === "cursor.inlineEdit") {
+        return {
+          id: "ie-1",
+          filePath: "src/app.ts",
+          baseHash: hash,
+          instruction: "Fix bug",
+          startLine: 1,
+          endLine: 1,
+          hunks: [
+            {
+              id: "hunk-1",
+              startLine: 1,
+              endLine: 1,
+              originalLines: ["const x = 1;"],
+              proposedLines: ["const x = 2;"],
+              status: "pending",
+            },
+          ],
+          modelUsed: "qwen-3b",
+          createdAt: "2026-12-01T15:00:00.000Z",
+        };
+      }
+      if (method === "cursor.applyInlineEdit") {
+        return { appliedCount: 1, newHash: hash, updatedContent: "const x = 2;" };
+      }
+      if (method === "cursor.composer") {
+        return {
+          id: "cmp-1",
+          projectId: project.id,
+          prompt: "Update @file:src/app.ts",
+          summary: "Updated app.ts",
+          contextItems: [
+            {
+              kind: "file",
+              target: "src/app.ts",
+              label: "@file:src/app.ts",
+              content: "x",
+              estimatedTokens: 10,
+              truncated: false,
+            },
+          ],
+          changes: [
+            {
+              filePath: "src/app.ts",
+              baseHash: hash,
+              action: "modify",
+              proposedContent: "const x = 3;",
+              diffPreview: "+const x = 3;",
+              status: "pending",
+            },
+          ],
+          modelUsed: "qwen-3b",
+          createdAt: "2026-12-01T15:00:00.000Z",
+        };
+      }
+      if (method === "cursor.applyComposerChange") {
+        return { applied: true, newHash: hash };
+      }
+      return {};
+    });
+
+    render(
+      <App
+        client={{ call: call as never, onEvent: () => () => undefined }}
+        initialLocale="en"
+        initialMode="app"
+      />,
+    );
+
+    // 1. Open Settings -> MCP, Skills & Extensions and grant Trust
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /MCP, Skills & Extensions/i })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /MCP, Skills & Extensions/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Trust Repository/i })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Trust Repository/i }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("trust.grant", { projectId: "proj-m3" }));
+
+    // 2. Open Agents -> create worktree + see 5-CLI adapter + Promote to IDE -> TopBar pill appears
+    fireEvent.click(screen.getByRole("button", { name: /^Agents$/i }));
+    await waitFor(() => expect(screen.getByLabelText(/Worktree task ID/i)).toBeInTheDocument());
+    expect(screen.getByText("Claude Code")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Worktree task ID/i), {
+      target: { value: "feat-ui" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Create Worktree/i }));
+    await waitFor(() => expect(screen.getByText("gaolda/feat-ui")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Open in IDE$/i }));
+    await waitFor(() =>
+      expect(screen.getByTestId("active-worktree-pill")).toHaveTextContent("gaolda/feat-ui"),
+    );
+
+    // 3. Cmd+K opens Inline Edit modal, generates diff hunk & applies it
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText(/Relative file path/i), {
+      target: { value: "src/app.ts" },
+    });
+    fireEvent.change(screen.getByLabelText(/Edit instruction/i), {
+      target: { value: "Fix bug" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Generate Diff/i }));
+    await waitFor(() => expect(screen.getByText(/const x = 2;/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Apply Accepted Hunks/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("cursor.applyInlineEdit", expect.anything()),
+    );
+
+    // 4. Switch to Composer tab (Cmd+I), run @context plan & apply file
+    fireEvent.keyDown(window, { key: "i", metaKey: true });
+    fireEvent.change(screen.getByLabelText(/Composer prompt/i), {
+      target: { value: "Update @file:src/app.ts" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Generate Plan/i }));
+    await waitFor(() => expect(screen.getByText(/Updated app\.ts/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Apply File/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("cursor.applyComposerChange", expect.anything()),
+    );
+  });
 });

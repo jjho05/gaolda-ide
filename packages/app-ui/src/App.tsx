@@ -9,6 +9,7 @@ import type {
 } from "@gaolda/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityBar } from "./components/ActivityBar.js";
+import { CursorOverlay, type CursorOverlayTab } from "./components/CursorOverlay.js";
 import { LazyIdeFrame } from "./components/LazyIdeFrame.js";
 import { ModeAppView } from "./components/ModeAppView.js";
 import { type SettingsSection, SettingsView } from "./components/SettingsView.js";
@@ -87,7 +88,18 @@ function normalizeIdeStatus(raw: unknown): IdeHostStatus {
   const url = typeof obj.url === "string" ? obj.url : null;
   const workspacePath = typeof obj.workspacePath === "string" ? obj.workspacePath : null;
   const pid = typeof obj.pid === "number" ? obj.pid : null;
-  return { state, url, workspacePath, pid };
+  const activeWorktreeId =
+    typeof obj.activeWorktreeId === "string" ? obj.activeWorktreeId : undefined;
+  const activeWorktreeBranch =
+    typeof obj.activeWorktreeBranch === "string" ? obj.activeWorktreeBranch : undefined;
+  return {
+    state,
+    url,
+    workspacePath,
+    pid,
+    ...(activeWorktreeId !== undefined ? { activeWorktreeId } : {}),
+    ...(activeWorktreeBranch !== undefined ? { activeWorktreeBranch } : {}),
+  };
 }
 
 function normalizeAgentStatus(raw: unknown): AgentHostStatus {
@@ -258,6 +270,8 @@ export function App({
 
   const [mode, setMode] = useState<WorkbenchMode>(initialMode ?? "ide");
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [cursorOverlayOpen, setCursorOverlayOpen] = useState<boolean>(false);
+  const [cursorOverlayTab, setCursorOverlayTab] = useState<CursorOverlayTab>("inline");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
   const [showAddRepoForm, setShowAddRepoForm] = useState<boolean>(false);
@@ -424,6 +438,20 @@ export function App({
       if ((!event.shiftKey && key === ",") || (event.shiftKey && key === "j")) {
         event.preventDefault();
         setSettingsOpen((prev) => !prev);
+        return;
+      }
+
+      if (!event.shiftKey && key === "k") {
+        event.preventDefault();
+        setCursorOverlayTab("inline");
+        setCursorOverlayOpen(true);
+        return;
+      }
+
+      if (!event.shiftKey && key === "i") {
+        event.preventDefault();
+        setCursorOverlayTab("composer");
+        setCursorOverlayOpen(true);
       }
     }
 
@@ -794,6 +822,18 @@ export function App({
         sidebarVisible={sidebarVisible}
         onToggleSidebar={handleToggleSidebar}
         onToggleSettings={handleToggleSettings}
+        activeWorktreeBranch={ideStatus.activeWorktreeBranch ?? null}
+        {...(activeProject
+          ? {
+              onReturnToMainRepo: () => {
+                void handleEnsureIde(activeProject.id);
+              },
+              onOpenCursorOverlay: () => {
+                setCursorOverlayTab("inline");
+                setCursorOverlayOpen(true);
+              },
+            }
+          : {})}
         busy={busy}
         theme={theme}
         messages={messages}
@@ -827,6 +867,12 @@ export function App({
               ideStatus={ideStatus}
               agentStatus={agentStatus}
               projects={projects}
+              activeProjectId={activeProject?.id ?? null}
+              onPromotedWorktreeToIde={(nextIdeStatus) => {
+                setIdeStatus(normalizeIdeStatus(nextIdeStatus));
+                setSettingsOpen(false);
+                setMode("ide");
+              }}
               onChangeLocale={(nextLocale) => persistPreferences({ locale: nextLocale })}
               onChangeTheme={(nextTheme) => persistPreferences({ theme: nextTheme })}
               onChangeStartupMode={(nextStartup) =>
@@ -892,6 +938,17 @@ export function App({
           messages={messages}
         />
       )}
+
+      <CursorOverlay
+        open={cursorOverlayOpen}
+        activeTab={cursorOverlayTab}
+        onSelectTab={setCursorOverlayTab}
+        onClose={() => setCursorOverlayOpen(false)}
+        client={client}
+        activeProject={activeProject}
+        offlineMode={offlineMode}
+        messages={messages}
+      />
     </div>
   );
 }
