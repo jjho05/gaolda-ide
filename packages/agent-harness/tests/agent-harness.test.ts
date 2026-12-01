@@ -413,7 +413,7 @@ describe("@gaolda/agent-harness", () => {
     // End-to-end spawn using createDefaultSpawnHost with a fake dsh script
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-dsh-spawn-"));
     closeables.push(async () => {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     });
 
     const dshHome = path.join(tmpDir, "dsh-home");
@@ -577,7 +577,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     // Verify defaultAgentModel: null removes agent-default-model from gaolda-dsh.patch.yml
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-dsh-clear-model-"));
     closeables.push(async () => {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     });
     const dshHome = path.join(tmpDir, "dsh-home");
     const fakeDsh = path.join(tmpDir, "fake-dsh.mjs");

@@ -210,7 +210,7 @@ describe("KeychainSecretStore & maskApiKey (Review Focus #4)", () => {
   afterEach(() => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop();
-      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      if (dir) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
@@ -687,7 +687,7 @@ describe("HybridModelRouter (Offline Guard, Prompt Cache, Token Budget & DSH Rou
           KeychainUnavailableError,
         );
       } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
       }
     }
   });

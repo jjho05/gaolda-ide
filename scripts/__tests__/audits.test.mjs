@@ -18,7 +18,7 @@ test("auditTelemetry flags forbidden analytics SDK in package.json", () => {
     assert.ok(res.violations.length >= 1);
     assert.match(res.violations[0].reason, /posthog/i);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -34,7 +34,7 @@ test("auditTelemetry flags hardcoded telemetry endpoint in source files", () => 
     assert.equal(res.ok, false);
     assert.match(res.violations[0].reason, /telemetry\.vscode/i);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -51,7 +51,7 @@ test("auditTelemetry passes clean workspace with zero analytics", () => {
     assert.equal(res.ok, true);
     assert.deepEqual(res.violations, []);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -73,7 +73,7 @@ test("auditLicenses flags AGPL-3.0, GPL-3.0, and SUL-1.0 manifests", () => {
     assert.match(res.violations[0].reason, /AGPL-3\.0/);
     assert.match(res.violations[1].reason, /SUL-1\.0/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -93,6 +93,6 @@ test("auditLicenses allows MIT, Apache-2.0, and EPL-2.0 manifests", () => {
     assert.equal(res.ok, true);
     assert.deepEqual(res.violations, []);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

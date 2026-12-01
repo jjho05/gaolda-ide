@@ -70,7 +70,7 @@ describe("daemon agent.* and editorSettings.* RPCs", () => {
   afterEach(() => {
     while (tmpDirs.length > 0) {
       const dir = tmpDirs.pop();
-      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      if (dir) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 

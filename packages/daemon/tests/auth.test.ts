@@ -31,7 +31,7 @@ afterEach(() => {
     } catch {
       // ignore if already removed or inaccessible
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
