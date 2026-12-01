@@ -5,6 +5,7 @@ packages:
 onlyBuiltDependencies:
   - "@biomejs/biome"
   - "@parcel/watcher"
+  - "@vscode/windows-ca-certs"
   - "better-sqlite3"
   - "drivelist"
   - "esbuild"
