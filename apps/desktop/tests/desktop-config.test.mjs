@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const srcTauriDir = path.join(desktopDir, "src-tauri");
@@ -66,4 +67,40 @@ test("tauri.conf.json configures monitor-adaptive startup window without hardcod
     undefined,
     "tauri.conf.json must not hardcode a rigid default height",
   );
+});
+
+function readPngTopLeftAlpha(pngPath) {
+  const buf = fs.readFileSync(pngPath);
+  let pos = 8;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks = [];
+  while (pos < buf.length) {
+    const length = buf.readUInt32BE(pos);
+    const type = buf.subarray(pos + 4, pos + 8).toString("ascii");
+    const data = buf.subarray(pos + 8, pos + 8 + length);
+    if (type === "IHDR") {
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === "IDAT") {
+      idatChunks.push(data);
+    }
+    pos += 12 + length;
+  }
+  assert.equal(bitDepth, 8, `${path.basename(pngPath)} must be 8-bit PNG`);
+  assert.equal(colorType, 6, `${path.basename(pngPath)} must be RGBA (colorType 6)`);
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  // At (0, 0), left=0 and up=0 for all PNG scanline filter types (0..4), so raw[4] is exact alpha.
+  return raw[4];
+}
+
+test("desktop PNG app icons keep transparent corners (no opaque white square behind squircle)", () => {
+  for (const name of ["icon.png", "32x32.png", "64x64.png", "128x128.png", "128x128@2x.png"]) {
+    const alpha = readPngTopLeftAlpha(path.join(srcTauriDir, "icons", name));
+    assert.equal(
+      alpha,
+      0,
+      `${name} corner (0,0) must be fully transparent (alpha=0), got ${alpha}`,
+    );
+  }
 });
