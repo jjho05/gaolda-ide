@@ -1906,10 +1906,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
   });
 
   it("uses fluid responsive CSS tokens (clamp, minmax, @container, auto-fit, and narrow breakpoints) in gaolda-tokens.css", () => {
-    const cssPath = path.resolve(
-      path.dirname(new URL(import.meta.url).pathname),
-      "../src/styles/gaolda-tokens.css",
-    );
+    const cssPath = path.resolve(import.meta.dirname, "../src/styles/gaolda-tokens.css");
     const css = fs.readFileSync(cssPath, "utf8");
     expect(css).toMatch(/clamp\(/);
     expect(css).toMatch(/minmax\(/);
