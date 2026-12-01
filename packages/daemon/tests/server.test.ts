@@ -61,7 +61,7 @@ afterEach(async () => {
     } catch {
       // ignore
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -263,9 +263,15 @@ describe("daemon server auth & origin guard (Review Focus #2 & #5)", () => {
     expect(body.id).toBe("bye");
     expect(body.result).toEqual({ ok: true });
 
-    // Wait briefly for graceful stop to remove daemon.json
-    await new Promise((r) => setTimeout(r, 150));
-    expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(false);
+    // Wait for graceful shutdown timer + stop() to remove daemon.json
+    const discoveryPath = path.join(runDir, "daemon.json");
+    const deadline = Date.now() + 2_000;
+    while (fs.existsSync(discoveryPath) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(fs.existsSync(discoveryPath)).toBe(false);
+    // Ensure in-flight stop() has finished closing SQLite handles before tempDir cleanup (Windows EPERM)
+    await activeServer.stop();
     activeServer = null;
   });
 
