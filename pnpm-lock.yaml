@@ -142,6 +142,16 @@ importers:
         specifier: workspace:*
         version: link:../contracts
 
+  packages/orchestrator:
+    dependencies:
+      '@gaolda/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.7
+
   packages/theia-ide:
     dependencies:
       '@gaolda/contracts':
