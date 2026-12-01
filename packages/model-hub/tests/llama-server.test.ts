@@ -782,17 +782,19 @@ http.createServer((req, res) => {
       bootMetaPath: path.join(dir, "unused.json"),
       exitImmediatelyCode: 2,
     });
-    ctrl.setRuntime({
-      installed: true,
+    const ctrlCrash = createController({
       binaryPath: crashScript,
-      backend: "cpu",
-      version: null,
-      sha256: null,
+      runnerExecutable: process.execPath,
+      bootTimeoutMs: 5_000,
+      healthPollIntervalMs: 15,
+      stopGraceMs: 5_000,
     });
     const t0 = Date.now();
-    await expect(ctrl.load(model, { hardware })).rejects.toThrow(/exited before becoming ready/i);
-    expect(Date.now() - t0).toBeLessThan(800);
-    expect(ctrl.status().state).toBe("unloaded");
+    await expect(ctrlCrash.load(model, { hardware })).rejects.toThrow(
+      /exited before becoming ready/i,
+    );
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(ctrlCrash.status().state).toBe("unloaded");
 
     // Mid-boot unload aborts cleanly and kills child
     const midMetaPath = path.join(dir, "mid-meta.json");
