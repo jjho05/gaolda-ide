@@ -14,6 +14,7 @@ const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
 const DEFAULT_PROBE_INTERVAL_MS = 75;
 const DEFAULT_STOP_GRACE_MS = 1_500;
 const POST_SIGKILL_FAILSAFE_MS = 1_000;
+const POSIX_GROUP_POLL_INTERVAL_MS = 20;
 
 /**
  * Explicit finite state machine states for the lazy-started Eclipse Theia IDE host.
@@ -182,6 +183,19 @@ function terminateWindowsProcessTree(pid: number): Promise<void> {
   });
 }
 
+function isPosixProcessGroupAlive(pgid: number): boolean {
+  if (!Number.isInteger(pgid) || pgid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "EPERM";
+  }
+}
+
 function signalPosixProcessTree(child: ChildProcess, signal: NodeJS.Signals | number): void {
   const pid = child.pid;
   if (!pid || pid <= 0) {
@@ -304,11 +318,14 @@ function createDefaultSpawnHost(
     const kill = async (signal: NodeJS.Signals | number = "SIGTERM"): Promise<void> => {
       probeAbort.abort();
       const pid = child.pid;
-      if (procState.exited || !pid || pid <= 0 || procState.spawnError !== null) {
+      if (!pid || pid <= 0 || procState.spawnError !== null) {
         return;
       }
 
       if (isWindows) {
+        if (procState.exited) {
+          return;
+        }
         await new Promise<void>((resolve) => {
           let settled = false;
           const finish = () => {
@@ -332,19 +349,37 @@ function createDefaultSpawnHost(
         return;
       }
 
+      if (procState.exited && !isPosixProcessGroupAlive(pid)) {
+        return;
+      }
+
       await new Promise<void>((resolve) => {
         let settled = false;
         let graceTimer: ReturnType<typeof setTimeout> | null = null;
         let failsafeTimer: ReturnType<typeof setTimeout> | null = null;
+        let groupPollTimer: ReturnType<typeof setInterval> | null = null;
+
+        const isGroupDone = (): boolean => procState.exited && !isPosixProcessGroupAlive(pid);
 
         const finish = () => {
           if (settled) return;
           settled = true;
           if (graceTimer !== null) clearTimeout(graceTimer);
           if (failsafeTimer !== null) clearTimeout(failsafeTimer);
-          child.off("exit", finish);
-          child.off("error", finish);
+          if (groupPollTimer !== null) clearInterval(groupPollTimer);
+          child.off("exit", onLeaderExit);
+          child.off("error", onLeaderError);
           resolve();
+        };
+
+        const ensureGroupPolling = () => {
+          if (groupPollTimer !== null) return;
+          groupPollTimer = setInterval(() => {
+            if (isGroupDone()) {
+              finish();
+            }
+          }, POSIX_GROUP_POLL_INTERVAL_MS);
+          groupPollTimer.unref?.();
         };
 
         const armFailsafe = () => {
@@ -353,32 +388,59 @@ function createDefaultSpawnHost(
           failsafeTimer.unref?.();
         };
 
-        child.once("exit", finish);
-        child.once("error", finish);
+        const onLeaderExit = () => {
+          if (isGroupDone()) {
+            finish();
+            return;
+          }
+          // Leader exited, but grandchild member(s) in the detached group remain alive;
+          // keep grace/failsafe timers armed and poll until ESRCH instead of resolving early.
+          ensureGroupPolling();
+        };
+
+        const onLeaderError = () => {
+          if (isGroupDone()) {
+            finish();
+          } else {
+            ensureGroupPolling();
+          }
+        };
+
+        child.once("exit", onLeaderExit);
+        child.once("error", onLeaderError);
 
         if (signal === "SIGKILL") {
           armFailsafe();
           signalPosixProcessTree(child, "SIGKILL");
-          if (procState.exited) {
+          if (isGroupDone()) {
             finish();
+          } else {
+            ensureGroupPolling();
           }
           return;
         }
 
         graceTimer = setTimeout(() => {
           graceTimer = null;
-          if (procState.exited) {
+          if (isGroupDone()) {
             finish();
             return;
           }
           armFailsafe();
           signalPosixProcessTree(child, "SIGKILL");
+          if (isGroupDone()) {
+            finish();
+          } else {
+            ensureGroupPolling();
+          }
         }, stopGraceMs);
         graceTimer.unref?.();
 
         signalPosixProcessTree(child, signal);
-        if (procState.exited) {
+        if (isGroupDone()) {
           finish();
+        } else if (procState.exited) {
+          ensureGroupPolling();
         }
       });
     };
