@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -62,6 +63,36 @@ function sha256File(filePath) {
   const hash = crypto.createHash("sha256");
   hash.update(fs.readFileSync(filePath));
   return hash.digest("hex");
+}
+
+/**
+ * Verifies that a macOS Node binary is self-contained (not a Homebrew stub linking
+ * against `@rpath/libnode` or `/opt/homebrew/`, which crashes with SIGABRT inside `.app`).
+ */
+export function checkSelfContainedNodeBinary(nodeBinaryPath, targetTriple) {
+  if (!targetTriple.includes("apple-darwin") || process.platform !== "darwin") {
+    return { ok: true, reason: null };
+  }
+  try {
+    const size = fs.statSync(nodeBinaryPath).size;
+    // Small synthetic fixture files in unit tests are not Mach-O binaries
+    if (size < 4096) {
+      return { ok: true, reason: null };
+    }
+    const otoolOut = execFileSync("otool", ["-L", nodeBinaryPath], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (otoolOut.includes("@rpath/libnode") || otoolOut.includes("/opt/homebrew/")) {
+      return {
+        ok: false,
+        reason: `Node binary "${nodeBinaryPath}" dynamically links Homebrew/libnode and will crash with SIGABRT inside a standalone .app bundle. Pass a self-contained official Node.js binary via --node-bin=<path> (or use standard tauri build locally).`,
+      };
+    }
+  } catch {
+    // Non-Mach-O or otool unavailable
+  }
+  return { ok: true, reason: null };
 }
 
 /**
@@ -137,6 +168,11 @@ export function prepareStandaloneBundle(options = {}) {
   };
 
   if (!checkOnly) {
+    const linkage = checkSelfContainedNodeBinary(nodeBinaryPath, targetTriple);
+    if (!linkage.ok) {
+      throw new Error(linkage.reason);
+    }
+
     fs.mkdirSync(binariesDir, { recursive: true });
     fs.mkdirSync(resourcesDir, { recursive: true });
     fs.copyFileSync(nodeBinaryPath, sidecarDestPath);
@@ -144,8 +180,9 @@ export function prepareStandaloneBundle(options = {}) {
       fs.chmodSync(sidecarDestPath, 0o755);
     }
 
+    const hasWorkspace = fs.existsSync(path.join(repoRoot, "pnpm-workspace.yaml"));
     const stageDirs = [
-      ["packages/daemon/dist", "packages/daemon/dist"],
+      ...(hasWorkspace ? [] : [["packages/daemon/dist", "packages/daemon/dist"]]),
       ["packages/theia-ide/dist", "packages/theia-ide/dist"],
       ["packages/theia-ide/lib", "packages/theia-ide/lib"],
       ["packages/agent-harness/dist", "packages/agent-harness/dist"],
@@ -155,6 +192,17 @@ export function prepareStandaloneBundle(options = {}) {
       if (fs.existsSync(srcAbs)) {
         fs.cpSync(srcAbs, path.join(resourcesDir, dstRel), { recursive: true, force: true });
       }
+    }
+
+    // Deploy production node_modules alongside bundled daemon when staging a real workspace
+    if (hasWorkspace) {
+      const daemonBundleDir = path.join(resourcesDir, "daemon");
+      fs.rmSync(daemonBundleDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      execFileSync(
+        process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+        ["--filter", "@gaolda/daemon", "deploy", "--prod", "--legacy", daemonBundleDir],
+        { cwd: repoRoot, stdio: "inherit" },
+      );
     }
 
     fs.writeFileSync(manifestDestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
