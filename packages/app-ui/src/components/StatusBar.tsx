@@ -39,24 +39,35 @@ export function StatusBar({
       <div className="gaolda-statusbar-group">
         <button
           type="button"
-          className="gaolda-statusbar-btn"
+          className="gaolda-statusbar-btn gaolda-statusbar-item"
           onClick={() => onOpenSettings("rendimiento")}
         >
-          {ideLabel}
+          <span className={`gaolda-dot gaolda-dot--${ideStatus.state}`} aria-hidden="true" />
+          <span>{ideLabel}</span>
         </button>
         <span className="gaolda-statusbar-sep" aria-hidden="true">
           ·
         </span>
         <button
           type="button"
-          className="gaolda-statusbar-btn"
+          className="gaolda-statusbar-btn gaolda-statusbar-item"
           onClick={() => onOpenSettings("agentes")}
         >
-          {agentLabel}
+          <span className={`gaolda-dot gaolda-dot--${agentStatus.state}`} aria-hidden="true" />
+          <span>{agentLabel}</span>
         </button>
       </div>
 
       <div className="gaolda-statusbar-group">
+        <button
+          type="button"
+          className="gaolda-statusbar-btn"
+          title={messages.settings.categories.modelos}
+          onClick={() => onOpenSettings("modelos")}
+        >
+          API Keys
+        </button>
+
         <button
           type="button"
           className="gaolda-statusbar-btn"

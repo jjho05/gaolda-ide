@@ -160,13 +160,13 @@ export function TopBar({
           {activeProject !== null && onCloseFolder && (
             <button
               type="button"
-              className="gaolda-icon-btn"
+              className="gaolda-icon-btn gaolda-icon-btn--quiet"
               aria-label={messages.topbar.closeFolder}
               title={messages.topbar.closeFolder}
               onClick={onCloseFolder}
               disabled={busy}
             >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path
                   d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"
                   stroke="currentColor"
@@ -218,33 +218,21 @@ export function TopBar({
         {onOpenCursorOverlay && activeProject && (
           <button
             type="button"
-            className="gaolda-topbar-ghost-btn"
+            className="gaolda-topbar-kbd-btn"
+            aria-label={messages.m3.topbarQuickEditBtn}
+            title={messages.m3.topbarQuickEditBtn}
             onClick={onOpenCursorOverlay}
             disabled={busy}
           >
-            <span>{messages.m3.topbarQuickEditBtn}</span>
-          </button>
-        )}
-
-        {!settingsOpen && activeMode === "app" && onOpenModels && (
-          <button
-            type="button"
-            className="gaolda-topbar-ghost-btn"
-            onClick={onOpenModels}
-            disabled={busy}
-          >
-            <span>API Keys</span>
-          </button>
-        )}
-
-        {!settingsOpen && activeMode === "app" && onClearAgentSessions && (
-          <button
-            type="button"
-            className="gaolda-topbar-ghost-btn"
-            onClick={onClearAgentSessions}
-            disabled={busy}
-          >
-            <span>✕ Chats</span>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M9 1.75 3.75 9h4.25L7 14.25 12.25 7H8l1-5.25Z"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <kbd>⌘K</kbd>
           </button>
         )}
 
@@ -265,6 +253,48 @@ export function TopBar({
               />
             </svg>
             <span>{messages.agents.openInIde}</span>
+          </button>
+        )}
+
+        {!settingsOpen && activeMode === "app" && onOpenModels && (
+          <button
+            type="button"
+            className="gaolda-icon-btn"
+            aria-label="API Keys"
+            title={messages.settings.categories.modelos}
+            onClick={onOpenModels}
+            disabled={busy}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="5.5" cy="8" r="2.75" stroke="currentColor" strokeWidth="1.3" />
+              <path
+                d="M8.25 8h6M12 8v2.25M14 8v1.75"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        )}
+
+        {!settingsOpen && activeMode === "app" && onClearAgentSessions && (
+          <button
+            type="button"
+            className="gaolda-icon-btn"
+            aria-label="Clear saved chats"
+            title="Clear saved chats"
+            onClick={onClearAgentSessions}
+            disabled={busy}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M3 4.5h10M6 4.5V3.25A.75.75 0 0 1 6.75 2.5h2.5a.75.75 0 0 1 .75.75V4.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .93h3.8a1 1 0 0 0 1-.93l.6-8.2"
+                stroke="currentColor"
+                strokeWidth="1.25"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
         )}
 
@@ -322,6 +352,8 @@ export function TopBar({
               </svg>
             </button>
           )}
+
+        <span className="gaolda-topbar-divider" aria-hidden="true" />
 
         <button
           type="button"

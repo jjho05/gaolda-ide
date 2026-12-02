@@ -144,10 +144,13 @@ export function SettingsView({
     { id: "modelos", label: t.categories.modelos },
     { id: "agentes", label: t.categories.agentes },
     { id: "extensiones", label: t.categories.extensiones },
-    { id: "spec-graph", label: t.categories.specGraph },
-    { id: "browser-preview", label: t.categories.browserPreview },
     { id: "rendimiento", label: t.categories.rendimiento },
     { id: "privacidad", label: t.categories.privacidad },
+  ];
+
+  const toolCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
+    { id: "spec-graph", label: t.categories.specGraph },
+    { id: "browser-preview", label: t.categories.browserPreview },
   ];
 
   function getProfileTarget(profile: ResourceProfile): string {
@@ -305,6 +308,27 @@ export function SettingsView({
 
           <div className="gaolda-settings-group-label">{t.groups.gaoldaAi}</div>
           {gaoldaCategories.map((cat) => {
+            const active = !isSearching && activeSection === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                className={`gaolda-settings-nav-item ${active ? "gaolda-settings-nav-item--active" : ""}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => {
+                  setSearchQuery("");
+                  onSelectSection(cat.id);
+                }}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
+
+          <div className="gaolda-settings-group-label">
+            {locale === "es" ? "Herramientas" : "Tools"}
+          </div>
+          {toolCategories.map((cat) => {
             const active = !isSearching && activeSection === cat.id;
             return (
               <button

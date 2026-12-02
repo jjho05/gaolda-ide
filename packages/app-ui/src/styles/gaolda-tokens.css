@@ -245,6 +245,15 @@ textarea:focus-visible,
   border-color: var(--gaolda-border-subtle);
 }
 
+.gaolda-icon-btn--quiet {
+  opacity: 0.45;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.gaolda-icon-btn--quiet:hover {
+  opacity: 1;
+}
+
 /* Middle Workbench */
 .gaolda-workbench {
   display: grid;
@@ -2653,4 +2662,290 @@ textarea:focus-visible,
   border-radius: 8px;
   border: 1px solid var(--gaolda-accent);
   background: var(--gaolda-bg-chrome);
+}
+
+/* UX Polish: Right Tool Rail, Clean Dock Header, Compact TopBar & Embedded Browser */
+.gaolda-topbar-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background-color: var(--gaolda-border-subtle);
+  flex-shrink: 0;
+}
+
+.gaolda-topbar-kbd-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--gaolda-border-subtle);
+  background: var(--gaolda-bg-elevated);
+  color: var(--gaolda-text-secondary);
+  font-family: var(--gaolda-font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.gaolda-topbar-kbd-btn kbd {
+  font-family: var(--gaolda-font-mono);
+  font-size: 10.5px;
+  color: inherit;
+}
+
+.gaolda-topbar-kbd-btn:hover:not(:disabled) {
+  background-color: var(--gaolda-bg-hover);
+  color: var(--gaolda-text-primary);
+  border-color: var(--gaolda-border-strong);
+}
+
+.gaolda-ide-dock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--gaolda-border-subtle);
+  background-color: var(--gaolda-bg-chrome);
+  flex-shrink: 0;
+}
+
+.gaolda-ide-dock-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--gaolda-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gaolda-right-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 38px;
+  flex: 0 0 38px;
+  padding: 6px 0;
+  background-color: var(--gaolda-bg-chrome);
+  border-left: 1px solid var(--gaolda-border-subtle);
+  user-select: none;
+}
+
+.gaolda-right-rail-btn {
+  position: relative;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--gaolda-text-dim);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.gaolda-right-rail-btn:hover {
+  color: var(--gaolda-text-primary);
+  background-color: var(--gaolda-bg-hover);
+}
+
+.gaolda-right-rail-btn--active {
+  color: var(--gaolda-text-primary);
+}
+
+.gaolda-right-rail-btn--active::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background-color: var(--gaolda-accent);
+  border-radius: 2px 0 0 2px;
+}
+
+.gaolda-ide-dock-scroll--flush {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.gaolda-browser-dock {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+}
+
+.gaolda-browser-addressbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--gaolda-border-subtle);
+  background-color: var(--gaolda-bg-chrome);
+  flex-shrink: 0;
+}
+
+.gaolda-browser-url-input {
+  flex: 1 1 120px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--gaolda-border-subtle);
+  background-color: var(--gaolda-bg-input);
+  color: var(--gaolda-text-primary);
+  font-family: var(--gaolda-font-mono);
+  font-size: 11.5px;
+}
+
+.gaolda-browser-url-input:focus {
+  outline: none;
+  border-color: var(--gaolda-accent);
+}
+
+.gaolda-browser-viewport-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border-radius: 5px;
+  border: 1px solid var(--gaolda-border-subtle);
+  background: var(--gaolda-bg-input);
+  flex-shrink: 0;
+}
+
+.gaolda-browser-ports-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--gaolda-border-subtle);
+  background-color: var(--gaolda-bg-canvas);
+  font-size: 11px;
+  color: var(--gaolda-text-muted);
+  flex-shrink: 0;
+}
+
+.gaolda-browser-ports-label {
+  font-weight: 500;
+}
+
+.gaolda-port-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--gaolda-border-subtle);
+  background: var(--gaolda-bg-elevated);
+  color: var(--gaolda-text-primary);
+  font-family: var(--gaolda-font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.gaolda-port-chip:hover:not(:disabled) {
+  border-color: var(--gaolda-accent);
+  background: var(--gaolda-bg-hover);
+}
+
+.gaolda-browser-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 24px 16px;
+  color: var(--gaolda-text-secondary);
+}
+
+.gaolda-live-preview-shell--dock {
+  flex: 1;
+  min-height: 260px;
+  border: 0;
+  border-radius: 0;
+}
+
+.gaolda-live-preview-stage--dock {
+  flex: 1;
+  height: 100%;
+  min-height: 260px;
+}
+
+.gaolda-browser-devtools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--gaolda-border-subtle);
+  background: var(--gaolda-bg-chrome);
+  flex-shrink: 0;
+}
+
+.gaolda-browser-devtools-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gaolda-spec-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gaolda-spec-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gaolda-tab[data-active="true"] {
+  background-color: var(--gaolda-bg-active);
+  color: var(--gaolda-text-primary);
+  border-color: var(--gaolda-border-strong);
+  font-weight: 600;
+}
+
+.gaolda-spec-card-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--gaolda-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.gaolda-spec-card-trigger .gaolda-dot {
+  margin-top: 5px;
+}
+
+.gaolda-spec-card-trigger:hover strong {
+  color: var(--gaolda-accent);
 }

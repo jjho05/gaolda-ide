@@ -110,6 +110,7 @@ function computeDagLayout(snapshot: SpecGraphSnapshot | null): {
 export interface SpecGraphViewProps {
   client: DaemonClient;
   activeProject: Project | null;
+  compact?: boolean;
   messages: Messages;
 }
 
@@ -123,12 +124,18 @@ const ALL_STATUSES: readonly SpecNodeStatus[] = [
   "blocked",
 ];
 
-export function SpecGraphView({ client, activeProject, messages }: SpecGraphViewProps) {
+export function SpecGraphView({
+  client,
+  activeProject,
+  compact = false,
+  messages,
+}: SpecGraphViewProps) {
   const [snapshot, setSnapshot] = useState<SpecGraphSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [showCreateForm, setShowCreateForm] = useState(false);
   const [newId, setNewId] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [newDeps, setNewDeps] = useState("");
@@ -285,6 +292,7 @@ export function SpecGraphView({ client, activeProject, messages }: SpecGraphView
       setNewId("");
       setNewTitle("");
       setNewDeps("");
+      setShowCreateForm(false);
       setNotice(`${t.createdPrefix} ${id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -338,26 +346,48 @@ export function SpecGraphView({ client, activeProject, messages }: SpecGraphView
   const hasCycles = (snapshot?.cyclePaths.length ?? 0) > 0;
 
   return (
-    <section className="gaolda-settings-section" aria-label={t.heading}>
-      <div className="gaolda-m4-header-row">
-        <div>
-          <h2 className="gaolda-section-heading">{t.heading}</h2>
-          <p className="gaolda-setting-desc">{t.desc}</p>
+    <section
+      className={compact ? "gaolda-spec-dock" : "gaolda-settings-section"}
+      aria-label={t.heading}
+    >
+      {!compact && (
+        <div className="gaolda-m4-header-row">
+          <div>
+            <h2 className="gaolda-section-heading">{t.heading}</h2>
+            <p className="gaolda-setting-desc">{t.desc}</p>
+          </div>
         </div>
-        <div className="gaolda-segmented-row">
+      )}
+
+      <div className="gaolda-spec-toolbar">
+        <div className="gaolda-tablist">
           <button
             type="button"
-            className={`gaolda-btn gaolda-btn--compact ${mode === "navigator" ? "gaolda-btn--primary" : ""}`}
+            className="gaolda-tab"
+            aria-pressed={mode === "navigator"}
+            data-active={mode === "navigator" ? "true" : "false"}
             onClick={() => void handleModeChange("navigator")}
           >
             {t.navigatorModeBtn}
           </button>
           <button
             type="button"
-            className={`gaolda-btn gaolda-btn--compact ${mode === "dag" ? "gaolda-btn--primary" : ""}`}
+            className="gaolda-tab"
+            aria-pressed={mode === "dag"}
+            data-active={mode === "dag" ? "true" : "false"}
             onClick={() => void handleModeChange("dag")}
           >
             {t.dagModeBtn}
+          </button>
+        </div>
+
+        <div className="gaolda-actions">
+          <button
+            type="button"
+            className="gaolda-btn gaolda-btn--compact"
+            onClick={() => setShowCreateForm((prev) => !prev)}
+          >
+            {showCreateForm ? "×" : `+ ${t.createNodeBtn}`}
           </button>
           <button
             type="button"
@@ -370,17 +400,14 @@ export function SpecGraphView({ client, activeProject, messages }: SpecGraphView
         </div>
       </div>
 
-      {snapshot && (
+      {snapshot && snapshot.nodes.length > 0 && (
         <div className="gaolda-m4-meta-bar">
-          <span className="gaolda-badge">
-            {t.workersLabel}: {snapshot.activeWorkers}/{snapshot.maxParallelWorkers}
-          </span>
           <span className="gaolda-badge">
             {snapshot.nodes.length} {t.nodesLabel} · {snapshot.edges.length} {t.edgesLabel}
           </span>
-          {snapshot.topologicalOrder.length > 0 && (
-            <span className="gaolda-mono-inline">{snapshot.topologicalOrder.join(" → ")}</span>
-          )}
+          <span className="gaolda-badge">
+            {t.workersLabel}: {snapshot.activeWorkers}/{snapshot.maxParallelWorkers}
+          </span>
         </div>
       )}
 
@@ -397,47 +424,58 @@ export function SpecGraphView({ client, activeProject, messages }: SpecGraphView
       )}
       {notice && <output className="gaolda-onboarding-result">{notice}</output>}
 
-      <form className="gaolda-m4-create-form" onSubmit={(e) => void handleCreateSpec(e)}>
-        <input
-          type="text"
-          className="gaolda-input"
-          aria-label={t.nodeIdLabel}
-          placeholder={t.nodeIdPlaceholder}
-          value={newId}
-          onChange={(e) => setNewId(e.target.value)}
-        />
-        <input
-          type="text"
-          className="gaolda-input"
-          aria-label={t.nodeTitleLabel}
-          placeholder={t.nodeTitlePlaceholder}
-          value={newTitle}
-          onChange={(e) => setNewTitle(e.target.value)}
-        />
-        <input
-          type="text"
-          className="gaolda-input"
-          aria-label={t.dependsOnLabel}
-          placeholder={t.dependsOnPlaceholder}
-          value={newDeps}
-          onChange={(e) => setNewDeps(e.target.value)}
-        />
-        <button type="submit" className="gaolda-btn gaolda-btn--compact gaolda-btn--primary">
-          {t.createNodeBtn}
-        </button>
-      </form>
+      {showCreateForm && (
+        <form className="gaolda-m4-create-form" onSubmit={(e) => void handleCreateSpec(e)}>
+          <input
+            type="text"
+            className="gaolda-input"
+            aria-label={t.nodeIdLabel}
+            placeholder={t.nodeIdPlaceholder}
+            value={newId}
+            onChange={(e) => setNewId(e.target.value)}
+          />
+          <input
+            type="text"
+            className="gaolda-input"
+            aria-label={t.nodeTitleLabel}
+            placeholder={t.nodeTitlePlaceholder}
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+          />
+          <input
+            type="text"
+            className="gaolda-input"
+            aria-label={t.dependsOnLabel}
+            placeholder={t.dependsOnPlaceholder}
+            value={newDeps}
+            onChange={(e) => setNewDeps(e.target.value)}
+          />
+          <button type="submit" className="gaolda-btn gaolda-btn--compact gaolda-btn--primary">
+            {t.createNodeBtn}
+          </button>
+        </form>
+      )}
 
       {snapshot && snapshot.nodes.length === 0 ? (
         <div className="gaolda-spec-empty-box">
           <p className="gaolda-setting-desc">{t.emptySpecs}</p>
-          <button
-            type="button"
-            className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-            disabled={loading}
-            onClick={() => void handleSeedStarterPlan()}
-          >
-            + Starter Plan (3 specs)
-          </button>
+          <div className="gaolda-actions">
+            <button
+              type="button"
+              className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+              disabled={loading}
+              onClick={() => void handleSeedStarterPlan()}
+            >
+              + Starter Plan (3 specs)
+            </button>
+            <button
+              type="button"
+              className="gaolda-btn gaolda-btn--compact"
+              onClick={() => setShowCreateForm(true)}
+            >
+              + {t.createNodeBtn}
+            </button>
+          </div>
         </div>
       ) : (
         <>
@@ -610,10 +648,21 @@ export function SpecGraphView({ client, activeProject, messages }: SpecGraphView
                 className={`gaolda-m4-node-card ${node.inCycle ? "gaolda-m4-node-card--cycle" : ""} ${selectedNodeId === node.id ? "gaolda-m4-node-card--selected" : ""}`}
               >
                 <div className="gaolda-m4-node-top">
-                  <div>
-                    <strong>{node.title}</strong>
-                    <div className="gaolda-mono-inline">{node.id}</div>
-                  </div>
+                  <button
+                    type="button"
+                    className="gaolda-spec-card-trigger"
+                    onClick={() => setSelectedNodeId((prev) => (prev === node.id ? null : node.id))}
+                  >
+                    <span
+                      className="gaolda-dot"
+                      style={{ backgroundColor: STATUS_COLORS[node.status] }}
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <strong>{node.title}</strong>
+                      <div className="gaolda-mono-inline">{node.id}</div>
+                    </div>
+                  </button>
                   <select
                     aria-label={`${t.statusLabel} ${node.id}`}
                     className="gaolda-select"

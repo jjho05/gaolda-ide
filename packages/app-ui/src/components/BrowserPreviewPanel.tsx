@@ -13,6 +13,7 @@ import type { DaemonClient } from "../services/daemonClient.js";
 export interface BrowserPreviewPanelProps {
   client: DaemonClient;
   offlineMode: boolean;
+  compact?: boolean;
   messages: Messages;
 }
 
@@ -30,7 +31,12 @@ function isLoopbackHttpUrl(raw: string): boolean {
   }
 }
 
-export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPreviewPanelProps) {
+export function BrowserPreviewPanel({
+  client,
+  offlineMode,
+  compact = false,
+  messages,
+}: BrowserPreviewPanelProps) {
   const [candidates, setCandidates] = useState<BrowserCandidate[]>([]);
   const [status, setStatus] = useState<BrowserPreviewStatus | null>(null);
   const [ports, setPorts] = useState<number[]>([]);
@@ -38,6 +44,7 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
   const [liveUrl, setLiveUrl] = useState<string | null>(null);
   const [liveReloadKey, setLiveReloadKey] = useState(0);
   const [viewportMode, setViewportMode] = useState<ViewportMode>("desktop");
+  const [devtoolsOpen, setDevtoolsOpen] = useState(!compact);
   const [screenshot, setScreenshot] = useState<BrowserScreenshot | null>(null);
   const [domSnapshot, setDomSnapshot] = useState<BrowserDomSnapshot | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<BrowserConsoleEntry[]>([]);
@@ -155,13 +162,6 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
     }
   }
 
-  async function handleSubmitUrl(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    const trimmed = urlInput.trim();
-    if (!trimmed) return;
-    await handleLaunchOrNavigate(trimmed);
-  }
-
   async function handleCaptureScreenshot(): Promise<void> {
     setBusy(true);
     setError(null);
@@ -206,46 +206,144 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
   const isRunning = status?.state === "running";
   const availableBrowsers = candidates.filter((c) => c.available);
 
+  function handleAddressSubmit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const trimmed = urlInput.trim();
+    if (!trimmed) return;
+    if (compact && !isRunning) {
+      openLiveIframe(trimmed);
+      return;
+    }
+    void handleLaunchOrNavigate(trimmed);
+  }
+
   return (
-    <section className="gaolda-settings-section" aria-label={t.heading}>
-      <div className="gaolda-m4-header-row">
-        <div>
-          <h2 className="gaolda-section-heading">{t.heading}</h2>
-          <p className="gaolda-setting-desc">{t.desc}</p>
-        </div>
-        <div className="gaolda-segmented-row">
-          <span className={`gaolda-badge ${isRunning ? "gaolda-badge--ready" : ""}`}>
-            {isRunning ? `${status.browserName ?? "Browser"} · CDP` : t.stoppedBadge}
-          </span>
-          {offlineMode && <span className="gaolda-badge">{t.offlineLoopbackNote}</span>}
-        </div>
-      </div>
-
-      <div className="gaolda-m4-meta-bar">
-        <span>{t.detectedBrowsersLabel}:</span>
-        {availableBrowsers.length > 0 ? (
-          availableBrowsers.map((b) => (
-            <span key={b.id} className="gaolda-badge gaolda-badge--ready">
-              {b.name}
+    <section
+      className={compact ? "gaolda-browser-dock" : "gaolda-settings-section"}
+      aria-label={t.heading}
+    >
+      {!compact && (
+        <div className="gaolda-m4-header-row">
+          <div>
+            <h2 className="gaolda-section-heading">{t.heading}</h2>
+            <p className="gaolda-setting-desc">{t.desc}</p>
+          </div>
+          <div className="gaolda-segmented-row">
+            <span className={`gaolda-badge ${isRunning ? "gaolda-badge--ready" : ""}`}>
+              {isRunning ? `${status.browserName ?? "Browser"} · CDP` : t.stoppedBadge}
             </span>
-          ))
-        ) : (
-          <span className="gaolda-setting-desc">{t.noBrowsersFound}</span>
-        )}
-      </div>
+            {offlineMode && <span className="gaolda-badge">{t.offlineLoopbackNote}</span>}
+          </div>
+        </div>
+      )}
 
-      <div className="gaolda-m4-meta-bar">
-        <span>{t.localPortsLabel}:</span>
+      <form className="gaolda-browser-addressbar" onSubmit={handleAddressSubmit}>
+        <button
+          type="button"
+          className="gaolda-icon-btn"
+          aria-label="Reload preview"
+          title="Reload"
+          disabled={!liveUrl}
+          onClick={() => setLiveReloadKey((k) => k + 1)}
+        >
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M13 8a5 5 0 1 1-1.3-3.35M13 3.25v2.5h-2.5"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+
+        <input
+          type="text"
+          className="gaolda-browser-url-input"
+          aria-label={t.urlInputLabel}
+          value={urlInput}
+          onChange={(e) => setUrlInput(e.target.value)}
+          placeholder="http://127.0.0.1:5173/"
+        />
+
+        <button
+          type="button"
+          className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+          disabled={busy || !urlInput.trim()}
+          onClick={() => openLiveIframe(urlInput)}
+        >
+          Live
+        </button>
+
+        <div className="gaolda-browser-viewport-toggle">
+          <button
+            type="button"
+            className={`gaolda-icon-btn ${viewportMode === "desktop" ? "gaolda-icon-btn--active" : ""}`}
+            aria-label="Desktop"
+            title="Desktop"
+            onClick={() => setViewportMode("desktop")}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect
+                x="2"
+                y="3"
+                width="12"
+                height="8"
+                rx="1.2"
+                stroke="currentColor"
+                strokeWidth="1.25"
+              />
+              <path
+                d="M5.5 13.25h5M8 11v2.25"
+                stroke="currentColor"
+                strokeWidth="1.25"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`gaolda-icon-btn ${viewportMode === "mobile" ? "gaolda-icon-btn--active" : ""}`}
+            aria-label="390px"
+            title="Mobile 390px"
+            onClick={() => setViewportMode("mobile")}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect
+                x="4.5"
+                y="2"
+                width="7"
+                height="12"
+                rx="1.4"
+                stroke="currentColor"
+                strokeWidth="1.25"
+              />
+              <circle cx="8" cy="11.75" r="0.65" fill="currentColor" />
+            </svg>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className={`gaolda-btn gaolda-btn--compact ${devtoolsOpen ? "gaolda-btn--primary" : ""}`}
+          onClick={() => setDevtoolsOpen((prev) => !prev)}
+        >
+          {isRunning ? "● CDP" : "DevTools"}
+        </button>
+      </form>
+
+      <div className="gaolda-browser-ports-bar">
+        <span className="gaolda-browser-ports-label">{t.localPortsLabel}:</span>
         {ports.length > 0 ? (
           ports.map((port) => (
             <button
               key={port}
               type="button"
-              className="gaolda-btn gaolda-btn--compact"
+              className="gaolda-port-chip"
               onClick={() => openLiveIframe(`http://127.0.0.1:${port}/`)}
               disabled={busy}
             >
-              localhost:{port}
+              <span className="gaolda-dot gaolda-dot--ready" aria-hidden="true" />:{port}
             </button>
           ))
         ) : (
@@ -259,53 +357,8 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
         >
           {t.scanPortsBtn}
         </button>
+        {offlineMode && <span className="gaolda-badge">{t.offlineLoopbackNote}</span>}
       </div>
-
-      <form className="gaolda-m4-url-bar" onSubmit={(e) => void handleSubmitUrl(e)}>
-        <input
-          type="text"
-          className="gaolda-input"
-          aria-label={t.urlInputLabel}
-          value={urlInput}
-          onChange={(e) => setUrlInput(e.target.value)}
-          placeholder="http://127.0.0.1:5173/"
-        />
-        <button
-          type="button"
-          className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-          disabled={busy || !urlInput.trim()}
-          onClick={() => openLiveIframe(urlInput)}
-        >
-          Live
-        </button>
-        <button type="submit" className="gaolda-btn gaolda-btn--compact" disabled={busy}>
-          {isRunning ? t.navigateBtn : t.launchBtn}
-        </button>
-        <button
-          type="button"
-          className="gaolda-btn gaolda-btn--compact"
-          disabled={!isRunning || busy}
-          onClick={() => void handleCaptureScreenshot()}
-        >
-          {t.screenshotBtn}
-        </button>
-        <button
-          type="button"
-          className="gaolda-btn gaolda-btn--compact"
-          disabled={!isRunning || busy}
-          onClick={() => void handleCaptureDom()}
-        >
-          {t.domBtn}
-        </button>
-        <button
-          type="button"
-          className="gaolda-btn gaolda-btn--compact gaolda-btn--danger"
-          disabled={!isRunning || busy}
-          onClick={() => void handleStop()}
-        >
-          {t.stopBtn}
-        </button>
-      </form>
 
       {error && (
         <div className="gaolda-banner-error" role="alert">
@@ -313,43 +366,13 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
         </div>
       )}
 
-      {liveUrl && (
-        <div className="gaolda-live-preview-shell" data-testid="live-preview-shell">
-          <div className="gaolda-live-preview-bar">
-            <span className="gaolda-mono-inline">{liveUrl}</span>
-            <div className="gaolda-actions">
-              <button
-                type="button"
-                className="gaolda-btn gaolda-btn--compact"
-                onClick={() => setLiveReloadKey((k) => k + 1)}
-              >
-                ↻
-              </button>
-              <button
-                type="button"
-                className={`gaolda-btn gaolda-btn--compact ${viewportMode === "desktop" ? "gaolda-btn--primary" : ""}`}
-                onClick={() => setViewportMode("desktop")}
-              >
-                Desktop
-              </button>
-              <button
-                type="button"
-                className={`gaolda-btn gaolda-btn--compact ${viewportMode === "mobile" ? "gaolda-btn--primary" : ""}`}
-                onClick={() => setViewportMode("mobile")}
-              >
-                390px
-              </button>
-              <button
-                type="button"
-                className="gaolda-btn gaolda-btn--compact"
-                onClick={() => setLiveUrl(null)}
-              >
-                ×
-              </button>
-            </div>
-          </div>
+      {liveUrl ? (
+        <div
+          className={`gaolda-live-preview-shell ${compact ? "gaolda-live-preview-shell--dock" : ""}`}
+          data-testid="live-preview-shell"
+        >
           <div
-            className={`gaolda-live-preview-stage ${viewportMode === "mobile" ? "gaolda-live-preview-stage--mobile" : ""}`}
+            className={`gaolda-live-preview-stage ${viewportMode === "mobile" ? "gaolda-live-preview-stage--mobile" : ""} ${compact ? "gaolda-live-preview-stage--dock" : ""}`}
           >
             <iframe
               key={`${liveUrl}-${liveReloadKey}`}
@@ -359,80 +382,185 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
             />
           </div>
         </div>
+      ) : (
+        compact && (
+          <div className="gaolda-browser-empty">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle
+                cx="12"
+                cy="12"
+                r="9"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                opacity="0.55"
+              />
+              <ellipse
+                cx="12"
+                cy="12"
+                rx="4"
+                ry="9"
+                stroke="currentColor"
+                strokeWidth="1.25"
+                opacity="0.55"
+              />
+              <path
+                d="M3.5 9h17M3.5 15h17"
+                stroke="currentColor"
+                strokeWidth="1.25"
+                opacity="0.55"
+              />
+            </svg>
+            <p className="gaolda-setting-desc">{t.desc}</p>
+            <div className="gaolda-actions">
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                onClick={() => openLiveIframe(urlInput)}
+                disabled={busy || !urlInput.trim()}
+              >
+                Live · {urlInput.replace(/^https?:\/\//, "")}
+              </button>
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact"
+                onClick={() => {
+                  setDevtoolsOpen(true);
+                  void handleLaunchOrNavigate(urlInput);
+                }}
+                disabled={busy}
+              >
+                {t.launchBtn}
+              </button>
+            </div>
+          </div>
+        )
       )}
 
-      {screenshot && (
-        <div className="gaolda-m4-screenshot-box">
-          <img
-            src={`data:${screenshot.mimeType};base64,${screenshot.base64Data}`}
-            alt={screenshot.url}
-            className="gaolda-m4-screenshot-img"
-          />
+      {devtoolsOpen && (
+        <div className="gaolda-browser-devtools">
+          <div className="gaolda-browser-devtools-bar">
+            <div className="gaolda-actions">
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact"
+                disabled={busy}
+                onClick={() => void handleLaunchOrNavigate(urlInput)}
+              >
+                {isRunning ? t.navigateBtn : t.launchBtn}
+              </button>
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact"
+                disabled={!isRunning || busy}
+                onClick={() => void handleCaptureScreenshot()}
+              >
+                {t.screenshotBtn}
+              </button>
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact"
+                disabled={!isRunning || busy}
+                onClick={() => void handleCaptureDom()}
+              >
+                {t.domBtn}
+              </button>
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact gaolda-btn--danger"
+                disabled={!isRunning || busy}
+                onClick={() => void handleStop()}
+              >
+                {t.stopBtn}
+              </button>
+            </div>
+
+            <div className="gaolda-m4-meta-bar">
+              {availableBrowsers.length > 0 ? (
+                availableBrowsers.map((b) => (
+                  <span key={b.id} className="gaolda-badge gaolda-badge--ready">
+                    {b.name}
+                  </span>
+                ))
+              ) : (
+                <span className="gaolda-setting-desc">{t.noBrowsersFound}</span>
+              )}
+            </div>
+          </div>
+
+          {screenshot && (
+            <div className="gaolda-m4-screenshot-box">
+              <img
+                src={`data:${screenshot.mimeType};base64,${screenshot.base64Data}`}
+                alt={screenshot.url}
+                className="gaolda-m4-screenshot-img"
+              />
+            </div>
+          )}
+
+          <div className="gaolda-segmented-row" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "console"}
+              className={`gaolda-btn gaolda-btn--compact ${activeTab === "console" ? "gaolda-btn--primary" : ""}`}
+              onClick={() => setActiveTab("console")}
+            >
+              {t.consoleTab} ({consoleLogs.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "network"}
+              className={`gaolda-btn gaolda-btn--compact ${activeTab === "network" ? "gaolda-btn--primary" : ""}`}
+              onClick={() => setActiveTab("network")}
+            >
+              {t.networkTab} ({networkLogs.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "dom"}
+              className={`gaolda-btn gaolda-btn--compact ${activeTab === "dom" ? "gaolda-btn--primary" : ""}`}
+              onClick={() => setActiveTab("dom")}
+            >
+              {t.domTab}
+            </button>
+          </div>
+
+          <div className="gaolda-m4-inspector-box">
+            {activeTab === "console" &&
+              (consoleLogs.length === 0 ? (
+                <p className="gaolda-setting-desc">{t.emptyConsole}</p>
+              ) : (
+                consoleLogs.map((entry, idx) => (
+                  <div key={`${entry.timestamp}-${idx}`} className="gaolda-mono-inline">
+                    [{entry.level}] {entry.text}
+                  </div>
+                ))
+              ))}
+            {activeTab === "network" &&
+              (networkLogs.length === 0 ? (
+                <p className="gaolda-setting-desc">{t.emptyNetwork}</p>
+              ) : (
+                networkLogs.map((entry) => (
+                  <div key={entry.requestId} className="gaolda-mono-inline">
+                    {entry.method} {entry.status ?? "…"} {entry.url}
+                  </div>
+                ))
+              ))}
+            {activeTab === "dom" &&
+              (domSnapshot ? (
+                <div>
+                  <strong>{domSnapshot.title || domSnapshot.url}</strong> (
+                  {domSnapshot.elementCount} elements)
+                  <p className="gaolda-setting-desc">{domSnapshot.textExcerpt}</p>
+                </div>
+              ) : (
+                <p className="gaolda-setting-desc">{t.emptyDom}</p>
+              ))}
+          </div>
         </div>
       )}
-
-      <div className="gaolda-segmented-row" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "console"}
-          className={`gaolda-btn gaolda-btn--compact ${activeTab === "console" ? "gaolda-btn--primary" : ""}`}
-          onClick={() => setActiveTab("console")}
-        >
-          {t.consoleTab} ({consoleLogs.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "network"}
-          className={`gaolda-btn gaolda-btn--compact ${activeTab === "network" ? "gaolda-btn--primary" : ""}`}
-          onClick={() => setActiveTab("network")}
-        >
-          {t.networkTab} ({networkLogs.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "dom"}
-          className={`gaolda-btn gaolda-btn--compact ${activeTab === "dom" ? "gaolda-btn--primary" : ""}`}
-          onClick={() => setActiveTab("dom")}
-        >
-          {t.domTab}
-        </button>
-      </div>
-
-      <div className="gaolda-m4-inspector-box">
-        {activeTab === "console" &&
-          (consoleLogs.length === 0 ? (
-            <p className="gaolda-setting-desc">{t.emptyConsole}</p>
-          ) : (
-            consoleLogs.map((entry, idx) => (
-              <div key={`${entry.timestamp}-${idx}`} className="gaolda-mono-inline">
-                [{entry.level}] {entry.text}
-              </div>
-            ))
-          ))}
-        {activeTab === "network" &&
-          (networkLogs.length === 0 ? (
-            <p className="gaolda-setting-desc">{t.emptyNetwork}</p>
-          ) : (
-            networkLogs.map((entry) => (
-              <div key={entry.requestId} className="gaolda-mono-inline">
-                {entry.method} {entry.status ?? "…"} {entry.url}
-              </div>
-            ))
-          ))}
-        {activeTab === "dom" &&
-          (domSnapshot ? (
-            <div>
-              <strong>{domSnapshot.title || domSnapshot.url}</strong> ({domSnapshot.elementCount}{" "}
-              elements)
-              <p className="gaolda-setting-desc">{domSnapshot.textExcerpt}</p>
-            </div>
-          ) : (
-            <p className="gaolda-setting-desc">{t.emptyDom}</p>
-          ))}
-      </div>
     </section>
   );
 }

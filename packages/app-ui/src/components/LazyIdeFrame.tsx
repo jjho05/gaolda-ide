@@ -98,6 +98,8 @@ export interface LazyIdeFrameProps {
   ideStatus: IdeHostStatus;
   agentStatus?: AgentHostStatus;
   agentPanelOpen?: boolean;
+  onToggleAgentPanel?: () => void;
+  onOpenAgentPanel?: () => void;
   dockTab?: IdeDockTab;
   onSelectDockTab?: (tab: IdeDockTab) => void;
   onPromotedWorktreeToIde?: (ideStatus: IdeHostStatus) => void;
@@ -125,6 +127,8 @@ export function LazyIdeFrame({
   ideStatus,
   agentStatus,
   agentPanelOpen = true,
+  onToggleAgentPanel,
+  onOpenAgentPanel,
   dockTab: controlledDockTab,
   onSelectDockTab,
   onPromotedWorktreeToIde,
@@ -643,6 +647,33 @@ export function LazyIdeFrame({
     const dockAgentReady =
       agentStatus?.state === "ready" && agentStatus.url !== null && !agentDockEnsuring;
 
+    const dockMeta: Record<IdeDockTab, { label: string; shortTitle: string }> = {
+      agents: { label: messages.topbar.agentsTab, shortTitle: messages.topbar.agentsTab },
+      preview: {
+        label: messages.settings.categories.browserPreview,
+        shortTitle: messages.settings.categories.browserPreview,
+      },
+      specs: {
+        label: messages.settings.categories.specGraph,
+        shortTitle: messages.settings.categories.specGraph,
+      },
+      worktrees: {
+        label: messages.agents.worktreeLabel,
+        shortTitle: messages.agents.worktreeLabel,
+      },
+    };
+
+    const handleRailTabClick = (tabId: IdeDockTab) => {
+      if (agentPanelOpen && activeDockTab === tabId) {
+        onToggleAgentPanel?.();
+        return;
+      }
+      setActiveDockTab(tabId);
+      if (!agentPanelOpen) {
+        onOpenAgentPanel?.();
+      }
+    };
+
     return (
       <section className="gaolda-ide-shell" aria-label={t.workspaceLabel}>
         {(hibernateError || errorMessage) && (
@@ -682,41 +713,45 @@ export function LazyIdeFrame({
                 style={{ flexBasis: `${dockWidth}px`, width: `${dockWidth}px` }}
               >
                 {client && (
-                  <div className="gaolda-ide-dock-bar">
-                    <div className="gaolda-ide-dock-tabs" role="tablist" aria-label="Dock views">
-                      {(
-                        [
-                          ["agents", messages.topbar.agentsTab],
-                          ["preview", messages.settings.categories.browserPreview],
-                          ["specs", messages.settings.categories.specGraph],
-                          ["worktrees", messages.agents.worktreeLabel],
-                        ] as const
-                      ).map(([tabId, label]) => (
-                        <button
-                          key={tabId}
-                          type="button"
-                          role="tab"
-                          aria-selected={activeDockTab === tabId}
-                          className={`gaolda-ide-dock-tab ${activeDockTab === tabId ? "gaolda-ide-dock-tab--active" : ""}`}
-                          onClick={() => setActiveDockTab(tabId)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
+                  <div className="gaolda-ide-dock-header">
+                    <span className="gaolda-ide-dock-title">
+                      {dockMeta[activeDockTab].shortTitle}
+                    </span>
                     <div className="gaolda-ide-dock-quick-actions">
                       <button
                         type="button"
-                        className="gaolda-ide-dock-tab"
+                        className="gaolda-icon-btn"
+                        aria-label="API Keys"
                         title={messages.settings.categories.modelos}
                         onClick={() => onOpenSettings("modelos")}
                       >
-                        API Keys
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                        >
+                          <circle
+                            cx="5.5"
+                            cy="8"
+                            r="2.75"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                          />
+                          <path
+                            d="M8.25 8h6M12 8v2.25M14 8v1.75"
+                            stroke="currentColor"
+                            strokeWidth="1.3"
+                            strokeLinecap="round"
+                          />
+                        </svg>
                       </button>
                       {activeDockTab === "agents" && onClearAgentSessions && (
                         <button
                           type="button"
-                          className="gaolda-ide-dock-tab"
+                          className="gaolda-icon-btn"
+                          aria-label="Clear saved chats"
                           title="Clear saved chats"
                           disabled={busy || agentDockEnsuring}
                           onClick={() => {
@@ -728,7 +763,45 @@ export function LazyIdeFrame({
                             });
                           }}
                         >
-                          ✕ Chats
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M3 4.5h10M6 4.5V3.25A.75.75 0 0 1 6.75 2.5h2.5a.75.75 0 0 1 .75.75V4.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .93h3.8a1 1 0 0 0 1-.93l.6-8.2"
+                              stroke="currentColor"
+                              strokeWidth="1.25"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </button>
+                      )}
+                      {onToggleAgentPanel && (
+                        <button
+                          type="button"
+                          className="gaolda-icon-btn"
+                          aria-label={messages.topbar.toggleAgentPanel}
+                          title={`${messages.topbar.toggleAgentPanel} (⌘L)`}
+                          onClick={onToggleAgentPanel}
+                        >
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"
+                              stroke="currentColor"
+                              strokeWidth="1.35"
+                              strokeLinecap="round"
+                            />
+                          </svg>
                         </button>
                       )}
                     </div>
@@ -808,10 +881,11 @@ export function LazyIdeFrame({
                       </div>
                     )
                   ) : activeDockTab === "preview" ? (
-                    <div className="gaolda-ide-dock-scroll">
+                    <div className="gaolda-ide-dock-scroll gaolda-ide-dock-scroll--flush">
                       <BrowserPreviewPanel
                         client={client}
                         offlineMode={offlineMode}
+                        compact
                         messages={messages}
                       />
                     </div>
@@ -820,6 +894,7 @@ export function LazyIdeFrame({
                       <SpecGraphView
                         client={client}
                         activeProject={activeProject}
+                        compact
                         messages={messages}
                       />
                     </div>
@@ -840,6 +915,125 @@ export function LazyIdeFrame({
                 </div>
               </aside>
             </>
+          )}
+          {client && agentStatus !== undefined && (
+            <nav
+              className="gaolda-right-rail"
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label="Dock views"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={agentPanelOpen && activeDockTab === "agents"}
+                aria-label={dockMeta.agents.label}
+                title={`${dockMeta.agents.label} (⌘L)`}
+                className={`gaolda-right-rail-btn ${agentPanelOpen && activeDockTab === "agents" ? "gaolda-right-rail-btn--active" : ""}`}
+                onClick={() => handleRailTabClick("agents")}
+              >
+                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path
+                    d="M3.5 4.75A1.75 1.75 0 0 1 5.25 3h9.5a1.75 1.75 0 0 1 1.75 1.75v6.5A1.75 1.75 0 0 1 14.75 13H8.5l-3.75 3.25V13H5.25a1.75 1.75 0 0 1-1.75-1.75v-6.5Z"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="7.5" cy="8" r="0.9" fill="currentColor" />
+                  <circle cx="10" cy="8" r="0.9" fill="currentColor" />
+                  <circle cx="12.5" cy="8" r="0.9" fill="currentColor" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={agentPanelOpen && activeDockTab === "preview"}
+                aria-label={dockMeta.preview.label}
+                title={dockMeta.preview.label}
+                className={`gaolda-right-rail-btn ${agentPanelOpen && activeDockTab === "preview" ? "gaolda-right-rail-btn--active" : ""}`}
+                onClick={() => handleRailTabClick("preview")}
+              >
+                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="10" cy="10" r="6.75" stroke="currentColor" strokeWidth="1.4" />
+                  <ellipse
+                    cx="10"
+                    cy="10"
+                    rx="3"
+                    ry="6.75"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                  />
+                  <path d="M3.6 7.75h12.8M3.6 12.25h12.8" stroke="currentColor" strokeWidth="1.3" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={agentPanelOpen && activeDockTab === "specs"}
+                aria-label={dockMeta.specs.label}
+                title={dockMeta.specs.label}
+                className={`gaolda-right-rail-btn ${agentPanelOpen && activeDockTab === "specs" ? "gaolda-right-rail-btn--active" : ""}`}
+                onClick={() => handleRailTabClick("specs")}
+              >
+                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <rect
+                    x="2.75"
+                    y="7.5"
+                    width="4.5"
+                    height="5"
+                    rx="1.1"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  <rect
+                    x="12.75"
+                    y="3.25"
+                    width="4.5"
+                    height="4.5"
+                    rx="1.1"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  <rect
+                    x="12.75"
+                    y="12.25"
+                    width="4.5"
+                    height="4.5"
+                    rx="1.1"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  <path
+                    d="M7.25 10h2.5m0 0v-4.5h3m-3 4.5v4.5h3"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={agentPanelOpen && activeDockTab === "worktrees"}
+                aria-label={dockMeta.worktrees.label}
+                title={dockMeta.worktrees.label}
+                className={`gaolda-right-rail-btn ${agentPanelOpen && activeDockTab === "worktrees" ? "gaolda-right-rail-btn--active" : ""}`}
+                onClick={() => handleRailTabClick("worktrees")}
+              >
+                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="6" cy="5" r="2" stroke="currentColor" strokeWidth="1.4" />
+                  <circle cx="6" cy="15" r="2" stroke="currentColor" strokeWidth="1.4" />
+                  <circle cx="14" cy="8.5" r="2" stroke="currentColor" strokeWidth="1.4" />
+                  <path
+                    d="M6 7v6M6 12c0-2 2-3.5 6-3.5"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </button>
+            </nav>
           )}
         </div>
       </section>

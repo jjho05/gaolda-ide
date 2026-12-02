@@ -1127,6 +1127,8 @@ export function App({
               ideStatus={ideStatus}
               agentStatus={agentStatus}
               agentPanelOpen={agentPanelOpen}
+              onToggleAgentPanel={handleToggleAgentPanel}
+              onOpenAgentPanel={() => setAgentPanelOpen(true)}
               dockTab={dockTab}
               onSelectDockTab={setDockTab}
               onPromotedWorktreeToIde={(nextIdeStatus) => {
