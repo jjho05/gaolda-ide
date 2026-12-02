@@ -41,6 +41,13 @@ jobs:
           pnpm audit:telemetry
           pnpm audit:licenses
 
+      - name: Exclude workspace from Windows Defender for faster I/O (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:LOCALAPPDATA\pnpm"
+
       - name: Upgrade node-gyp for Visual Studio 2026 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

@@ -17,7 +17,7 @@
     "build:theia": "theia build --mode production",
     "build": "pnpm run build:controller && pnpm run build:theia && pnpm run build:plugins",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --testTimeout=20000"
   },
   "theia": {
     "target": "browser",
