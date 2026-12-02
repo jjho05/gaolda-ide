@@ -27,6 +27,8 @@ import {
   type McpServerConfig,
   type McpToolInfo,
   type ModelRoutingConfig,
+  type OnboardingDiscoverResult,
+  type OnboardingImportResult,
   type Project,
   type RamEstimate,
   type ResolvedContextItem,
@@ -124,6 +126,8 @@ export interface RpcMethodResultMap {
   "extensions.listVsix": InstalledVsix[];
   "extensions.installVsix": InstalledVsix;
   "extensions.removeVsix": { removed: boolean };
+  "onboarding.discover": OnboardingDiscoverResult;
+  "onboarding.import": OnboardingImportResult;
 }
 
 /**

@@ -33,6 +33,7 @@ export const UiPreferencesSchema = z.object({
   theme: ThemeSchema.default("gaolda-dark"),
   startupMode: StartupModeSchema.default("ide"),
   offlineMode: z.boolean().default(false),
+  onboardingCompleted: z.boolean().default(false),
 });
 export type UiPreferences = z.infer<typeof UiPreferencesSchema>;
 

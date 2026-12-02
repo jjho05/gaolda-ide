@@ -12,6 +12,7 @@ import { ActivityBar } from "./components/ActivityBar.js";
 import { CursorOverlay, type CursorOverlayTab } from "./components/CursorOverlay.js";
 import { LazyIdeFrame } from "./components/LazyIdeFrame.js";
 import { ModeAppView } from "./components/ModeAppView.js";
+import { OnboardingWizard } from "./components/OnboardingWizard.js";
 import { type SettingsSection, SettingsView } from "./components/SettingsView.js";
 import { StatusBar } from "./components/StatusBar.js";
 import { TopBar, type WorkbenchMode } from "./components/TopBar.js";
@@ -234,6 +235,9 @@ function parsePartialUiPreferences(raw: unknown): UiPreferencesPatch {
   if (typeof obj.offlineMode === "boolean") {
     patch.offlineMode = obj.offlineMode;
   }
+  if (typeof obj.onboardingCompleted === "boolean") {
+    patch.onboardingCompleted = obj.onboardingCompleted;
+  }
   return patch;
 }
 
@@ -270,6 +274,7 @@ export function App({
 
   const [mode, setMode] = useState<WorkbenchMode>(initialMode ?? "ide");
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
   const [cursorOverlayOpen, setCursorOverlayOpen] = useState<boolean>(false);
   const [cursorOverlayTab, setCursorOverlayTab] = useState<CursorOverlayTab>("inline");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
@@ -361,6 +366,9 @@ export function App({
         }
         if (prefs.offlineMode !== undefined && !userModifiedPrefsRef.current.offlineMode) {
           setOfflineMode(prefs.offlineMode);
+        }
+        if (prefs.onboardingCompleted === false) {
+          setOnboardingOpen(true);
         }
       }
 
@@ -987,6 +995,10 @@ export function App({
               errorMessage={errorMessage}
               onSelectProfile={handleSetProfile}
               onRefreshHardware={handleRefreshHardware}
+              onOpenOnboarding={() => {
+                setSettingsOpen(false);
+                setOnboardingOpen(true);
+              }}
               messages={messages}
             />
           ) : mode === "app" ? (
@@ -1048,6 +1060,28 @@ export function App({
         client={client}
         activeProject={activeProject}
         offlineMode={offlineMode}
+        messages={messages}
+      />
+
+      <OnboardingWizard
+        open={onboardingOpen}
+        client={client}
+        locale={locale}
+        theme={theme}
+        startupMode={startupMode}
+        offlineMode={offlineMode}
+        hardware={hardware}
+        onChangeLocale={(nextLocale) => persistPreferences({ locale: nextLocale })}
+        onChangeTheme={(nextTheme) => persistPreferences({ theme: nextTheme })}
+        onChangeStartupMode={(nextStartup) => persistPreferences({ startupMode: nextStartup })}
+        onChangeOfflineMode={(nextOffline) => persistPreferences({ offlineMode: nextOffline })}
+        onSelectProfile={handleSetProfile}
+        onRegisterProject={handleRegisterProject}
+        onComplete={async () => {
+          setOnboardingOpen(false);
+          await persistPreferences({ onboardingCompleted: true });
+        }}
+        {...(effectivePickFolder ? { pickFolder: effectivePickFolder } : {})}
         messages={messages}
       />
     </div>

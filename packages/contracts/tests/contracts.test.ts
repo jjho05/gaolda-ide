@@ -283,6 +283,7 @@ describe("contracts: UI preferences, locale, theme & startupMode (Paso 0.1)", ()
       theme: "gaolda-dark",
       startupMode: "ide",
       offlineMode: false,
+      onboardingCompleted: false,
     });
   });
 
@@ -306,6 +307,7 @@ describe("contracts: UI preferences, locale, theme & startupMode (Paso 0.1)", ()
       theme: "gaolda-light",
       startupMode: "app",
       offlineMode: true,
+      onboardingCompleted: false,
     });
 
     expect(UiPreferencesPatchSchema.parse({ locale: "en" })).toEqual({ locale: "en" });

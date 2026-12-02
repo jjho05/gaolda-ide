@@ -60,6 +60,7 @@ export interface SettingsViewProps {
   errorMessage: string | null;
   onSelectProfile: (profile: ResourceProfile) => Promise<void>;
   onRefreshHardware: () => Promise<void>;
+  onOpenOnboarding?: () => void;
   messages: Messages;
 }
 
@@ -123,6 +124,7 @@ export function SettingsView({
   errorMessage,
   onSelectProfile,
   onRefreshHardware,
+  onOpenOnboarding,
   messages,
 }: SettingsViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
@@ -413,6 +415,24 @@ export function SettingsView({
                     <option value="ide">{t.general.startupIde}</option>
                     <option value="app">{t.general.startupApp}</option>
                   </select>
+                </div>
+              )}
+
+              {!isSearching && onOpenOnboarding && (
+                <div className="gaolda-setting-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">
+                      {messages.onboarding.relaunchHeading}
+                    </span>
+                    <p className="gaolda-setting-desc">{messages.onboarding.relaunchDesc}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--primary"
+                    onClick={onOpenOnboarding}
+                  >
+                    {messages.onboarding.relaunchBtn}
+                  </button>
                 </div>
               )}
 

@@ -530,6 +530,54 @@ export interface Messages {
       appliedFilePrefix: string;
     };
   };
+  onboarding: {
+    dialogLabel: string;
+    skipAll: string;
+    backBtn: string;
+    nextBtn: string;
+    steps: {
+      welcome: string;
+      import: string;
+      hardware: string;
+      ready: string;
+    };
+    welcomeTitle: string;
+    welcomeSubtitle: string;
+    languageLabel: string;
+    themeLabel: string;
+    darkTheme: string;
+    lightTheme: string;
+    startupModeLabel: string;
+    startupIde: string;
+    startupAgents: string;
+    importTitle: string;
+    importSubtitle: string;
+    scanningEditors: string;
+    noEditorsDetected: string;
+    detectedBadge: string;
+    notInstalledBadge: string;
+    optionSettings: string;
+    optionKeybindings: string;
+    optionExtensions: string;
+    optionMcp: string;
+    optionSkills: string;
+    importSelectedBtn: string;
+    importingBtn: string;
+    importSuccessPrefix: string;
+    hardwareTitle: string;
+    hardwareSubtitle: string;
+    offlineTitle: string;
+    offlineDesc: string;
+    detectedEnginesHeading: string;
+    noEnginesDetected: string;
+    readyTitle: string;
+    readySubtitle: string;
+    openFirstFolderBtn: string;
+    enterWorkbenchBtn: string;
+    relaunchHeading: string;
+    relaunchDesc: string;
+    relaunchBtn: string;
+  };
   errors: {
     invalidProjectPayload: string;
   };
@@ -1096,6 +1144,61 @@ export const MESSAGES: Record<Locale, Messages> = {
         appliedFilePrefix: "Archivo actualizado:",
       },
     },
+    onboarding: {
+      dialogLabel: "Asistente de bienvenida de Gaolda IDE",
+      skipAll: "Omitir asistente",
+      backBtn: "Atrás",
+      nextBtn: "Continuar",
+      steps: {
+        welcome: "Bienvenida",
+        import: "Importar",
+        hardware: "Sistema",
+        ready: "Listo",
+      },
+      welcomeTitle: "Bienvenido a Gaolda IDE",
+      welcomeSubtitle:
+        "Entorno agéntico local-first con cero telemetría. Configura tu apariencia en segundos.",
+      languageLabel: "Idioma",
+      themeLabel: "Tema visual",
+      darkTheme: "Gaolda Dark",
+      lightTheme: "Gaolda Light",
+      startupModeLabel: "Vista al iniciar",
+      startupIde: "IDE + Agents",
+      startupAgents: "Agents primero",
+      importTitle: "Importar desde tu editor actual",
+      importSubtitle:
+        "Trae tus ajustes, atajos, extensiones compatibles, servidores MCP (sin secretos crudos) y skills desde Antigravity, VS Code, Cursor o Windsurf.",
+      scanningEditors: "Detectando editores instalados en tu equipo…",
+      noEditorsDetected:
+        "No detectamos configuraciones previas de otros editores. Puedes empezar limpio.",
+      detectedBadge: "Detectado",
+      notInstalledBadge: "No encontrado",
+      optionSettings: "Ajustes del editor (fuente, tabSize, autoSave, wordWrap)",
+      optionKeybindings: "Atajos de teclado (keybindings)",
+      optionExtensions: "Extensiones compatibles (omite extensiones propietarias)",
+      optionMcp: "Servidores MCP (limpia secretos, conserva solo nombres de env)",
+      optionSkills: "Skills portables (SKILL.md)",
+      importSelectedBtn: "Importar seleccionados",
+      importingBtn: "Importando…",
+      importSuccessPrefix: "Importación completada:",
+      hardwareTitle: "Hardware, Privacidad y Motores",
+      hardwareSubtitle:
+        "Gaolda adapta el presupuesto de RAM a tu equipo y detecta tus proveedores locales y CLIs.",
+      offlineTitle: "Modo Offline estricto",
+      offlineDesc: "Bloquea descargas y endpoints remotos. 0 telemetría siempre garantizada.",
+      detectedEnginesHeading: "Proveedores locales y CLIs listos",
+      noEnginesDetected:
+        "Aún no se detectan motores locales ni CLIs en PATH (puedes agregarlos luego en Modelos).",
+      readyTitle: "¡Todo listo para construir!",
+      readySubtitle:
+        "Tu configuración quedó guardada. Abre tu primera carpeta o entra directo al espacio de trabajo.",
+      openFirstFolderBtn: "+ Abrir carpeta y empezar",
+      enterWorkbenchBtn: "Entrar a Gaolda IDE",
+      relaunchHeading: "Asistente de bienvenida e importación",
+      relaunchDesc:
+        "Vuelve a abrir el asistente para importar ajustes, extensiones, MCPs o skills desde Antigravity, VS Code, Cursor o Windsurf.",
+      relaunchBtn: "Abrir asistente / Importar configuración",
+    },
     errors: {
       invalidProjectPayload: "El daemon devolvió un payload de proyecto inválido.",
     },
@@ -1658,6 +1761,61 @@ export const MESSAGES: Record<Locale, Messages> = {
         appliedBadge: "Applied",
         appliedFilePrefix: "Updated file:",
       },
+    },
+    onboarding: {
+      dialogLabel: "Gaolda IDE Welcome Setup",
+      skipAll: "Skip setup",
+      backBtn: "Back",
+      nextBtn: "Continue",
+      steps: {
+        welcome: "Welcome",
+        import: "Import",
+        hardware: "System",
+        ready: "Ready",
+      },
+      welcomeTitle: "Welcome to Gaolda IDE",
+      welcomeSubtitle:
+        "Local-first agentic development environment with zero telemetry. Configure your workspace in seconds.",
+      languageLabel: "Language",
+      themeLabel: "Color Theme",
+      darkTheme: "Gaolda Dark",
+      lightTheme: "Gaolda Light",
+      startupModeLabel: "Default Startup Surface",
+      startupIde: "IDE + Agents",
+      startupAgents: "Agents First",
+      importTitle: "Import from your current editor",
+      importSubtitle:
+        "Bring your editor settings, keybindings, compatible extensions, MCP servers (secret-free), and skills from Antigravity, VS Code, Cursor, or Windsurf.",
+      scanningEditors: "Scanning installed editors on this machine…",
+      noEditorsDetected:
+        "No existing editor configurations were detected. You are ready for a clean start.",
+      detectedBadge: "Detected",
+      notInstalledBadge: "Not found",
+      optionSettings: "Editor settings (font, tabSize, autoSave, wordWrap)",
+      optionKeybindings: "Keyboard shortcuts (keybindings)",
+      optionExtensions: "Compatible extensions (skips proprietary extensions)",
+      optionMcp: "MCP servers (strips raw secrets, keeps env var names only)",
+      optionSkills: "Portable skills (SKILL.md)",
+      importSelectedBtn: "Import Selected",
+      importingBtn: "Importing…",
+      importSuccessPrefix: "Import complete:",
+      hardwareTitle: "Hardware, Privacy & Detected Engines",
+      hardwareSubtitle:
+        "Gaolda adapts its RAM profile to your hardware and detects local model providers and CLIs.",
+      offlineTitle: "Strict Offline Mode",
+      offlineDesc: "Blocks remote downloads and cloud endpoints. Zero telemetry always enforced.",
+      detectedEnginesHeading: "Ready local providers & CLIs",
+      noEnginesDetected:
+        "No local providers or CLIs found in PATH yet (you can configure them anytime in Models).",
+      readyTitle: "You're all set!",
+      readySubtitle:
+        "Your workspace is configured. Open your first folder or jump straight into Gaolda IDE.",
+      openFirstFolderBtn: "+ Open Folder & Start",
+      enterWorkbenchBtn: "Enter Gaolda IDE",
+      relaunchHeading: "Welcome Setup & Editor Migration",
+      relaunchDesc:
+        "Re-open the setup wizard anytime to import settings, extensions, MCP servers, or skills from Antigravity, VS Code, Cursor, or Windsurf.",
+      relaunchBtn: "Open Setup Wizard / Import Config",
     },
     errors: {
       invalidProjectPayload: "Daemon returned an invalid project payload.",

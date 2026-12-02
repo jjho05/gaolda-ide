@@ -1418,6 +1418,7 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
       theme: "gaolda-dark",
       startupMode: "ide",
       offlineMode: false,
+      onboardingCompleted: false,
     });
 
     const patch1 = await callDaemonRpc(info1, "settings.set", { locale: "en" });
@@ -1427,6 +1428,7 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
       theme: "gaolda-dark",
       startupMode: "ide",
       offlineMode: false,
+      onboardingCompleted: false,
     });
 
     const patch2 = await callDaemonRpc(info1, "settings.set", {
@@ -1440,6 +1442,7 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
       theme: "gaolda-light",
       startupMode: "app",
       offlineMode: true,
+      onboardingCompleted: false,
     });
 
     // Invalid params -> -32602 INVALID_PARAMS and does not overwrite valid settings
@@ -1461,6 +1464,7 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
       theme: "gaolda-light",
       startupMode: "app",
       offlineMode: true,
+      onboardingCompleted: false,
     });
 
     // Restart daemon against same SQLite DB and verify persistence
@@ -1477,6 +1481,7 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
       theme: "gaolda-light",
       startupMode: "app",
       offlineMode: true,
+      onboardingCompleted: false,
     });
 
     // Corrupt JSON stored in SQLite settings table falls back cleanly to defaults
@@ -1497,6 +1502,7 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
       theme: "gaolda-dark",
       startupMode: "ide",
       offlineMode: false,
+      onboardingCompleted: false,
     });
   });
 

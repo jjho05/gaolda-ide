@@ -21,6 +21,7 @@ import {
   JsonRpcRequestSchema,
   type JsonRpcResponse,
   JsonRpcSuccessSchema,
+  OnboardingImportParamsSchema,
   type ResourceProfile,
   ResourceProfileSchema,
   type RpcMethod,
@@ -62,11 +63,13 @@ import {
 } from "./editor-settings.js";
 import { type HardwareProbeIO, probeHardware } from "./hardware-profiler.js";
 import { createMilestone3Context } from "./milestone3-handlers.js";
+import { createMilestone3Store } from "./milestone3-store.js";
 import {
   type DaemonSecretStore,
   createModelHubContext,
   mapModelHubRpcError,
 } from "./model-hub-handlers.js";
+import { discoverExternalEditors, importExternalEditor } from "./onboarding-importer.js";
 import { ProjectRegistry } from "./project-registry.js";
 
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
@@ -1038,6 +1041,29 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new RpcParamsError("Invalid params for editorSettings.set", parsed.error.flatten());
     }
     return writeEditorSettingsPatch(theiaSettingsPath, parsed.data);
+  });
+
+  handlers.set("onboarding.discover", () =>
+    discoverExternalEditors({
+      ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+    }),
+  );
+
+  handlers.set("onboarding.import", (params) => {
+    const parsed = OnboardingImportParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new RpcParamsError("Invalid params for onboarding.import", parsed.error.flatten());
+    }
+    const effectiveHome = opts.homeDir ?? os.homedir();
+    const vsixPluginsDir = opts.pluginsDir ?? path.join(effectiveHome, ".gaolda", "plugins");
+    const userSkillsDir = opts.userSkillsDir ?? path.join(effectiveHome, ".gaolda", "skills");
+    return importExternalEditor(parsed.data, {
+      ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+      theiaSettingsPath,
+      vsixPluginsDir,
+      userSkillsDir,
+      store: createMilestone3Store(requireDb()),
+    });
   });
 
   handlers.set("ide.status", () => enrichIdeStatus(ideController.status()));

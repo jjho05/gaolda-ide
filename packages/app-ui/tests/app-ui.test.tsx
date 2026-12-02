@@ -2572,4 +2572,123 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByRole("button", { name: /AetherStudio/i })).toBeInTheDocument();
     });
   });
+
+  it("launches 4-step First-Run Onboarding Wizard when onboardingCompleted=false, imports from Antigravity, and persists completion", async () => {
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") {
+        return {
+          locale: "es",
+          theme: "gaolda-dark",
+          startupMode: "ide",
+          offlineMode: false,
+          onboardingCompleted: false,
+        };
+      }
+      if (method === "settings.set") {
+        return {
+          locale: "es",
+          theme: "gaolda-dark",
+          startupMode: "ide",
+          offlineMode: false,
+          onboardingCompleted: Boolean(params?.onboardingCompleted ?? false),
+        };
+      }
+      if (method === "onboarding.discover") {
+        return {
+          editors: [
+            {
+              id: "antigravity",
+              label: "Antigravity",
+              detected: true,
+              userConfigDir: "/mock/Antigravity/User",
+              extensionsDir: "/mock/.antigravity/extensions",
+              settingsCount: 6,
+              keybindingsCount: 4,
+              extensionsCount: 9,
+              mcpServersCount: 2,
+              skillsCount: 5,
+            },
+            {
+              id: "vscode",
+              label: "VS Code",
+              detected: true,
+              userConfigDir: "/mock/Code/User",
+              extensionsDir: "/mock/.vscode/extensions",
+              settingsCount: 3,
+              keybindingsCount: 1,
+              extensionsCount: 4,
+              mcpServersCount: 0,
+              skillsCount: 0,
+            },
+          ],
+        };
+      }
+      if (method === "onboarding.import") {
+        return {
+          editorId: "antigravity",
+          settingsImported: 6,
+          keybindingsImported: 4,
+          extensionsImported: 9,
+          extensionsSkipped: 1,
+          mcpServersImported: 2,
+          skillsImported: 5,
+          warnings: [],
+        };
+      }
+      if (method === "providers.discover")
+        return [{ provider: "ollama", reachable: true, models: [{ id: "qwen3" }] }];
+      if (method === "clis.discover")
+        return [{ id: "claude", displayName: "Claude Code", installed: true }];
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+
+    // Wizard opens automatically on first run
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: /Asistente de bienvenida/i })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Bienvenido a Gaolda IDE/i)).toBeInTheDocument();
+
+    // Advance to Step 2 (Import)
+    fireEvent.click(screen.getByRole("button", { name: /^Continuar$/i }));
+    await waitFor(() => expect(screen.getByText("Antigravity")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Importar seleccionados$/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("onboarding.import", {
+        editorId: "antigravity",
+        importSettings: true,
+        importKeybindings: true,
+        importExtensions: true,
+        importMcpServers: true,
+        importSkills: true,
+      });
+      expect(screen.getByText(/Importación completada:/i)).toBeInTheDocument();
+    });
+
+    // Advance to Step 3 (Hardware & Engines) -> sees Ollama & Claude Code
+    fireEvent.click(screen.getByRole("button", { name: /^Continuar$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Ollama/i)).toBeInTheDocument();
+      expect(screen.getByText(/Claude Code/i)).toBeInTheDocument();
+    });
+
+    // Advance to Step 4 -> Finish wizard and persist onboardingCompleted=true
+    fireEvent.click(screen.getByRole("button", { name: /^Continuar$/i }));
+    const enterBtn = screen.getAllByRole("button", { name: /^Entrar a Gaolda IDE$/i })[0];
+    expect(enterBtn).toBeDefined();
+    if (enterBtn) {
+      fireEvent.click(enterBtn);
+    }
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("settings.set", { onboardingCompleted: true });
+      expect(
+        screen.queryByRole("dialog", { name: /Asistente de bienvenida/i }),
+      ).not.toBeInTheDocument();
+    });
+  });
 });

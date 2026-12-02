@@ -36,6 +36,8 @@ import type {
   McpToolInfo,
   ModelRoutingConfig,
   ModelRoutingConfigPatch,
+  OnboardingDiscoverResult,
+  OnboardingImportResult,
   Project,
   RamEstimate,
   RamFitStatus,
@@ -81,6 +83,8 @@ export type {
   Locale,
   ModelRoutingConfig,
   ModelRoutingConfigPatch,
+  OnboardingDiscoverResult,
+  OnboardingImportResult,
   Project,
   RamEstimate,
   RamFitStatus,
@@ -193,6 +197,8 @@ export interface RpcMethodResultMap {
   "extensions.listVsix": InstalledVsix[];
   "extensions.installVsix": InstalledVsix;
   "extensions.removeVsix": { removed: boolean };
+  "onboarding.discover": OnboardingDiscoverResult;
+  "onboarding.import": OnboardingImportResult;
 }
 
 export class DaemonRpcClientError extends Error {

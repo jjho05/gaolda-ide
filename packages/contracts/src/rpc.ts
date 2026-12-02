@@ -77,6 +77,8 @@ export const RPC_METHODS = [
   "extensions.listVsix",
   "extensions.installVsix",
   "extensions.removeVsix",
+  "onboarding.discover",
+  "onboarding.import",
 ] as const;
 
 export const RpcMethodSchema = z.enum(RPC_METHODS);
