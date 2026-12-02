@@ -7,7 +7,7 @@ import type {
   StartupMode,
   ThemeId,
 } from "@gaolda/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type { DaemonClient, HardwareSnapshot } from "../services/daemonClient.js";
 import { CamaraAbiertaMark } from "./CamaraAbiertaMark.js";
@@ -132,13 +132,23 @@ export function OnboardingWizard({
     setEngineChips(chips);
   }, [client]);
 
+  const wasOpenRef = useRef(false);
+
   useEffect(() => {
-    if (!open) return;
-    setStep(0);
-    setImportResult(null);
-    setImportError(null);
-    void scanEditors();
-    void scanEngines();
+    if (!open) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        setStep(0);
+        setImportResult(null);
+        setImportError(null);
+      }
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      void scanEditors();
+      void scanEngines();
+    }
   }, [open, scanEditors, scanEngines]);
 
   if (!open) {
