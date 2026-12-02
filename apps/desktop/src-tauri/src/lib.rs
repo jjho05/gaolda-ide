@@ -1,7 +1,10 @@
 pub mod commands;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition};
+#[cfg(target_os = "macos")]
+use tauri::WindowEvent;
+use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent};
 
 fn apply_adaptive_window_geometry(app: &tauri::App) {
     let Some(window) = app.get_webview_window("main") else {
@@ -162,7 +165,7 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if let Err(err) = tauri::Builder::default()
+    let app = match tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let menu = build_app_menu(app)?;
@@ -188,9 +191,48 @@ pub fn run() {
             commands::ensure_ide_host,
             commands::hibernate_ide_host,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
     {
-        eprintln!("Failed to run Gaolda IDE desktop application: {err}");
-        std::process::exit(1);
-    }
+        Ok(app) => app,
+        Err(err) => {
+            eprintln!("Failed to build Gaolda IDE desktop application: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    let is_quitting = AtomicBool::new(false);
+
+    app.run(move |app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } if label == "main" && !is_quitting.load(Ordering::SeqCst) => {
+            // Standard macOS behavior (like Antigravity / VS Code): red close button hides the window
+            // and keeps the app + daemon warm in the Dock; Cmd+Q or Dock -> Quit shuts everything down.
+            api.prevent_close();
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.hide();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } if !has_visible_windows => {
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        RunEvent::ExitRequested { .. } => {
+            is_quitting.store(true, Ordering::SeqCst);
+        }
+        RunEvent::Exit => {
+            commands::shutdown_daemon_if_running();
+        }
+        _ => {}
+    });
 }

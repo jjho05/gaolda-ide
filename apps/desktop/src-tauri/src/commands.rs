@@ -756,6 +756,33 @@ pub async fn get_daemon_connection() -> Result<DaemonConnection, String> {
     .map_err(|err| format!("Daemon connection task panicked: {err}"))?
 }
 
+/// Sends an authenticated `daemon.shutdown` RPC when `gaolda-daemon` is alive so
+/// quitting the desktop app (`Cmd+Q` / Dock Quit / last window close on Windows/Linux)
+/// cleanly tears down the daemon, IDE host, Agent host, Browser Preview, and local models.
+pub fn shutdown_daemon_if_running() {
+    let Ok(run_dir) = resolve_run_dir() else {
+        return;
+    };
+    let Some(conn) = read_valid_discovery_in(&run_dir) else {
+        return;
+    };
+
+    let _ = call_daemon_rpc_with_timeout(
+        &conn,
+        "daemon.shutdown",
+        serde_json::json!({}),
+        Duration::from_millis(2_500),
+    );
+
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < deadline {
+        if !is_pid_alive(conn.pid) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
 #[tauri::command]
 pub async fn pick_folder_dialog(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let (tx, rx) = mpsc::sync_channel::<Option<String>>(1);
