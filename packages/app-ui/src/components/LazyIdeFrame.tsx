@@ -1,4 +1,4 @@
-import type { ThemeId } from "@gaolda/contracts";
+import type { AgentHostStatus, ThemeId } from "@gaolda/contracts";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type { IdeHostStatus, Project } from "../services/daemonClient.js";
@@ -61,6 +61,10 @@ function normalizeComparablePath(rawPath: string): string {
 export interface LazyIdeFrameProps {
   activeProject: Project | null;
   ideStatus: IdeHostStatus;
+  agentStatus?: AgentHostStatus;
+  agentPanelOpen?: boolean;
+  onToggleAgentPanel?: () => void;
+  onEnsureAgent?: (projectId?: string) => Promise<void>;
   theme: ThemeId;
   sidebarVisible: boolean;
   busy: boolean;
@@ -77,6 +81,10 @@ export interface LazyIdeFrameProps {
 export function LazyIdeFrame({
   activeProject,
   ideStatus,
+  agentStatus,
+  agentPanelOpen = true,
+  onToggleAgentPanel,
+  onEnsureAgent,
   theme,
   sidebarVisible,
   busy,
@@ -106,8 +114,11 @@ export function LazyIdeFrame({
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const [agentDockEnsuring, setAgentDockEnsuring] = useState(false);
+  const [agentDockError, setAgentDockError] = useState<string | null>(null);
 
   const lastRequestedProjectIdRef = useRef<string | null>(null);
+  const lastRequestedAgentProjectIdRef = useRef<string | null>(null);
   const prevProjectIdRef = useRef<string | null>(activeProject?.id ?? null);
   const activeProjectIdRef = useRef<string | null>(activeProject?.id ?? null);
   const ensureSeqRef = useRef(0);
@@ -239,6 +250,46 @@ export function LazyIdeFrame({
     normalizedIdeWorkspace,
     startEnsure,
   ]);
+
+  useEffect(() => {
+    if (
+      !activeProject ||
+      !isReadyForActiveProject ||
+      !agentPanelOpen ||
+      !onEnsureAgent ||
+      !agentStatus
+    ) {
+      return;
+    }
+
+    const agentMatchesReady =
+      agentStatus.state === "ready" &&
+      agentStatus.url !== null &&
+      agentStatus.workspacePath === activeProject.path;
+
+    if (
+      agentMatchesReady ||
+      agentStatus.state === "booting" ||
+      lastRequestedAgentProjectIdRef.current === activeProject.id
+    ) {
+      return;
+    }
+
+    lastRequestedAgentProjectIdRef.current = activeProject.id;
+    setAgentDockEnsuring(true);
+    setAgentDockError(null);
+    void onEnsureAgent(activeProject.id)
+      .catch((err) => {
+        if (mountedRef.current) {
+          setAgentDockError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setAgentDockEnsuring(false);
+        }
+      });
+  }, [activeProject, agentPanelOpen, agentStatus, isReadyForActiveProject, onEnsureAgent]);
 
   async function handleHibernateClick(): Promise<void> {
     if (isBusy) return;
@@ -473,34 +524,139 @@ export function LazyIdeFrame({
   }
 
   if (isReadyForActiveProject && ideStatus.url) {
+    const showAgentDock = agentPanelOpen && agentStatus !== undefined;
+    const dockAgentReady =
+      agentStatus?.state === "ready" && agentStatus.url !== null && !agentDockEnsuring;
+
     return (
       <section className="gaolda-ide-shell" aria-label={t.workspaceLabel}>
-        <div className="gaolda-ide-toolbar">
-          <div className="gaolda-ide-toolbar-meta">
-            <span className="gaolda-dot gaolda-dot--ready" aria-hidden="true" />
-            <strong>{activeProject.name}</strong>
-            <span className="gaolda-mono-inline">
-              {ideStatus.workspacePath ?? activeProject.path}
-            </span>
-            {ideStatus.pid && <span className="gaolda-mono-inline">PID {ideStatus.pid}</span>}
-          </div>
-          <div className="gaolda-actions">
-            <button
-              type="button"
-              className="gaolda-btn gaolda-btn--compact gaolda-btn--danger"
-              disabled={isBusy}
-              onClick={() => void handleHibernateClick()}
-            >
-              {t.hibernateIde}
-            </button>
-          </div>
-        </div>
-        {hibernateError && (
+        {(hibernateError || errorMessage) && (
           <div className="gaolda-banner-error gaolda-banner-error--inset" role="alert">
-            {hibernateError}
+            {hibernateError ?? errorMessage}
           </div>
         )}
-        <iframe src={ideStatus.url} title={t.iframeTitle} className="gaolda-ide-frame" />
+        <div className="gaolda-ide-split">
+          <div className="gaolda-ide-primary">
+            <iframe src={ideStatus.url} title={t.iframeTitle} className="gaolda-ide-frame" />
+          </div>
+          {showAgentDock && (
+            <aside className="gaolda-ide-agent-dock" aria-label={t.agentDockLabel}>
+              <div className="gaolda-ide-agent-dock-header">
+                <span className="gaolda-ide-agent-dock-title">{t.agentDockTitle}</span>
+                <div className="gaolda-ide-agent-dock-actions">
+                  <button
+                    type="button"
+                    className="gaolda-icon-btn"
+                    aria-label={t.expandAgents}
+                    title={t.expandAgents}
+                    onClick={onGoToAgents}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path
+                        d="M9.5 2.5h4v4M13.5 2.5 8 8M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"
+                        stroke="currentColor"
+                        strokeWidth="1.35"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                  {onToggleAgentPanel && (
+                    <button
+                      type="button"
+                      className="gaolda-icon-btn"
+                      aria-label={t.closeAgentDock}
+                      title={t.closeAgentDock}
+                      onClick={onToggleAgentPanel}
+                    >
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M4 4l8 8M12 4l-8 8"
+                          stroke="currentColor"
+                          strokeWidth="1.35"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="gaolda-ide-agent-dock-body">
+                {dockAgentReady && agentStatus.url ? (
+                  <iframe
+                    src={agentStatus.url}
+                    title={messages.agents.iframeTitle}
+                    className="gaolda-agent-frame"
+                  />
+                ) : agentDockError && !agentDockEnsuring ? (
+                  <div className="gaolda-ide-dock-state">
+                    <div className="gaolda-banner-error" role="alert">
+                      {agentDockError}
+                    </div>
+                    {onEnsureAgent && (
+                      <button
+                        type="button"
+                        className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                        onClick={() => {
+                          lastRequestedAgentProjectIdRef.current = null;
+                          setAgentDockError(null);
+                          setAgentDockEnsuring(true);
+                          void onEnsureAgent(activeProject.id)
+                            .catch((err) => {
+                              if (mountedRef.current) {
+                                setAgentDockError(err instanceof Error ? err.message : String(err));
+                              }
+                            })
+                            .finally(() => {
+                              if (mountedRef.current) {
+                                setAgentDockEnsuring(false);
+                              }
+                            });
+                        }}
+                      >
+                        {messages.agents.retryBoot}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="gaolda-ide-dock-state">
+                    <p className="gaolda-setting-desc">{messages.agents.bootingTitle}</p>
+                    {!agentDockEnsuring && agentStatus.state === "hibernated" && onEnsureAgent && (
+                      <button
+                        type="button"
+                        className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                        onClick={() => {
+                          lastRequestedAgentProjectIdRef.current = activeProject.id;
+                          setAgentDockEnsuring(true);
+                          setAgentDockError(null);
+                          void onEnsureAgent(activeProject.id)
+                            .catch((err) => {
+                              if (mountedRef.current) {
+                                setAgentDockError(err instanceof Error ? err.message : String(err));
+                              }
+                            })
+                            .finally(() => {
+                              if (mountedRef.current) {
+                                setAgentDockEnsuring(false);
+                              }
+                            });
+                        }}
+                      >
+                        {messages.agents.wakeAgents}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
       </section>
     );
   }

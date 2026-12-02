@@ -529,6 +529,136 @@ server.listen(port, "127.0.0.1");
       await ctrl.hibernate();
     }
   });
+
+  it("bridges Theia SameSite=Strict connection-token cookie across HTTP and WebSocket for cross-site WebView iframes while rejecting evil origins", async () => {
+    const dir = makeTempDir("gaolda-spawn-cookie-bridge-");
+    const workspaceDir = makeTempDir("gaolda-ws-cookie-bridge-");
+    const backendScript = path.join(dir, "cookie-theia.mjs");
+
+    fs.writeFileSync(
+      backendScript,
+      `
+import http from "node:http";
+import crypto from "node:crypto";
+
+const portArg = process.argv.find((a) => a.startsWith("--port="));
+const port = Number(portArg.slice("--port=".length));
+const TOKEN = "tok-samesite-strict-secret";
+
+function hasValidCookie(req) {
+  return String(req.headers.cookie || "").includes("theia-connection-token=" + TOKEN);
+}
+
+const server = http.createServer((req, res) => {
+  if (req.url === "/") {
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Set-Cookie": "theia-connection-token=" + TOKEN + "; Path=/; HttpOnly; SameSite=Strict",
+    });
+    res.end("<html><body>theia</body></html>");
+    return;
+  }
+  if (req.url?.startsWith("/socket.io/")) {
+    if (!hasValidCookie(req)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ code: 4, message: "Forbidden" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, origin: req.headers.origin ?? null }));
+    return;
+  }
+  res.writeHead(404);
+  res.end("not found");
+});
+
+server.on("upgrade", (req, socket) => {
+  if (!hasValidCookie(req) || req.headers.origin !== "http://127.0.0.1:" + port) {
+    socket.write("HTTP/1.1 403 Forbidden\\r\\nConnection: close\\r\\n\\r\\n");
+    socket.destroy();
+    return;
+  }
+  const key = req.headers["sec-websocket-key"] || "";
+  const accept = crypto
+    .createHash("sha1")
+    .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    .digest("base64");
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\\r\\n" +
+      "Upgrade: websocket\\r\\n" +
+      "Connection: Upgrade\\r\\n" +
+      "Sec-WebSocket-Accept: " + accept + "\\r\\n\\r\\n",
+  );
+});
+
+server.listen(port, "127.0.0.1");
+`,
+    );
+
+    const ctrl = new LazyIdeHostController({
+      backendEntrypoint: backendScript,
+      bootTimeoutMs: 5_000,
+    });
+
+    try {
+      const status = await ctrl.ensureRunning(workspaceDir);
+      expect(status.state).toBe("ready");
+      expect(status.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      const bridgeUrl = status.url ?? "";
+
+      // HTML page receives frame-ancestors CSP for Tauri + strips SameSite=Strict token cookie
+      const htmlRes = await fetch(`${bridgeUrl}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("content-security-policy")).toContain("tauri://localhost");
+      expect(htmlRes.headers.get("set-cookie") ?? "").not.toContain("theia-connection-token");
+
+      // Socket.IO polling WITHOUT any client cookie (simulating WKWebView third-party iframe) succeeds
+      const pollRes = await fetch(`${bridgeUrl}/socket.io/?EIO=4&transport=polling`, {
+        headers: { Origin: bridgeUrl },
+      });
+      expect(pollRes.status).toBe(200);
+      const pollBody = (await pollRes.json()) as { ok: boolean };
+      expect(pollBody.ok).toBe(true);
+
+      // External evil origin is rejected with 403
+      const evilRes = await fetch(`${bridgeUrl}/socket.io/?EIO=4&transport=polling`, {
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(evilRes.status).toBe(403);
+
+      // WebSocket upgrade WITHOUT any client cookie succeeds when Origin matches bridge
+      const { default: httpMod } = await import("node:http");
+      const { default: cryptoMod } = await import("node:crypto");
+      const parsed = new URL(bridgeUrl);
+      const upgradeStatus = await new Promise<number>((resolve, reject) => {
+        const req = httpMod.request({
+          host: parsed.hostname,
+          port: Number(parsed.port),
+          path: "/socket.io/?EIO=4&transport=websocket",
+          headers: {
+            Connection: "Upgrade",
+            Upgrade: "websocket",
+            "Sec-WebSocket-Version": "13",
+            "Sec-WebSocket-Key": cryptoMod.randomBytes(16).toString("base64"),
+            Origin: bridgeUrl,
+          },
+        });
+        req.on("upgrade", (_res, sock) => {
+          sock.destroy();
+          resolve(101);
+        });
+        req.on("response", (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      expect(upgradeStatus).toBe(101);
+    } finally {
+      await ctrl.hibernate();
+    }
+  });
 });
 
 describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1)", () => {

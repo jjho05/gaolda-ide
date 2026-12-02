@@ -2507,4 +2507,57 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(call).toHaveBeenCalledWith("cursor.applyComposerChange", expect.anything()),
     );
   });
+
+  it("renders IDE workspace alongside docked right-side Agents panel with zero PID debug strip and toggles via Cmd+L", async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") {
+        return [{ id: "proj-dock", name: "AetherStudio", path: "/tmp/aether", lastOpenedAt: null }];
+      }
+      if (method === "ide.status") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49210",
+          workspacePath: "/tmp/aether",
+          pid: 51860,
+        };
+      }
+      if (method === "agent.status") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49220/?token=abc",
+          workspacePath: "/tmp/aether",
+          pid: 51941,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "settings.get") {
+        return { locale: "es", theme: "gaolda-dark", startupMode: "ide", offlineMode: false };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+
+    await waitFor(() => {
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49210",
+      );
+      expect(screen.getByTitle(/Gaolda Agents/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49220/?token=abc",
+      );
+    });
+
+    // Zero developer debug strip showing raw PID inside the IDE canvas
+    expect(screen.queryByText(/PID 51860/i)).not.toBeInTheDocument();
+
+    // Cmd+L hides and restores the docked right-hand Agents panel
+    fireEvent.keyDown(window, { key: "l", metaKey: true });
+    expect(screen.queryByLabelText(/Panel lateral de Gaolda Agents/i)).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "l", metaKey: true });
+    expect(screen.getByLabelText(/Panel lateral de Gaolda Agents/i)).toBeInTheDocument();
+  });
 });

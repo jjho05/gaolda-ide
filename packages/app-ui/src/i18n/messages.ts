@@ -8,6 +8,7 @@ export interface Messages {
     activeRepositoryLabel: string;
     noRepositoryOption: string;
     toggleSidebar: string;
+    toggleAgentPanel: string;
     openSettings: string;
     openSettingsTooltip: string;
   };
@@ -67,6 +68,10 @@ export interface Messages {
     hydratingPrefix: string;
     startingBackend: string;
     retryBoot: string;
+    agentDockLabel: string;
+    agentDockTitle: string;
+    expandAgents: string;
+    closeAgentDock: string;
   };
   agents: {
     regionLabel: string;
@@ -536,6 +541,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       activeRepositoryLabel: "Repositorio activo",
       noRepositoryOption: "Sin repositorio",
       toggleSidebar: "Alternar barra lateral",
+      toggleAgentPanel: "Alternar panel de agentes",
       openSettings: "Abrir ajustes unificados",
       openSettingsTooltip: "Ajustes unificados (⌘,)",
     },
@@ -595,6 +601,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       hydratingPrefix: "Iniciando Gaolda IDE para",
       startingBackend: "Iniciando motor del editor y host de extensiones en localhost…",
       retryBoot: "Reintentar inicio",
+      agentDockLabel: "Panel lateral de Gaolda Agents",
+      agentDockTitle: "Agents",
+      expandAgents: "Abrir Agents a pantalla completa",
+      closeAgentDock: "Ocultar panel de agentes",
     },
     agents: {
       regionLabel: "Espacio de trabajo de Agents",
@@ -1092,6 +1102,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       activeRepositoryLabel: "Active repository",
       noRepositoryOption: "No repository",
       toggleSidebar: "Toggle Sidebar",
+      toggleAgentPanel: "Toggle Agent Panel",
       openSettings: "Open Unified Settings",
       openSettingsTooltip: "Unified Settings (⌘,)",
     },
@@ -1152,6 +1163,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       hydratingPrefix: "Starting Gaolda IDE for",
       startingBackend: "Starting lazy IDE engine and extensions host on localhost…",
       retryBoot: "Retry Boot",
+      agentDockLabel: "Gaolda Agents side panel",
+      agentDockTitle: "Agents",
+      expandAgents: "Open Agents full screen",
+      closeAgentDock: "Hide agent panel",
     },
     agents: {
       regionLabel: "Agents Workspace",

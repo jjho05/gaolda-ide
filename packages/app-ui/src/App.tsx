@@ -274,6 +274,7 @@ export function App({
   const [cursorOverlayTab, setCursorOverlayTab] = useState<CursorOverlayTab>("inline");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
+  const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(true);
   const [showAddRepoForm, setShowAddRepoForm] = useState<boolean>(false);
 
   const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
@@ -452,6 +453,12 @@ export function App({
         event.preventDefault();
         setCursorOverlayTab("composer");
         setCursorOverlayOpen(true);
+        return;
+      }
+
+      if (!event.shiftKey && key === "l") {
+        event.preventDefault();
+        setAgentPanelOpen((prev) => !prev);
       }
     }
 
@@ -786,6 +793,10 @@ export function App({
     setSidebarVisible((prev) => !prev);
   }, []);
 
+  const handleToggleAgentPanel = useCallback(() => {
+    setAgentPanelOpen((prev) => !prev);
+  }, []);
+
   const handleTopBarAddProject = useCallback(() => {
     setErrorMessage(null);
     if (effectivePickFolder) {
@@ -821,6 +832,14 @@ export function App({
         onOpenInIde={handleOpenInIde}
         sidebarVisible={sidebarVisible}
         onToggleSidebar={handleToggleSidebar}
+        agentPanelOpen={agentPanelOpen}
+        onToggleAgentPanel={handleToggleAgentPanel}
+        canHibernateIde={
+          !settingsOpen && mode === "ide" && activeProject !== null && ideStatus.state === "ready"
+        }
+        onHibernateIde={() => {
+          void handleHibernateIde().catch(() => undefined);
+        }}
         onToggleSettings={handleToggleSettings}
         activeWorktreeBranch={ideStatus.activeWorktreeBranch ?? null}
         {...(activeProject
@@ -912,6 +931,10 @@ export function App({
             <LazyIdeFrame
               activeProject={activeProject}
               ideStatus={ideStatus}
+              agentStatus={agentStatus}
+              agentPanelOpen={agentPanelOpen}
+              onToggleAgentPanel={handleToggleAgentPanel}
+              onEnsureAgent={handleEnsureAgent}
               theme={theme}
               sidebarVisible={sidebarVisible}
               busy={busy}

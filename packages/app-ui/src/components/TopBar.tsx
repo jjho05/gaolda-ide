@@ -16,6 +16,10 @@ export interface TopBarProps {
   onOpenInIde: (projectId: string) => void;
   sidebarVisible: boolean;
   onToggleSidebar: () => void;
+  agentPanelOpen?: boolean;
+  onToggleAgentPanel?: () => void;
+  canHibernateIde?: boolean;
+  onHibernateIde?: () => void;
   onToggleSettings: () => void;
   activeWorktreeBranch?: string | null;
   onReturnToMainRepo?: () => void;
@@ -36,6 +40,10 @@ export function TopBar({
   onOpenInIde,
   sidebarVisible,
   onToggleSidebar,
+  agentPanelOpen = true,
+  onToggleAgentPanel,
+  canHibernateIde = false,
+  onHibernateIde,
   onToggleSettings,
   activeWorktreeBranch,
   onReturnToMainRepo,
@@ -194,6 +202,61 @@ export function TopBar({
             <span>{messages.agents.openInIde}</span>
           </button>
         )}
+
+        {!settingsOpen && activeMode === "ide" && activeProject && onToggleAgentPanel && (
+          <button
+            type="button"
+            className={`gaolda-icon-btn ${agentPanelOpen ? "gaolda-icon-btn--active" : ""}`}
+            aria-label={messages.topbar.toggleAgentPanel}
+            aria-pressed={agentPanelOpen}
+            title={`${messages.topbar.toggleAgentPanel} (⌘L)`}
+            onClick={onToggleAgentPanel}
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect
+                x="1.5"
+                y="2.5"
+                width="13"
+                height="11"
+                rx="1.5"
+                stroke="currentColor"
+                strokeWidth="1.25"
+              />
+              <line
+                x1="10.25"
+                y1="2.5"
+                x2="10.25"
+                y2="13.5"
+                stroke="currentColor"
+                strokeWidth="1.25"
+              />
+            </svg>
+          </button>
+        )}
+
+        {!settingsOpen &&
+          activeMode === "ide" &&
+          activeProject &&
+          canHibernateIde &&
+          onHibernateIde && (
+            <button
+              type="button"
+              className="gaolda-icon-btn"
+              aria-label={messages.ide.hibernateIde}
+              title={messages.ide.hibernateIde}
+              onClick={onHibernateIde}
+              disabled={busy}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 2.25v4.5M5.2 4.15a4.75 4.75 0 1 0 5.6 0"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          )}
 
         <button
           type="button"

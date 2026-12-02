@@ -9,6 +9,11 @@ import {
   type Locale,
   normalizeRepoPath,
 } from "@gaolda/contracts";
+import {
+  type LoopbackAuthBridge,
+  extractTheiaConnectionToken,
+  startLoopbackAuthBridge,
+} from "./loopback-auth-bridge.js";
 
 const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
 const DEFAULT_PROBE_INTERVAL_MS = 75;
@@ -242,12 +247,13 @@ function createDefaultSpawnHost(
     }
 
     const ovsxRouterConfigPath = path.join(packageRoot, "ovsx-router-config.json");
-    const port = await allocateEphemeralPort();
+    const backendPort = await allocateEphemeralPort();
+    let bridge: LoopbackAuthBridge | null = null;
     const args = [
       backendMainPath,
       workspacePath,
       "--hostname=127.0.0.1",
-      `--port=${port}`,
+      `--port=${backendPort}`,
       `--plugins=local-dir:${pluginsDir}`,
       ...(fs.existsSync(ovsxRouterConfigPath)
         ? [`--ovsx-router-config=${ovsxRouterConfigPath}`]
@@ -310,6 +316,7 @@ function createDefaultSpawnHost(
       procState.exitCode = code;
       procState.exitSignal = signal;
       probeAbort.abort();
+      void bridge?.close().catch(() => undefined);
       for (const listener of exitListeners) {
         listener(code, signal);
       }
@@ -317,6 +324,9 @@ function createDefaultSpawnHost(
 
     const kill = async (signal: NodeJS.Signals | number = "SIGTERM"): Promise<void> => {
       probeAbort.abort();
+      if (bridge) {
+        await bridge.close().catch(() => undefined);
+      }
       const pid = child.pid;
       if (!pid || pid <= 0 || procState.spawnError !== null) {
         return;
@@ -458,9 +468,17 @@ function createDefaultSpawnHost(
       throw new Error("Failed to obtain child PID for spawned Gaolda IDE host");
     }
 
+    try {
+      bridge = await startLoopbackAuthBridge({ targetPort: backendPort });
+    } catch (err) {
+      probeAbort.abort();
+      await kill("SIGKILL");
+      throw err;
+    }
+
     const ready = (async () => {
       const deadline = Date.now() + bootTimeoutMs;
-      const probeUrl = `http://127.0.0.1:${port}/`;
+      const probeUrl = `http://127.0.0.1:${backendPort}/`;
 
       while (!probeAbort.signal.aborted && Date.now() <= deadline) {
         if (procState.spawnError) {
@@ -481,6 +499,14 @@ function createDefaultSpawnHost(
             signal: AbortSignal.any([probeAbort.signal, AbortSignal.timeout(500)]),
           });
           if (res.ok || (res.status >= 200 && res.status < 400)) {
+            const rawSetCookies =
+              typeof res.headers.getSetCookie === "function"
+                ? res.headers.getSetCookie()
+                : (res.headers.get("set-cookie") ?? undefined);
+            const token = extractTheiaConnectionToken(rawSetCookies);
+            if (token) {
+              bridge?.setToken(token);
+            }
             await res.body?.cancel().catch(() => undefined);
             return;
           }
@@ -508,14 +534,14 @@ function createDefaultSpawnHost(
       }
 
       throw new Error(
-        `Timed out waiting for Gaolda IDE host on port ${port} after ${bootTimeoutMs}ms`,
+        `Timed out waiting for Gaolda IDE host on port ${backendPort} after ${bootTimeoutMs}ms`,
       );
     })();
     ready.catch(() => undefined);
 
     return {
       pid,
-      port,
+      port: bridge.port,
       ready,
       kill,
       onExit: (listener) => {
