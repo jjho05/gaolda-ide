@@ -483,7 +483,7 @@ Gaolda-IDE/
 │   └── theia-ide/                # Editor Eclipse Theia 1.77 (19 módulos) + extensión nativa `gaolda-fim`
 ├── scripts/                      # Auditorías (telemetría/licencias), bench RAM, stress 8 GB, staging standalone
 ├── assets/brand/                 # Identidad visual "Cámara Abierta" (banner, marks, lockups, favicons)
-├── docs/                         # Especificaciones de arquitectura, identidad de marca, planes M1–M4 y QA
+├── docs/                         # Especificaciones de arquitectura, identidad de marca, planes M1–M5 y QA
 └── .github/workflows/            # CI 3-OS (`ci.yml`) y empaquetado standalone multi-OS (`release.yml`)
 ```
 
@@ -507,6 +507,7 @@ Gaolda-IDE/
 - **Plan 02 — Model Hub & Hybrid Router**: [`docs/superpowers/plans/gaolda-ide-plan-02-model-hub.md`](docs/superpowers/plans/gaolda-ide-plan-02-model-hub.md)
 - **Plan 03 — Cursor Layer, Worktrees & 5 CLIs**: [`docs/superpowers/plans/gaolda-ide-plan-03-cursor-worktrees-clis.md`](docs/superpowers/plans/gaolda-ide-plan-03-cursor-worktrees-clis.md)
 - **Plan 04 — Dual Spec Graph, Browser Preview & Release**: [`docs/superpowers/plans/gaolda-ide-plan-04-spec-graph-browser-release.md`](docs/superpowers/plans/gaolda-ide-plan-04-spec-graph-browser-release.md)
+- **Plan 05 — Pulido Daily-Driver, UX Zero-Clutter & CI 3-OS**: [`docs/superpowers/plans/gaolda-ide-plan-05-daily-driver-polish.md`](docs/superpowers/plans/gaolda-ide-plan-05-daily-driver-polish.md)
 - **Checklist QA Multi-OS**: [`docs/qa/milestone-1-cross-os-checklist.md`](docs/qa/milestone-1-cross-os-checklist.md)
 
 ---

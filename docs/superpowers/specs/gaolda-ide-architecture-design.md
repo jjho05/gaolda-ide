@@ -1,10 +1,10 @@
-# Gaolda IDE — Documento de Diseño Arquitectónico (v1.0 · Final para Aprobación)
+# Gaolda IDE — Documento de Diseño Arquitectónico (v1.1 · Implementado M1–M5)
 
 > **Producto:** **Gaolda IDE** (`gaolda` CLI)  
-> **Identidad Oficial:** *Cámara Abierta* (Paleta *Esmeralda → Teal Oceánico*) — ver [gaolda-brand-identity.md](gaolda-brand-identity.md)  
-> **Equipo:** 3 ingenieros (1 macOS, 1 Linux, 1 Windows — QA nativo en las 3 plataformas desde el día 1)  
-> **Objetivo de entrega:** Feria de Sistemas (día 7 del mes objetivo — confirmar mes exacto antes de calendarizar el plan) + uso diario del equipo  
-> **Licencia del proyecto:** MIT o Apache-2.0 *(decisión propuesta por el arquitecto; 100% compatible con EPL-2.0 / MIT / Apache-2.0; cero código copiado de repos AGPL/GPL/SUL)*
+> **Identidad Oficial:** *Cámara Abierta* (Paleta *Esmeralda → Teal Oceánico*) — ver [gaolda-brand-identity.md](./gaolda-brand-identity.md)  
+> **Equipo:** 3 ingenieros (1 macOS, 1 Linux, 1 Windows — QA nativo y CI en las 3 plataformas)  
+> **Estado:** Hitos 1, 2, 3, 4 y 5 implementados y verificados en `main` (CI verde en macOS, Linux y Windows)  
+> **Licencia del proyecto:** MIT o Apache-2.0 *(100% compatible con EPL-2.0 / MIT / Apache-2.0; cero código copiado de repos AGPL/GPL/SUL)*
 
 ---
 
@@ -183,11 +183,12 @@ Al iniciar `gaolda-daemon`, el **Hardware Profiler** detecta RAM total/libre, CP
 | **QA & Validación — Compañero 2 (Linux)** | Pruebas de instalación, **Gate crítico WebKitGTK**, Vulkan/CPU en `llama-server`, pruebas de estrés en hardware modesto y validación `.AppImage`/`.deb` | Ejecuta checklist Linux, registra métricas de RAM y abre bugs reproducibles |
 | **QA & Validación — Compañero 3 (Windows)** | Pruebas en **WebView2**, ConPTY (`node-pty` + CLIs), CUDA/Vulkan/CPU, Named Pipes/Keychain, pruebas offline y validación `.msi`/`.exe` + apoyo de stand/feria | Ejecuta checklist Windows, registra métricas de RAM y valida simulacro offline |
 
-### Secuencia de 4 Hitos Integrados (Paralelizados por Contrato)
-1. **Hito 1 · Contrato + Spike Gate + Cimientos Duales:** `packages/contracts` congelado; Spike Tauri v2 + Theia + 5 `.vsix` en los 3 SO (decisión binaria Tauri vs Lazy Electron); `gaolda-daemon` persistente + CLI base + Tema oficial *Cámara Abierta* + Lazy Boot del Modo App/IDE desde el inicio.
-2. **Hito 2 · Local Model Hub + Router Híbrido + Hardware Profiler:** `llama-server` on-demand + importador USB + buscador HF GGUF con semáforo RAM + autodetección Ollama/LM Studio (local/LAN) + APIs cloud en Keychain + perfiles Eco/Balanced/Performance.
-3. **Hito 3 · Capa Cursor + Flota Multi-Repo + Todos los CLIs:** `Tab FIM`, `Cmd/Ctrl+K`, Composer `@context`, Open VSX offline, worktrees multi-repo con promoción a worktree caliente en Modo IDE, agentes nativos (`oh-my-pi`) + adaptador declarativo 2-capas para `Claude Code`, `OpenCode`, `Codex`, `Pi` y `Gemini CLI` + MCP + `SKILL.md`.
-4. **Hito 4 · Spec Graph Dual + Browser Preview + Blindaje de Feria:** Spec Graph en modo Mapa + motor DAG ejecutable con sincronización Markdown, Cross-Session Messaging, Browser Preview Playwright/CDP on-demand, pruebas de estrés en equipo de **8 GB RAM**, simulacro **100% offline sin Wi-Fi** y empaquetado multiplataforma *(sin firma oficial paga de Apple/Windows para la feria — decisión propuesta)*.
+### Secuencia de 5 Hitos Integrados (Completados)
+1. **Hito 1 · Contrato + Spike Gate + Cimientos Duales ([Plan 01](../plans/gaolda-ide-plan-01-foundation.md)):** `packages/contracts` congelado; Tauri v2 + Theia + Open VSX en los 3 SO; `gaolda-daemon` persistente + CLI base + Tema oficial *Cámara Abierta* + Lazy Boot del Modo App/IDE desde el inicio.
+2. **Hito 2 · Local Model Hub + Router Híbrido + Hardware Profiler ([Plan 02](../plans/gaolda-ide-plan-02-model-hub.md)):** `llama-server` on-demand + importador USB + buscador HF GGUF con semáforo RAM + autodetección Ollama/LM Studio (local/LAN) + APIs cloud en Keychain + perfiles Eco/Balanced/Performance.
+3. **Hito 3 · Capa Cursor + Flota Multi-Repo + Todos los CLIs ([Plan 03](../plans/gaolda-ide-plan-03-cursor-worktrees-clis.md)):** `Tab FIM`, `Cmd/Ctrl+K`, Composer `@context`, Open VSX offline, worktrees multi-repo con promoción a worktree caliente en Modo IDE, agentes nativos + adaptador declarativo 2-capas para `Claude Code`, `OpenCode`, `Codex`, `Pi` y `Gemini CLI` + MCP + `SKILL.md` + Trust Grant.
+4. **Hito 4 · Spec Graph Dual + Browser Preview + Blindaje de Feria ([Plan 04](../plans/gaolda-ide-plan-04-spec-graph-browser-release.md)):** Spec Graph en modo Mapa + motor DAG ejecutable con sincronización Markdown, Cross-Session Messaging, Browser Preview CDP on-demand, pruebas de estrés en equipo de **8 GB RAM** (`stress:8gb`), simulacro **100% offline** y empaquetado standalone multiplataforma.
+5. **Hito 5 · Pulido Daily-Driver, UX Zero-Clutter y Release RC1 ([Plan 05](../plans/gaolda-ide-plan-05-daily-driver-polish.md)):** 19 módulos completos de Eclipse Theia 1.77, plugin integrado `gaolda-fim`, wizard de primera apertura + importador multi-IDE, Right Tool Rail (`38 px`), Browser Preview interactivo en vivo + DevTools CDP colapsable, Spec Graph SVG progresivo, ciclo de vida nativo macOS (`×` al Dock / `⌘Q` apagado limpio), hardening standalone (`otool -L` + `pnpm deploy`) y CI verde en macOS, Linux y Windows.
 
 ---
 
