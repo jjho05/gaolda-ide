@@ -2482,3 +2482,87 @@ textarea:focus-visible,
   border: 1px solid var(--gaolda-border-subtle);
   background: var(--gaolda-bg-canvas);
 }
+
+/* Milestone 5: Resizable Multitask Dock & Visual Spec Graph DAG */
+.gaolda-ide-split--resizing iframe {
+  pointer-events: none;
+}
+
+.gaolda-split-resizer {
+  flex: 0 0 5px;
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+
+.gaolda-split-resizer:hover,
+.gaolda-ide-split--resizing .gaolda-split-resizer {
+  background-color: var(--gaolda-accent);
+}
+
+.gaolda-ide-dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--gaolda-border-subtle);
+  background-color: var(--gaolda-bg-chrome);
+  overflow-x: auto;
+}
+
+.gaolda-ide-dock-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--gaolda-text-secondary);
+  font-family: var(--gaolda-font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.gaolda-ide-dock-tab:hover {
+  background-color: var(--gaolda-bg-hover);
+  color: var(--gaolda-text-primary);
+}
+
+.gaolda-ide-dock-tab--active {
+  background-color: var(--gaolda-bg-active);
+  color: var(--gaolda-text-primary);
+  font-weight: 600;
+}
+
+.gaolda-ide-dock-scroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.gaolda-spec-dag-canvas {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid var(--gaolda-border-subtle);
+  background: var(--gaolda-bg-canvas);
+  padding: 6px;
+}
+
+.gaolda-spec-dag-svg {
+  display: block;
+}
+
+.gaolda-spec-dag-node {
+  cursor: pointer;
+}
+
+.gaolda-m4-node-card--selected {
+  border-color: var(--gaolda-accent);
+  box-shadow: 0 0 0 1px var(--gaolda-accent);
+}

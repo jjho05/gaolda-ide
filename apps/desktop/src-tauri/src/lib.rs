@@ -76,6 +76,8 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     let close_folder_item = MenuItemBuilder::with_id("file.close_folder", "Close Folder")
         .accelerator("CmdOrCtrl+Shift+W")
         .build(app)?;
+    let onboarding_item =
+        MenuItemBuilder::with_id("file.onboarding", "Setup & Import Wizard…").build(app)?;
     let hibernate_ide_item =
         MenuItemBuilder::with_id("file.hibernate_ide", "Hibernate IDE").build(app)?;
 
@@ -83,6 +85,7 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&open_folder_item)
         .item(&close_folder_item)
         .separator()
+        .item(&onboarding_item)
         .item(&hibernate_ide_item)
         .separator()
         .item(&PredefinedMenuItem::close_window(app, None)?)
@@ -105,9 +108,22 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .accelerator("CmdOrCtrl+B")
         .build(app)?;
     let toggle_agent_panel_item =
-        MenuItemBuilder::with_id("view.toggle_agent_panel", "Toggle Agent Panel")
+        MenuItemBuilder::with_id("view.toggle_agent_panel", "Toggle Side Dock")
             .accelerator("CmdOrCtrl+L")
             .build(app)?;
+    let browser_preview_item =
+        MenuItemBuilder::with_id("view.browser_preview", "Browser Preview")
+            .accelerator("CmdOrCtrl+Shift+B")
+            .build(app)?;
+    let spec_graph_item = MenuItemBuilder::with_id("view.spec_graph", "Spec Graph")
+        .accelerator("CmdOrCtrl+Shift+G")
+        .build(app)?;
+    let worktrees_item = MenuItemBuilder::with_id("view.worktrees", "Worktrees & CLIs")
+        .accelerator("CmdOrCtrl+Shift+T")
+        .build(app)?;
+    let model_hub_item = MenuItemBuilder::with_id("view.model_hub", "Model Hub")
+        .accelerator("CmdOrCtrl+Shift+M")
+        .build(app)?;
     let cursor_inline_item =
         MenuItemBuilder::with_id("view.cursor_inline", "Inline Edit / Composer")
             .accelerator("CmdOrCtrl+K")
@@ -118,6 +134,11 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .separator()
         .item(&toggle_sidebar_item)
         .item(&toggle_agent_panel_item)
+        .separator()
+        .item(&browser_preview_item)
+        .item(&spec_graph_item)
+        .item(&worktrees_item)
+        .item(&model_hub_item)
         .separator()
         .item(&cursor_inline_item)
         .separator()

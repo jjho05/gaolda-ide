@@ -1,9 +1,40 @@
 import type { AgentHostStatus, ThemeId } from "@gaolda/contracts";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Messages } from "../i18n/messages.js";
-import type { IdeHostStatus, Project } from "../services/daemonClient.js";
+import type { DaemonClient, IdeHostStatus, Project } from "../services/daemonClient.js";
+import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
 import { CamaraAbiertaMark } from "./CamaraAbiertaMark.js";
 import type { SettingsSection } from "./SettingsView.js";
+import { SpecGraphView } from "./SpecGraphView.js";
+import { WorktreeFleetPanel } from "./WorktreeFleetPanel.js";
+
+export type IdeDockTab = "agents" | "preview" | "specs" | "worktrees";
+
+const DOCK_WIDTH_STORAGE_KEY = "gaolda.ideDockWidth";
+const DEFAULT_DOCK_WIDTH = 380;
+const MIN_DOCK_WIDTH = 280;
+const MAX_DOCK_WIDTH = 680;
+
+function readInitialDockWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(DOCK_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_DOCK_WIDTH;
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed)) {
+      return Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, parsed));
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return DEFAULT_DOCK_WIDTH;
+}
 
 function collapseDotSegments(segments: readonly string[], allowLeadingParent: boolean): string[] {
   const stack: string[] = [];
@@ -59,12 +90,17 @@ function normalizeComparablePath(rawPath: string): string {
 }
 
 export interface LazyIdeFrameProps {
+  client?: DaemonClient;
+  offlineMode?: boolean;
   activeProject: Project | null;
   projects?: Project[];
   onSelectProject?: (projectId: string) => void;
   ideStatus: IdeHostStatus;
   agentStatus?: AgentHostStatus;
   agentPanelOpen?: boolean;
+  dockTab?: IdeDockTab;
+  onSelectDockTab?: (tab: IdeDockTab) => void;
+  onPromotedWorktreeToIde?: (ideStatus: IdeHostStatus) => void;
   onEnsureAgent?: (projectId?: string) => Promise<void>;
   theme: ThemeId;
   sidebarVisible: boolean;
@@ -80,12 +116,17 @@ export interface LazyIdeFrameProps {
 }
 
 export function LazyIdeFrame({
+  client,
+  offlineMode = false,
   activeProject,
   projects = [],
   onSelectProject,
   ideStatus,
   agentStatus,
   agentPanelOpen = true,
+  dockTab: controlledDockTab,
+  onSelectDockTab,
+  onPromotedWorktreeToIde,
   onEnsureAgent,
   theme,
   sidebarVisible,
@@ -118,6 +159,54 @@ export function LazyIdeFrame({
   const [localError, setLocalError] = useState<string | null>(null);
   const [agentDockEnsuring, setAgentDockEnsuring] = useState(false);
   const [agentDockError, setAgentDockError] = useState<string | null>(null);
+  const [internalDockTab, setInternalDockTab] = useState<IdeDockTab>("agents");
+  const [dockWidth, setDockWidth] = useState<number>(readInitialDockWidth);
+  const [resizingDock, setResizingDock] = useState(false);
+
+  const activeDockTab = controlledDockTab ?? internalDockTab;
+  const setActiveDockTab = useCallback(
+    (next: IdeDockTab) => {
+      if (onSelectDockTab) {
+        onSelectDockTab(next);
+      } else {
+        setInternalDockTab(next);
+      }
+    },
+    [onSelectDockTab],
+  );
+
+  const startDockResize = useCallback(
+    (startEvent: ReactPointerEvent<HTMLDivElement>) => {
+      startEvent.preventDefault();
+      const startX = startEvent.clientX;
+      const startWidth = dockWidth;
+      setResizingDock(true);
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        const delta = startX - moveEvent.clientX;
+        const clamped = Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, startWidth + delta));
+        setDockWidth(clamped);
+      };
+
+      const handleUp = (upEvent: PointerEvent) => {
+        const delta = startX - upEvent.clientX;
+        const finalWidth = Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, startWidth + delta));
+        setDockWidth(finalWidth);
+        setResizingDock(false);
+        try {
+          window.localStorage.setItem(DOCK_WIDTH_STORAGE_KEY, String(Math.round(finalWidth)));
+        } catch {
+          // Ignore storage access errors
+        }
+        window.removeEventListener("pointermove", handleMove);
+        window.removeEventListener("pointerup", handleUp);
+      };
+
+      window.addEventListener("pointermove", handleMove);
+      window.addEventListener("pointerup", handleUp);
+    },
+    [dockWidth],
+  );
 
   const lastRequestedProjectIdRef = useRef<string | null>(null);
   const lastRequestedAgentProjectIdRef = useRef<string | null>(null);
@@ -497,7 +586,7 @@ export function LazyIdeFrame({
                 onClick={() => onOpenSettings("general")}
               >
                 <span>{t.shortcutSettings}</span>
-                <kbd className="gaolda-kbd">⇧⌘J</kbd>
+                <kbd className="gaolda-kbd">⌘,</kbd>
               </button>
               <button
                 type="button"
@@ -559,80 +648,166 @@ export function LazyIdeFrame({
             {hibernateError ?? errorMessage}
           </div>
         )}
-        <div className="gaolda-ide-split">
+        <div className={`gaolda-ide-split ${resizingDock ? "gaolda-ide-split--resizing" : ""}`}>
           <div className="gaolda-ide-primary">
             <iframe src={ideStatus.url} title={t.iframeTitle} className="gaolda-ide-frame" />
           </div>
           {showAgentDock && (
-            <aside className="gaolda-ide-agent-dock" aria-label={t.agentDockLabel}>
-              <div className="gaolda-ide-agent-dock-body">
-                {dockAgentReady && agentStatus.url ? (
-                  <iframe
-                    src={agentStatus.url}
-                    title={messages.agents.iframeTitle}
-                    className="gaolda-agent-frame"
-                  />
-                ) : agentDockError && !agentDockEnsuring ? (
-                  <div className="gaolda-ide-dock-state">
-                    <div className="gaolda-banner-error" role="alert">
-                      {agentDockError}
-                    </div>
-                    {onEnsureAgent && (
+            <>
+              <div
+                className="gaolda-split-resizer"
+                role="separator"
+                tabIndex={0}
+                aria-orientation="vertical"
+                aria-label="Resize side panel"
+                aria-valuemin={MIN_DOCK_WIDTH}
+                aria-valuemax={MAX_DOCK_WIDTH}
+                aria-valuenow={dockWidth}
+                onPointerDown={startDockResize}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    setDockWidth((w) => Math.min(MAX_DOCK_WIDTH, w + 24));
+                  } else if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    setDockWidth((w) => Math.max(MIN_DOCK_WIDTH, w - 24));
+                  }
+                }}
+              />
+              <aside
+                className="gaolda-ide-agent-dock"
+                aria-label={t.agentDockLabel}
+                style={{ flexBasis: `${dockWidth}px`, width: `${dockWidth}px` }}
+              >
+                {client && (
+                  <div className="gaolda-ide-dock-tabs" role="tablist" aria-label="Dock views">
+                    {(
+                      [
+                        ["agents", messages.topbar.agentsTab],
+                        ["preview", messages.settings.categories.browserPreview],
+                        ["specs", messages.settings.categories.specGraph],
+                        ["worktrees", messages.agents.worktreeLabel],
+                      ] as const
+                    ).map(([tabId, label]) => (
                       <button
+                        key={tabId}
                         type="button"
-                        className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-                        onClick={() => {
-                          lastRequestedAgentProjectIdRef.current = null;
-                          setAgentDockError(null);
-                          setAgentDockEnsuring(true);
-                          void onEnsureAgent(activeProject.id)
-                            .catch((err) => {
-                              if (mountedRef.current) {
-                                setAgentDockError(err instanceof Error ? err.message : String(err));
-                              }
-                            })
-                            .finally(() => {
-                              if (mountedRef.current) {
-                                setAgentDockEnsuring(false);
-                              }
-                            });
-                        }}
+                        role="tab"
+                        aria-selected={activeDockTab === tabId}
+                        className={`gaolda-ide-dock-tab ${activeDockTab === tabId ? "gaolda-ide-dock-tab--active" : ""}`}
+                        onClick={() => setActiveDockTab(tabId)}
                       >
-                        {messages.agents.retryBoot}
+                        {label}
                       </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="gaolda-ide-dock-state">
-                    <p className="gaolda-setting-desc">{messages.agents.bootingTitle}</p>
-                    {!agentDockEnsuring && agentStatus.state === "hibernated" && onEnsureAgent && (
-                      <button
-                        type="button"
-                        className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-                        onClick={() => {
-                          lastRequestedAgentProjectIdRef.current = activeProject.id;
-                          setAgentDockEnsuring(true);
-                          setAgentDockError(null);
-                          void onEnsureAgent(activeProject.id)
-                            .catch((err) => {
-                              if (mountedRef.current) {
-                                setAgentDockError(err instanceof Error ? err.message : String(err));
-                              }
-                            })
-                            .finally(() => {
-                              if (mountedRef.current) {
-                                setAgentDockEnsuring(false);
-                              }
-                            });
-                        }}
-                      >
-                        {messages.agents.wakeAgents}
-                      </button>
-                    )}
+                    ))}
                   </div>
                 )}
-              </div>
-            </aside>
+                <div className="gaolda-ide-agent-dock-body">
+                  {activeDockTab === "agents" || !client ? (
+                    dockAgentReady && agentStatus.url ? (
+                      <iframe
+                        src={agentStatus.url}
+                        title={messages.agents.iframeTitle}
+                        className="gaolda-agent-frame"
+                      />
+                    ) : agentDockError && !agentDockEnsuring ? (
+                      <div className="gaolda-ide-dock-state">
+                        <div className="gaolda-banner-error" role="alert">
+                          {agentDockError}
+                        </div>
+                        {onEnsureAgent && (
+                          <button
+                            type="button"
+                            className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                            onClick={() => {
+                              lastRequestedAgentProjectIdRef.current = null;
+                              setAgentDockError(null);
+                              setAgentDockEnsuring(true);
+                              void onEnsureAgent(activeProject.id)
+                                .catch((err) => {
+                                  if (mountedRef.current) {
+                                    setAgentDockError(
+                                      err instanceof Error ? err.message : String(err),
+                                    );
+                                  }
+                                })
+                                .finally(() => {
+                                  if (mountedRef.current) {
+                                    setAgentDockEnsuring(false);
+                                  }
+                                });
+                            }}
+                          >
+                            {messages.agents.retryBoot}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="gaolda-ide-dock-state">
+                        <p className="gaolda-setting-desc">{messages.agents.bootingTitle}</p>
+                        {!agentDockEnsuring &&
+                          agentStatus.state === "hibernated" &&
+                          onEnsureAgent && (
+                            <button
+                              type="button"
+                              className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                              onClick={() => {
+                                lastRequestedAgentProjectIdRef.current = activeProject.id;
+                                setAgentDockEnsuring(true);
+                                setAgentDockError(null);
+                                void onEnsureAgent(activeProject.id)
+                                  .catch((err) => {
+                                    if (mountedRef.current) {
+                                      setAgentDockError(
+                                        err instanceof Error ? err.message : String(err),
+                                      );
+                                    }
+                                  })
+                                  .finally(() => {
+                                    if (mountedRef.current) {
+                                      setAgentDockEnsuring(false);
+                                    }
+                                  });
+                              }}
+                            >
+                              {messages.agents.wakeAgents}
+                            </button>
+                          )}
+                      </div>
+                    )
+                  ) : activeDockTab === "preview" ? (
+                    <div className="gaolda-ide-dock-scroll">
+                      <BrowserPreviewPanel
+                        client={client}
+                        offlineMode={offlineMode}
+                        messages={messages}
+                      />
+                    </div>
+                  ) : activeDockTab === "specs" ? (
+                    <div className="gaolda-ide-dock-scroll">
+                      <SpecGraphView
+                        client={client}
+                        activeProject={activeProject}
+                        messages={messages}
+                      />
+                    </div>
+                  ) : (
+                    <div className="gaolda-ide-dock-scroll">
+                      <WorktreeFleetPanel
+                        client={client}
+                        projects={projects}
+                        activeProjectId={activeProject.id}
+                        offlineMode={offlineMode}
+                        {...(onPromotedWorktreeToIde
+                          ? { onPromotedToIde: onPromotedWorktreeToIde }
+                          : {})}
+                        messages={messages}
+                      />
+                    </div>
+                  )}
+                </div>
+              </aside>
+            </>
           )}
         </div>
       </section>

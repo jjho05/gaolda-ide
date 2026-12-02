@@ -96,6 +96,33 @@ export const LlamaRuntimeStatusSchema = z.object({
 export type LlamaRuntimeStatus = z.infer<typeof LlamaRuntimeStatusSchema>;
 
 /**
+ * Curated official `llama.cpp` runtime release entry for 1-click runtime installation.
+ */
+export const RuntimeCatalogEntrySchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  platform: z.enum(["darwin", "linux", "win32"]),
+  arch: z.enum(["arm64", "x64"]),
+  backend: GpuBackendSchema,
+  version: z.string().min(1),
+  fileName: z.string().min(1),
+  downloadUrl: z.string().url(),
+  recommended: z.boolean(),
+  notes: z.string().min(1),
+});
+export type RuntimeCatalogEntry = z.infer<typeof RuntimeCatalogEntrySchema>;
+
+/**
+ * Result payload returned by `projects.listFiles` for quick-edit file autocomplete.
+ */
+export const ProjectFilesResultSchema = z.object({
+  projectId: z.string().min(1),
+  files: z.array(z.string()),
+  truncated: z.boolean(),
+});
+export type ProjectFilesResult = z.infer<typeof ProjectFilesResultSchema>;
+
+/**
  * Lifecycle state of the on-demand `llama-server` local inference process.
  */
 export const ActiveLocalModelStateSchema = z.enum(["unloaded", "loading", "ready", "unloading"]);

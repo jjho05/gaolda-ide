@@ -36,9 +36,11 @@ import {
   type OnboardingDiscoverResult,
   type OnboardingImportResult,
   type Project,
+  type ProjectFilesResult,
   type RamEstimate,
   type ResolvedContextItem,
   type RpcMethod,
+  type RuntimeCatalogEntry,
   type SkillEntry,
   type SpecDispatchResult,
   type SpecGraphSnapshot,
@@ -63,6 +65,7 @@ export interface RpcMethodResultMap {
   "projects.list": Project[];
   "projects.register": Project;
   "projects.remove": { removed: boolean };
+  "projects.listFiles": ProjectFilesResult;
   "ide.status": IdeHostStatus;
   "ide.ensure": IdeHostStatus;
   "ide.hibernate": IdeHostStatus;
@@ -82,6 +85,7 @@ export interface RpcMethodResultMap {
   "models.importLocal": LocalModelEntry;
   "models.remove": { removed: boolean };
   "models.runtimeStatus": LlamaRuntimeStatus;
+  "models.runtimeCatalog": RuntimeCatalogEntry[];
   "models.installRuntime": LlamaRuntimeStatus;
   "models.importRuntime": LlamaRuntimeStatus;
   "models.load": ActiveLocalModelStatus;

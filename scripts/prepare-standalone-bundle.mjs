@@ -143,6 +143,20 @@ export function prepareStandaloneBundle(options = {}) {
     if (!targetTriple.includes("windows")) {
       fs.chmodSync(sidecarDestPath, 0o755);
     }
+
+    const stageDirs = [
+      ["packages/daemon/dist", "packages/daemon/dist"],
+      ["packages/theia-ide/dist", "packages/theia-ide/dist"],
+      ["packages/theia-ide/lib", "packages/theia-ide/lib"],
+      ["packages/agent-harness/dist", "packages/agent-harness/dist"],
+    ];
+    for (const [srcRel, dstRel] of stageDirs) {
+      const srcAbs = path.join(repoRoot, srcRel);
+      if (fs.existsSync(srcAbs)) {
+        fs.cpSync(srcAbs, path.join(resourcesDir, dstRel), { recursive: true, force: true });
+      }
+    }
+
     fs.writeFileSync(manifestDestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   }
 

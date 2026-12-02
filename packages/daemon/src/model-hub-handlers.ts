@@ -31,6 +31,7 @@ import {
   ModelRoutingConfigPatchSchema,
   type RamEstimate,
   type RpcMethod,
+  type RuntimeCatalogEntry,
   type TurnTokenEstimate,
   type UiPreferences,
 } from "@gaolda/contracts";
@@ -962,6 +963,109 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         "models.runtimeStatus",
         (): LlamaRuntimeStatus => requireLlamaController().runtimeStatus(),
       );
+
+      registerMethod("models.runtimeCatalog", async (): Promise<RuntimeCatalogEntry[]> => {
+        const hw = await opts.buildHardwareSnapshot();
+        const hostPlatform: "darwin" | "linux" | "win32" =
+          process.platform === "darwin"
+            ? "darwin"
+            : process.platform === "win32"
+              ? "win32"
+              : "linux";
+        const hostArch: "arm64" | "x64" = process.arch === "arm64" ? "arm64" : "x64";
+        const ver = "b5120";
+        const base = `https://github.com/ggml-org/llama.cpp/releases/download/${ver}`;
+
+        const entries: RuntimeCatalogEntry[] = [
+          {
+            id: "llama-darwin-arm64-metal",
+            label: "macOS Apple Silicon (Metal GPU)",
+            platform: "darwin",
+            arch: "arm64",
+            backend: "metal",
+            version: ver,
+            fileName: `llama-${ver}-bin-macos-arm64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-macos-arm64.zip`,
+            recommended: hostPlatform === "darwin" && hostArch === "arm64",
+            notes: "Official ggml-org llama.cpp build with Metal acceleration for M1/M2/M3/M4.",
+          },
+          {
+            id: "llama-darwin-x64-cpu",
+            label: "macOS Intel (CPU)",
+            platform: "darwin",
+            arch: "x64",
+            backend: "cpu",
+            version: ver,
+            fileName: `llama-${ver}-bin-macos-x64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-macos-x64.zip`,
+            recommended: hostPlatform === "darwin" && hostArch === "x64",
+            notes: "Official ggml-org llama.cpp build for Intel macOS.",
+          },
+          {
+            id: "llama-linux-x64-vulkan",
+            label: "Linux x64 (Vulkan GPU)",
+            platform: "linux",
+            arch: "x64",
+            backend: "vulkan",
+            version: ver,
+            fileName: `llama-${ver}-bin-ubuntu-vulkan-x64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-vulkan-x64.zip`,
+            recommended: hostPlatform === "linux" && hw.gpuBackend === "vulkan",
+            notes: "Official ggml-org llama.cpp Linux build with Vulkan GPU support.",
+          },
+          {
+            id: "llama-linux-x64-cpu",
+            label: "Linux x64 (CPU AVX2)",
+            platform: "linux",
+            arch: "x64",
+            backend: "cpu",
+            version: ver,
+            fileName: `llama-${ver}-bin-ubuntu-x64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-x64.zip`,
+            recommended: hostPlatform === "linux" && hw.gpuBackend !== "vulkan",
+            notes: "Official ggml-org llama.cpp Linux CPU build (zero GPU driver deps).",
+          },
+          {
+            id: "llama-win32-x64-cuda",
+            label: "Windows x64 (NVIDIA CUDA)",
+            platform: "win32",
+            arch: "x64",
+            backend: "cuda",
+            version: ver,
+            fileName: `llama-${ver}-bin-win-cuda-cu12.4-x64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-win-cuda-cu12.4-x64.zip`,
+            recommended: hostPlatform === "win32" && hw.gpuBackend === "cuda",
+            notes: "Official ggml-org llama.cpp Windows build with CUDA 12.4 acceleration.",
+          },
+          {
+            id: "llama-win32-x64-vulkan",
+            label: "Windows x64 (Vulkan / AMD / Intel GPU)",
+            platform: "win32",
+            arch: "x64",
+            backend: "vulkan",
+            version: ver,
+            fileName: `llama-${ver}-bin-win-vulkan-x64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-win-vulkan-x64.zip`,
+            recommended: hostPlatform === "win32" && hw.gpuBackend === "vulkan",
+            notes: "Official ggml-org llama.cpp Windows build with Vulkan GPU acceleration.",
+          },
+          {
+            id: "llama-win32-x64-cpu",
+            label: "Windows x64 (CPU AVX2)",
+            platform: "win32",
+            arch: "x64",
+            backend: "cpu",
+            version: ver,
+            fileName: `llama-${ver}-bin-win-avx2-x64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-win-avx2-x64.zip`,
+            recommended:
+              hostPlatform === "win32" && hw.gpuBackend !== "cuda" && hw.gpuBackend !== "vulkan",
+            notes: "Official ggml-org llama.cpp Windows CPU build.",
+          },
+        ];
+
+        return entries.sort((a, b) => Number(b.recommended) - Number(a.recommended));
+      });
 
       registerMethod("models.installRuntime", async (params): Promise<LlamaRuntimeStatus> => {
         const parsed = InstallRuntimeParamsSchema.safeParse(params);

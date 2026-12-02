@@ -1,0 +1,21 @@
+{
+  "name": "gaolda-fim",
+  "displayName": "Gaolda Tab Autocomplete (FIM)",
+  "description": "Local-first Fill-in-the-Middle ghost-text autocomplete wired to gaolda-daemon.",
+  "version": "0.1.0",
+  "publisher": "gaolda",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "gaolda.fim.toggle",
+        "title": "Gaolda: Toggle Tab Autocomplete (FIM)"
+      }
+    ]
+  }
+}

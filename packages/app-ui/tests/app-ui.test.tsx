@@ -60,7 +60,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i })).toBeInTheDocument();
     expect(screen.getByText("Gaolda IDE")).toBeInTheDocument();
     expect(screen.getByText("⌘E")).toBeInTheDocument();
-    expect(screen.getByText("⇧⌘J")).toBeInTheDocument();
+    expect(screen.getByText("⌘,")).toBeInTheDocument();
     expect(screen.getByText("⌘O")).toBeInTheDocument();
     expect(screen.getByText(/IDE: Hibernado/i)).toBeInTheDocument();
     expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
@@ -2832,7 +2832,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     // 1. Spec Graph Dual
     fireEvent.click(screen.getByRole("button", { name: /Spec Graph \(DAG\)/i }));
-    await waitFor(() => expect(screen.getByText("Build API")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText("Build API").length).toBeGreaterThanOrEqual(2));
 
     fireEvent.click(screen.getByRole("button", { name: /^Executable DAG$/i }));
     await waitFor(() =>
@@ -2855,5 +2855,145 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Stop$/i }));
     await waitFor(() => expect(call).toHaveBeenCalledWith("browser.stop", {}));
+  });
+
+  it("supports Milestone 5 multitask resizable IDE dock (Agents/Preview/Specs/Worktrees), SVG DAG canvas, smart Cmd+K file autocomplete, and persisted lastActiveProjectId", async () => {
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") {
+        return [
+          { id: "proj-1", name: "Alpha", path: "/tmp/alpha", lastOpenedAt: null },
+          { id: "proj-2", name: "Beta", path: "/tmp/beta", lastOpenedAt: null },
+        ];
+      }
+      if (method === "settings.get") {
+        return {
+          locale: "en",
+          theme: "gaolda-dark",
+          startupMode: "ide",
+          offlineMode: false,
+          onboardingCompleted: true,
+          lastActiveProjectId: "proj-2",
+          workspaceClosed: false,
+        };
+      }
+      if (method === "settings.set") return { ...params };
+      if (method === "ide.status" || method === "ide.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:4100/",
+          workspacePath: "/tmp/beta",
+          pid: 1234,
+        };
+      }
+      if (method === "agent.status" || method === "agent.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:4101/",
+          workspacePath: "/tmp/beta",
+          pid: 1235,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "projects.listFiles") {
+        return { projectId: "proj-2", files: ["src/index.ts", "src/api.ts"], truncated: false };
+      }
+      if (method === "models.activeStatus") {
+        return {
+          state: "ready",
+          modelId: "qwen-coder",
+          modelName: "Qwen2.5-Coder 3B",
+          port: 8080,
+          baseUrl: "http://127.0.0.1:8080",
+          pid: 999,
+          ctxSize: 4096,
+          estimatedRamMb: 2100,
+          tokensPerSec: 32,
+          lastUsedAt: null,
+        };
+      }
+      if (method === "specs.load") {
+        return {
+          projectId: "proj-2",
+          repoPath: "/tmp/beta",
+          mode: "navigator",
+          nodes: [
+            {
+              id: "spec-a",
+              title: "Core Auth",
+              filePath: ".gaolda/specs/spec-a.md",
+              dependsOn: [],
+              status: "done",
+              mode: "navigator",
+              agentProfile: "architect",
+              worktree: null as string | null,
+              bodyPreview: "Auth",
+              unblocked: true,
+              inCycle: false,
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+            {
+              id: "spec-b",
+              title: "Checkout API",
+              filePath: ".gaolda/specs/spec-b.md",
+              dependsOn: ["spec-a"],
+              status: "ready",
+              mode: "navigator",
+              agentProfile: "backend",
+              worktree: null as string | null,
+              bodyPreview: "Checkout",
+              unblocked: true,
+              inCycle: false,
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+          ],
+          edges: [{ from: "spec-a", to: "spec-b", satisfied: true }],
+          topologicalOrder: ["spec-a", "spec-b"],
+          cyclePaths: [],
+          maxParallelWorkers: 1,
+          activeWorkers: 0,
+        };
+      }
+      if (method === "browser.discover") return [];
+      if (method === "browser.status") {
+        return {
+          state: "stopped",
+          browserId: null,
+          browserName: null,
+          executablePath: null,
+          pid: null,
+          cdpPort: null,
+          activeUrl: null,
+          pageTitle: null,
+          detectedLocalPorts: [],
+        };
+      }
+      if (method === "browser.detectPorts") return [];
+      return {};
+    });
+
+    const client = { call, onEvent: () => () => {} };
+    render(<App client={client} initialMode="ide" initialLocale="en" />);
+
+    await waitFor(() => {
+      const select = screen.getByLabelText("Active repository") as HTMLSelectElement;
+      expect(select.value).toBe("proj-2");
+    });
+
+    const specsTab = await screen.findByRole("tab", { name: /Spec Graph/i });
+    fireEvent.click(specsTab);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("spec-dag-canvas")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Edit \/ Composer/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("cursor-active-model")).toHaveTextContent(/Qwen2\.5-Coder 3B/i);
+    });
+    expect(call).toHaveBeenCalledWith("projects.listFiles", {
+      projectId: "proj-2",
+      limit: 250,
+    });
   });
 });

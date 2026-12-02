@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -1015,6 +1016,78 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new RpcParamsError("Invalid params for projects.remove", parsed.error.flatten());
     }
     return { removed: requireRegistry().remove(parsed.data.id) };
+  });
+
+  handlers.set("projects.listFiles", (params) => {
+    const projectId =
+      typeof params.projectId === "string" && params.projectId.trim().length > 0
+        ? params.projectId.trim()
+        : "";
+    if (!projectId) {
+      throw new RpcParamsError("Missing projectId for projects.listFiles");
+    }
+    const project = requireRegistry().getById(projectId);
+    if (!project) {
+      throw new RpcParamsError(`Unknown projectId: ${projectId}`);
+    }
+    const rawQuery = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
+    const rawLimit = typeof params.limit === "number" ? params.limit : 200;
+    const limit = Math.max(1, Math.min(500, Math.floor(rawLimit)));
+
+    const IGNORED_DIRS = new Set([
+      ".git",
+      "node_modules",
+      "dist",
+      "lib",
+      "target",
+      ".turbo",
+      ".next",
+      "out",
+      "build",
+      "coverage",
+      "__pycache__",
+      ".venv",
+      "venv",
+    ]);
+
+    const files: string[] = [];
+    let truncated = false;
+    const repoRoot = path.resolve(project.path);
+
+    const walk = (dir: string, depth: number): void => {
+      if (truncated || depth > 8) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (truncated) return;
+        if (entry.isSymbolicLink()) continue;
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(repoRoot, full).replaceAll("\\", "/");
+        if (entry.isDirectory()) {
+          if (IGNORED_DIRS.has(entry.name) || rel === ".gaolda/worktrees") continue;
+          walk(full, depth + 1);
+        } else if (entry.isFile()) {
+          if (rawQuery.length === 0 || rel.toLowerCase().includes(rawQuery)) {
+            if (files.length >= limit) {
+              truncated = true;
+              return;
+            }
+            files.push(rel);
+          }
+        }
+      }
+    };
+
+    if (fs.existsSync(repoRoot)) {
+      walk(repoRoot, 0);
+    }
+
+    return { projectId: project.id, files, truncated };
   });
 
   handlers.set("settings.get", () => getPersistedUiPreferences());

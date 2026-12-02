@@ -46,19 +46,19 @@ jobs:
           - label: macOS Apple Silicon (.dmg)
             platform: macos-latest
             target: aarch64-apple-darwin
-            args: "--target aarch64-apple-darwin"
+            args: "--target aarch64-apple-darwin --config src-tauri/tauri.standalone.conf.json"
           - label: macOS Intel (.dmg)
             platform: macos-latest
             target: x86_64-apple-darwin
-            args: "--target x86_64-apple-darwin"
+            args: "--target x86_64-apple-darwin --config src-tauri/tauri.standalone.conf.json"
           - label: Linux x64 (.AppImage / .deb)
             platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            args: ""
+            args: "--config src-tauri/tauri.standalone.conf.json"
           - label: Windows x64 (.msi / .exe)
             platform: windows-latest
             target: x86_64-pc-windows-msvc
-            args: ""
+            args: "--config src-tauri/tauri.standalone.conf.json"
 
     steps:
       - name: Checkout repository

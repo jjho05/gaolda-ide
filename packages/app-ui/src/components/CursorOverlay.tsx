@@ -1,10 +1,13 @@
 import type {
+  ActiveLocalModelStatus,
   ComposerFileChange,
   ComposerPlan,
   InlineEditProposal,
+  ModelRoutingConfig,
   Project,
+  ProjectFilesResult,
 } from "@gaolda/contracts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import { type DaemonClient, callTypedRpc } from "../services/daemonClient.js";
 
@@ -56,6 +59,56 @@ export function CursorOverlay({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [repoFiles, setRepoFiles] = useState<string[]>([]);
+  const [activeModelLabel, setActiveModelLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+
+    const hydrateOverlayMeta = async () => {
+      const [filesRes, localRes, routerRes] = await Promise.allSettled([
+        activeProject
+          ? callTypedRpc(client, "projects.listFiles", { projectId: activeProject.id, limit: 250 })
+          : Promise.resolve(null),
+        callTypedRpc(client, "models.activeStatus", {}),
+        callTypedRpc(client, "router.getConfig", {}),
+      ]);
+
+      if (!alive) return;
+
+      if (
+        filesRes.status === "fulfilled" &&
+        filesRes.value &&
+        Array.isArray((filesRes.value as ProjectFilesResult).files)
+      ) {
+        setRepoFiles((filesRes.value as ProjectFilesResult).files);
+      } else {
+        setRepoFiles([]);
+      }
+
+      let modelText: string | null = null;
+      if (localRes.status === "fulfilled") {
+        const local = localRes.value as ActiveLocalModelStatus | null;
+        if (local && local.state === "ready" && local.modelName) {
+          modelText = `Local · ${local.modelName}`;
+        }
+      }
+      if (!modelText && routerRes.status === "fulfilled") {
+        const route = routerRes.value as ModelRoutingConfig | null;
+        const chosen = route?.agentModel || route?.chatModel || null;
+        if (chosen) {
+          modelText = chosen;
+        }
+      }
+      setActiveModelLabel(modelText);
+    };
+
+    void hydrateOverlayMeta();
+    return () => {
+      alive = false;
+    };
+  }, [activeProject, client, open]);
 
   if (!open) return null;
 
@@ -168,14 +221,21 @@ export function CursorOverlay({
               {t.composerTab}
             </button>
           </div>
-          <button
-            type="button"
-            className="gaolda-btn gaolda-btn--compact"
-            aria-label={t.closeBtn}
-            onClick={onClose}
-          >
-            {t.closeBtn}
-          </button>
+          <div className="gaolda-actions">
+            {activeModelLabel && (
+              <span className="gaolda-badge gaolda-badge--ready" data-testid="cursor-active-model">
+                {activeModelLabel}
+              </span>
+            )}
+            <button
+              type="button"
+              className="gaolda-btn gaolda-btn--compact"
+              aria-label={t.closeBtn}
+              onClick={onClose}
+            >
+              {t.closeBtn}
+            </button>
+          </div>
         </div>
 
         {!activeProject && <p className="gaolda-setting-desc">{t.noActiveProject}</p>}
@@ -191,12 +251,18 @@ export function CursorOverlay({
             <div className="gaolda-inline-form">
               <input
                 type="text"
+                list="gaolda-repo-files-list"
                 className="gaolda-input"
                 aria-label={t.filePathLabel}
                 placeholder="src/index.ts"
                 value={filePath}
                 onChange={(e) => setFilePath(e.target.value)}
               />
+              <datalist id="gaolda-repo-files-list">
+                {repoFiles.map((f) => (
+                  <option key={f} value={f} />
+                ))}
+              </datalist>
               <input
                 type="number"
                 className="gaolda-input gaolda-input--narrow"
@@ -293,6 +359,27 @@ export function CursorOverlay({
                 );
               })}
             </div>
+            {repoFiles.length > 0 && (
+              <div className="gaolda-inline-form">
+                <select
+                  aria-label="@file quick insert"
+                  className="gaolda-select"
+                  value=""
+                  onChange={(e) => {
+                    const picked = e.target.value;
+                    if (!picked) return;
+                    setComposerPrompt((prev) => `${prev}${prev ? " " : ""}@file:${picked}`);
+                  }}
+                >
+                  <option value="">+ @file: ({repoFiles.length})</option>
+                  {repoFiles.slice(0, 60).map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <textarea
               className="gaolda-textarea"
               rows={3}

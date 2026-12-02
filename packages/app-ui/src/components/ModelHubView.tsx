@@ -1,3 +1,4 @@
+import type { RuntimeCatalogEntry } from "@gaolda/contracts";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import {
@@ -418,6 +419,8 @@ export function ModelHubView({
   const [chatTokenEstimate, setChatTokenEstimate] = useState<TurnTokenEstimate>(() =>
     estimateTurnTokensFallback("chat", true),
   );
+  const [runtimeCatalog, setRuntimeCatalog] = useState<RuntimeCatalogEntry[]>([]);
+  const [selectedRuntimeId, setSelectedRuntimeId] = useState<string>("");
   const [agentTokenEstimate, setAgentTokenEstimate] = useState<TurnTokenEstimate>(() =>
     estimateTurnTokensFallback("agent", true),
   );
@@ -522,16 +525,35 @@ export function ModelHubView({
   );
 
   const refreshHubState = useCallback(async () => {
-    const [listRes, catRes, rtRes, activeRes, provRes, routerRes] = await Promise.allSettled([
-      rpc.listModels(),
-      rpc.catalog(),
-      rpc.runtimeStatus(),
-      rpc.activeStatus(),
-      rpc.listProviders(),
-      rpc.getRouterConfig(),
-    ]);
+    const [listRes, catRes, rtRes, activeRes, provRes, routerRes, rtCatRes] =
+      await Promise.allSettled([
+        rpc.listModels(),
+        rpc.catalog(),
+        rpc.runtimeStatus(),
+        rpc.activeStatus(),
+        rpc.listProviders(),
+        rpc.getRouterConfig(),
+        rpc.runtimeCatalog ? rpc.runtimeCatalog() : Promise.resolve([]),
+      ]);
 
     if (!mountedRef.current) return;
+
+    if (rtCatRes.status === "fulfilled" && Array.isArray(rtCatRes.value)) {
+      const validEntries = rtCatRes.value.filter(
+        (item): item is RuntimeCatalogEntry =>
+          typeof item === "object" &&
+          item !== null &&
+          typeof (item as RuntimeCatalogEntry).id === "string" &&
+          typeof (item as RuntimeCatalogEntry).downloadUrl === "string",
+      );
+      setRuntimeCatalog(validEntries);
+      if (validEntries.length > 0) {
+        const rec = validEntries.find((e) => e.recommended) ?? validEntries[0];
+        if (rec) {
+          setSelectedRuntimeId((prev) => prev || rec.id);
+        }
+      }
+    }
 
     const nextModels =
       listRes.status === "fulfilled" && Array.isArray(listRes.value)
@@ -1594,6 +1616,71 @@ export function ModelHubView({
                 </button>
               </div>
             </form>
+
+            {runtimeCatalog.length > 0 && (
+              <div className="gaolda-mh-subform" data-testid="runtime-one-click-box">
+                <div className="gaolda-mh-form-grid">
+                  <div className="gaolda-field">
+                    <label htmlFor="gaolda-runtime-catalog-select">
+                      {t.runtime.heading} (1-Click)
+                    </label>
+                    <select
+                      id="gaolda-runtime-catalog-select"
+                      className="gaolda-select"
+                      value={selectedRuntimeId}
+                      disabled={offlineMode || hubBusy}
+                      onChange={(e) => setSelectedRuntimeId(e.target.value)}
+                    >
+                      {runtimeCatalog.map((entry) => (
+                        <option key={entry.id} value={entry.id}>
+                          {entry.recommended ? "★ " : ""}
+                          {entry.label} ({entry.version})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="gaolda-actions">
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--primary"
+                    disabled={hubBusy || offlineMode || !selectedRuntimeId}
+                    onClick={() => {
+                      const entry = runtimeCatalog.find((e) => e.id === selectedRuntimeId);
+                      if (!entry) return;
+                      setHubBusy(true);
+                      setHubError(null);
+                      setHubNotice(null);
+                      void rpc
+                        .installRuntime({
+                          url: entry.downloadUrl,
+                          backend: entry.backend,
+                          version: entry.version,
+                          fileName: entry.fileName,
+                        })
+                        .then((installed) => {
+                          if (!mountedRef.current) return;
+                          if (isLlamaRuntimeStatus(installed)) {
+                            setRuntimeStatus(installed);
+                          }
+                          setHubNotice(`${entry.label} (${entry.version})`);
+                        })
+                        .catch((err) => {
+                          if (!mountedRef.current) return;
+                          setHubError(err instanceof Error ? err.message : String(err));
+                        })
+                        .finally(() => {
+                          if (mountedRef.current) {
+                            setHubBusy(false);
+                          }
+                        });
+                    }}
+                  >
+                    {t.runtime.installBtn} (1-Click)
+                  </button>
+                </div>
+              </div>
+            )}
 
             <form className="gaolda-mh-subform" onSubmit={(e) => void handleInstallRuntime(e)}>
               <div className="gaolda-mh-form-grid">

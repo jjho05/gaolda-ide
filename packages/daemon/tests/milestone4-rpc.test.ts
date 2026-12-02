@@ -169,6 +169,31 @@ describe("daemon Milestone 4 end-to-end RPC integration (Dual Spec Graph + Brows
       /Offline Mode/i,
     );
 
+    // Milestone 5: projects.listFiles + models.runtimeCatalog
+    fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, "node_modules", "ignored-pkg"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "src", "app.ts"), "export const ok = true;\n", "utf8");
+    fs.writeFileSync(
+      path.join(repoDir, "node_modules", "ignored-pkg", "index.js"),
+      "module.exports = {};\n",
+      "utf8",
+    );
+
+    const fileList = await callRpc<{ projectId: string; files: string[]; truncated: boolean }>(
+      info,
+      "projects.listFiles",
+      { projectId: project.id, query: "app" },
+    );
+    expect(fileList.projectId).toBe(project.id);
+    expect(fileList.files).toContain("src/app.ts");
+    expect(fileList.files.some((f) => f.includes("node_modules"))).toBe(false);
+
+    const runtimeCatalog = await callRpc<
+      Array<{ id: string; recommended: boolean; downloadUrl: string }>
+    >(info, "models.runtimeCatalog", {});
+    expect(runtimeCatalog.length).toBeGreaterThanOrEqual(4);
+    expect(runtimeCatalog.some((r) => r.recommended)).toBe(true);
+
     // Daemon stop cleanly stops running browser preview
     await activeServer.stop();
     activeServer = null;

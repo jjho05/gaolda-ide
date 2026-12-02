@@ -45,11 +45,13 @@ import type {
   OnboardingDiscoverResult,
   OnboardingImportResult,
   Project,
+  ProjectFilesResult,
   RamEstimate,
   RamFitStatus,
   ResolvedContextItem,
   ResourceProfile,
   RpcMethod,
+  RuntimeCatalogEntry,
   SkillEntry,
   SpecDispatchResult,
   SpecGraphSnapshot,
@@ -134,6 +136,7 @@ export interface RpcMethodResultMap {
   "projects.list": Project[];
   "projects.register": Project;
   "projects.remove": { removed: boolean };
+  "projects.listFiles": ProjectFilesResult;
   "ide.status": IdeHostStatus;
   "ide.ensure": IdeHostStatus;
   "ide.hibernate": IdeHostStatus;
@@ -153,6 +156,7 @@ export interface RpcMethodResultMap {
   "models.importLocal": LocalModelEntry;
   "models.remove": { removed: boolean };
   "models.runtimeStatus": LlamaRuntimeStatus;
+  "models.runtimeCatalog": RuntimeCatalogEntry[];
   "models.installRuntime": LlamaRuntimeStatus;
   "models.importRuntime": LlamaRuntimeStatus;
   "models.load": ActiveLocalModelStatus;
@@ -803,6 +807,7 @@ export interface ModelHubRpcClient {
   }) => Promise<LocalModelEntry>;
   removeModel: (params: { id: string; deleteFile?: boolean }) => Promise<{ removed: boolean }>;
   runtimeStatus: () => Promise<LlamaRuntimeStatus>;
+  runtimeCatalog?: () => Promise<RuntimeCatalogEntry[]>;
   installRuntime: (params: {
     url: string;
     expectedSha256?: string;
@@ -865,6 +870,7 @@ export function createModelHubRpc(client: DaemonClient): ModelHubRpcClient {
     importLocalModel: (params) => callTypedRpc(client, "models.importLocal", params),
     removeModel: (params) => callTypedRpc(client, "models.remove", params),
     runtimeStatus: () => callTypedRpc(client, "models.runtimeStatus", {}),
+    runtimeCatalog: () => callTypedRpc(client, "models.runtimeCatalog", {}),
     installRuntime: (params) => callTypedRpc(client, "models.installRuntime", params),
     importRuntime: (params) => callTypedRpc(client, "models.importRuntime", params),
     loadModel: (params) => callTypedRpc(client, "models.load", params),

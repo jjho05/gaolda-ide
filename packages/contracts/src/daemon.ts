@@ -34,6 +34,8 @@ export const UiPreferencesSchema = z.object({
   startupMode: StartupModeSchema.default("ide"),
   offlineMode: z.boolean().default(false),
   onboardingCompleted: z.boolean().default(false),
+  lastActiveProjectId: z.string().nullable().optional(),
+  workspaceClosed: z.boolean().optional(),
 });
 export type UiPreferences = z.infer<typeof UiPreferencesSchema>;
 

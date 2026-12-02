@@ -10,7 +10,7 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityBar } from "./components/ActivityBar.js";
 import { CursorOverlay, type CursorOverlayTab } from "./components/CursorOverlay.js";
-import { LazyIdeFrame } from "./components/LazyIdeFrame.js";
+import { type IdeDockTab, LazyIdeFrame } from "./components/LazyIdeFrame.js";
 import { ModeAppView } from "./components/ModeAppView.js";
 import { OnboardingWizard } from "./components/OnboardingWizard.js";
 import { type SettingsSection, SettingsView } from "./components/SettingsView.js";
@@ -238,6 +238,12 @@ function parsePartialUiPreferences(raw: unknown): UiPreferencesPatch {
   if (typeof obj.onboardingCompleted === "boolean") {
     patch.onboardingCompleted = obj.onboardingCompleted;
   }
+  if (typeof obj.lastActiveProjectId === "string" || obj.lastActiveProjectId === null) {
+    patch.lastActiveProjectId = obj.lastActiveProjectId;
+  }
+  if (typeof obj.workspaceClosed === "boolean") {
+    patch.workspaceClosed = obj.workspaceClosed;
+  }
   return patch;
 }
 
@@ -280,6 +286,7 @@ export function App({
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
   const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(true);
+  const [dockTab, setDockTab] = useState<IdeDockTab>("agents");
   const [showAddRepoForm, setShowAddRepoForm] = useState<boolean>(false);
 
   const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
@@ -297,6 +304,7 @@ export function App({
   const editorSettingsSeqRef = useRef(0);
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
+  const openFolderRef = useRef<() => void>(() => undefined);
 
   const userModifiedPrefsRef = useRef({
     locale: false,
@@ -340,8 +348,13 @@ export function App({
 
       if (!active) return;
 
+      let persistedLastProjectId: string | null | undefined;
+      let persistedWorkspaceClosed: boolean | undefined;
+
       if (settingsRes.status === "fulfilled") {
         const prefs = parsePartialUiPreferences(settingsRes.value);
+        persistedLastProjectId = prefs.lastActiveProjectId;
+        persistedWorkspaceClosed = prefs.workspaceClosed;
         if (
           prefs.locale !== undefined &&
           !pinnedPropsRef.current.hasInitialLocale &&
@@ -387,13 +400,22 @@ export function App({
       if (projRes.status === "fulfilled" && isProjectList(projRes.value)) {
         const projectList = projRes.value;
         setProjects(projectList);
-        const firstProject = projectList[0];
-        setActiveProjectId((prev) => {
-          if (prev && projectList.some((p) => p.id === prev)) {
-            return prev;
-          }
-          return firstProject?.id ?? null;
-        });
+        if (persistedWorkspaceClosed === true) {
+          setWorkspaceClosed(true);
+          setActiveProjectId(null);
+        } else {
+          const restored =
+            typeof persistedLastProjectId === "string"
+              ? projectList.find((p) => p.id === persistedLastProjectId)
+              : undefined;
+          const firstProject = restored ?? projectList[0];
+          setActiveProjectId((prev) => {
+            if (prev && projectList.some((p) => p.id === prev)) {
+              return prev;
+            }
+            return firstProject?.id ?? null;
+          });
+        }
       } else if (projRes.status === "rejected") {
         setErrorMessage(
           projRes.reason instanceof Error ? projRes.reason.message : String(projRes.reason),
@@ -468,6 +490,12 @@ export function App({
       if (!event.shiftKey && key === "l") {
         event.preventDefault();
         setAgentPanelOpen((prev) => !prev);
+        return;
+      }
+
+      if (!event.shiftKey && key === "o") {
+        event.preventDefault();
+        openFolderRef.current();
       }
     }
 
@@ -784,16 +812,25 @@ export function App({
     setMode(nextMode);
   }, []);
 
-  const handleSelectProject = useCallback((projectId: string) => {
-    setWorkspaceClosed(false);
-    setActiveProjectId(projectId);
-  }, []);
+  const handleSelectProject = useCallback(
+    (projectId: string) => {
+      setWorkspaceClosed(false);
+      setActiveProjectId(projectId);
+      void client
+        .call("settings.set", { lastActiveProjectId: projectId, workspaceClosed: false })
+        .catch(() => undefined);
+    },
+    [client],
+  );
 
   const handleCloseFolder = useCallback(() => {
     setWorkspaceClosed(true);
     setActiveProjectId(null);
+    void client
+      .call("settings.set", { lastActiveProjectId: null, workspaceClosed: true })
+      .catch(() => undefined);
     void handleHibernateIde().catch(() => undefined);
-  }, [handleHibernateIde]);
+  }, [client, handleHibernateIde]);
 
   const handleOpenInIde = useCallback((projectId: string) => {
     userModifiedPrefsRef.current.mode = true;
@@ -840,6 +877,7 @@ export function App({
     setMode("app");
     setShowAddRepoForm((prev) => !prev);
   }, [effectivePickFolder, handleRegisterProject]);
+  openFolderRef.current = handleTopBarAddProject;
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -859,6 +897,9 @@ export function App({
             handleCloseFolder();
           } else if (action === "file.hibernate_ide") {
             void handleHibernateIde().catch(() => undefined);
+          } else if (action === "file.onboarding") {
+            setSettingsOpen(false);
+            setOnboardingOpen(true);
           } else if (action === "view.toggle_mode") {
             userModifiedPrefsRef.current.mode = true;
             setSettingsOpen(false);
@@ -870,6 +911,36 @@ export function App({
           } else if (action === "view.cursor_inline") {
             setCursorOverlayTab("inline");
             setCursorOverlayOpen(true);
+          } else if (action === "view.browser_preview") {
+            if (mode === "ide" && activeProject) {
+              setSettingsOpen(false);
+              setAgentPanelOpen(true);
+              setDockTab("preview");
+            } else {
+              setSettingsSection("browser-preview");
+              setSettingsOpen(true);
+            }
+          } else if (action === "view.spec_graph") {
+            if (mode === "ide" && activeProject) {
+              setSettingsOpen(false);
+              setAgentPanelOpen(true);
+              setDockTab("specs");
+            } else {
+              setSettingsSection("spec-graph");
+              setSettingsOpen(true);
+            }
+          } else if (action === "view.worktrees") {
+            if (mode === "ide" && activeProject) {
+              setSettingsOpen(false);
+              setAgentPanelOpen(true);
+              setDockTab("worktrees");
+            } else {
+              setSettingsSection("agentes");
+              setSettingsOpen(true);
+            }
+          } else if (action === "view.model_hub") {
+            setSettingsSection("modelos");
+            setSettingsOpen(true);
           }
         }),
       )
@@ -887,11 +958,13 @@ export function App({
       unlisten?.();
     };
   }, [
+    activeProject,
     handleCloseFolder,
     handleHibernateIde,
     handleToggleAgentPanel,
     handleToggleSidebar,
     handleTopBarAddProject,
+    mode,
   ]);
 
   // Hybrid A+B: collapsing the rail (`⌘B`) in Agents mode enters focus mode;
@@ -915,6 +988,7 @@ export function App({
         onAddProject={handleTopBarAddProject}
         onOpenInIde={handleOpenInIde}
         sidebarVisible={sidebarVisible}
+        hideSidebarToggle={ideUnifiedChrome}
         onToggleSidebar={handleToggleSidebar}
         agentPanelOpen={agentPanelOpen}
         onToggleAgentPanel={handleToggleAgentPanel}
@@ -1018,12 +1092,22 @@ export function App({
             />
           ) : (
             <LazyIdeFrame
+              client={client}
+              offlineMode={offlineMode}
               activeProject={activeProject}
               projects={projects}
               onSelectProject={handleSelectProject}
               ideStatus={ideStatus}
               agentStatus={agentStatus}
               agentPanelOpen={agentPanelOpen}
+              dockTab={dockTab}
+              onSelectDockTab={setDockTab}
+              onPromotedWorktreeToIde={(nextIdeStatus) => {
+                setWorkspaceClosed(false);
+                setIdeStatus(normalizeIdeStatus(nextIdeStatus));
+                setSettingsOpen(false);
+                setMode("ide");
+              }}
               onEnsureAgent={handleEnsureAgent}
               theme={theme}
               sidebarVisible={sidebarVisible}

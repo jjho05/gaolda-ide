@@ -16,6 +16,7 @@ export interface TopBarProps {
   onAddProject: () => void;
   onOpenInIde: (projectId: string) => void;
   sidebarVisible: boolean;
+  hideSidebarToggle?: boolean;
   onToggleSidebar: () => void;
   agentPanelOpen?: boolean;
   onToggleAgentPanel?: () => void;
@@ -41,6 +42,7 @@ export function TopBar({
   onAddProject,
   onOpenInIde,
   sidebarVisible,
+  hideSidebarToggle = false,
   onToggleSidebar,
   agentPanelOpen = true,
   onToggleAgentPanel,
@@ -68,27 +70,36 @@ export function TopBar({
           <CamaraAbiertaMark theme={theme} size={16} />
         </span>
 
-        <button
-          type="button"
-          className={`gaolda-icon-btn ${sidebarVisible && !settingsOpen ? "gaolda-icon-btn--active" : ""}`}
-          aria-label={messages.topbar.toggleSidebar}
-          aria-pressed={sidebarVisible}
-          title={`${messages.topbar.toggleSidebar} (⌘B)`}
-          onClick={onToggleSidebar}
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect
-              x="1.5"
-              y="2.5"
-              width="13"
-              height="11"
-              rx="1.5"
-              stroke="currentColor"
-              strokeWidth="1.25"
-            />
-            <line x1="5.75" y1="2.5" x2="5.75" y2="13.5" stroke="currentColor" strokeWidth="1.25" />
-          </svg>
-        </button>
+        {!hideSidebarToggle && (
+          <button
+            type="button"
+            className={`gaolda-icon-btn ${sidebarVisible && !settingsOpen ? "gaolda-icon-btn--active" : ""}`}
+            aria-label={messages.topbar.toggleSidebar}
+            aria-pressed={sidebarVisible}
+            title={`${messages.topbar.toggleSidebar} (⌘B)`}
+            onClick={onToggleSidebar}
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect
+                x="1.5"
+                y="2.5"
+                width="13"
+                height="11"
+                rx="1.5"
+                stroke="currentColor"
+                strokeWidth="1.25"
+              />
+              <line
+                x1="5.75"
+                y1="2.5"
+                x2="5.75"
+                y2="13.5"
+                stroke="currentColor"
+                strokeWidth="1.25"
+              />
+            </svg>
+          </button>
+        )}
 
         <div
           className="gaolda-tablist"
