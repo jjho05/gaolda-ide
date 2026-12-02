@@ -152,11 +152,11 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     render(<App client={{ call, onEvent: () => () => {} }} />);
 
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
-    );
-    expect(document.documentElement.dataset.theme).toBe("gaolda-light");
-    expect(document.documentElement.lang).toBe("en");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument();
+      expect(document.documentElement.dataset.theme).toBe("gaolda-light");
+      expect(document.documentElement.lang).toBe("en");
+    });
     expect(screen.getByRole("button", { name: /^Offline$/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^EN$/i })).toBeInTheDocument();
     // Zero redundant repository sidebar in Agents mode — active repo lives cleanly in TopBar

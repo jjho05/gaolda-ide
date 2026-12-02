@@ -1,7 +1,7 @@
 pub mod commands;
 
-use tauri::menu::{MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{LogicalSize, Manager, PhysicalPosition};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition};
 
 fn apply_adaptive_window_geometry(app: &tauri::App) {
     let Some(window) = app.get_webview_window("main") else {
@@ -54,14 +54,38 @@ fn apply_adaptive_window_geometry(app: &tauri::App) {
 }
 
 fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let settings_item = MenuItemBuilder::with_id("app.settings", "Settings…")
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
+
     let app_submenu = SubmenuBuilder::new(app, "Gaolda IDE")
         .item(&PredefinedMenuItem::about(app, None, None)?)
+        .separator()
+        .item(&settings_item)
         .separator()
         .item(&PredefinedMenuItem::hide(app, None)?)
         .item(&PredefinedMenuItem::hide_others(app, None)?)
         .item(&PredefinedMenuItem::show_all(app, None)?)
         .separator()
         .item(&PredefinedMenuItem::quit(app, None)?)
+        .build()?;
+
+    let open_folder_item = MenuItemBuilder::with_id("file.open_folder", "Open Folder…")
+        .accelerator("CmdOrCtrl+O")
+        .build(app)?;
+    let close_folder_item = MenuItemBuilder::with_id("file.close_folder", "Close Folder")
+        .accelerator("CmdOrCtrl+Shift+W")
+        .build(app)?;
+    let hibernate_ide_item =
+        MenuItemBuilder::with_id("file.hibernate_ide", "Hibernate IDE").build(app)?;
+
+    let file_submenu = SubmenuBuilder::new(app, "File")
+        .item(&open_folder_item)
+        .item(&close_folder_item)
+        .separator()
+        .item(&hibernate_ide_item)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, None)?)
         .build()?;
 
     let edit_submenu = SubmenuBuilder::new(app, "Edit")
@@ -74,6 +98,32 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&PredefinedMenuItem::select_all(app, None)?)
         .build()?;
 
+    let switch_mode_item = MenuItemBuilder::with_id("view.toggle_mode", "Switch IDE / Agents")
+        .accelerator("CmdOrCtrl+E")
+        .build(app)?;
+    let toggle_sidebar_item = MenuItemBuilder::with_id("view.toggle_sidebar", "Toggle Sidebar")
+        .accelerator("CmdOrCtrl+B")
+        .build(app)?;
+    let toggle_agent_panel_item =
+        MenuItemBuilder::with_id("view.toggle_agent_panel", "Toggle Agent Panel")
+            .accelerator("CmdOrCtrl+L")
+            .build(app)?;
+    let cursor_inline_item =
+        MenuItemBuilder::with_id("view.cursor_inline", "Inline Edit / Composer")
+            .accelerator("CmdOrCtrl+K")
+            .build(app)?;
+
+    let view_submenu = SubmenuBuilder::new(app, "View")
+        .item(&switch_mode_item)
+        .separator()
+        .item(&toggle_sidebar_item)
+        .item(&toggle_agent_panel_item)
+        .separator()
+        .item(&cursor_inline_item)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, None)?)
+        .build()?;
+
     let window_submenu = SubmenuBuilder::new(app, "Window")
         .item(&PredefinedMenuItem::minimize(app, None)?)
         .item(&PredefinedMenuItem::maximize(app, None)?)
@@ -82,7 +132,9 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 
     MenuBuilder::new(app)
         .item(&app_submenu)
+        .item(&file_submenu)
         .item(&edit_submenu)
+        .item(&view_submenu)
         .item(&window_submenu)
         .build()
 }
@@ -94,6 +146,10 @@ pub fn run() {
         .setup(|app| {
             let menu = build_app_menu(app)?;
             app.set_menu(menu)?;
+
+            app.on_menu_event(|app_handle, event| {
+                let _ = app_handle.emit("gaolda:menu", event.id().as_ref());
+            });
 
             apply_adaptive_window_geometry(app);
 

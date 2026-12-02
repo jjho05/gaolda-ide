@@ -833,6 +833,59 @@ export function App({
     setShowAddRepoForm((prev) => !prev);
   }, [effectivePickFolder, handleRegisterProject]);
 
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("gaolda:menu", (event) => {
+          const action = event.payload;
+          if (action === "app.settings") {
+            setSettingsOpen((prev) => !prev);
+          } else if (action === "file.open_folder") {
+            handleTopBarAddProject();
+          } else if (action === "file.close_folder") {
+            handleCloseFolder();
+          } else if (action === "file.hibernate_ide") {
+            void handleHibernateIde().catch(() => undefined);
+          } else if (action === "view.toggle_mode") {
+            userModifiedPrefsRef.current.mode = true;
+            setSettingsOpen(false);
+            setMode((prev) => (prev === "ide" ? "app" : "ide"));
+          } else if (action === "view.toggle_sidebar") {
+            handleToggleSidebar();
+          } else if (action === "view.toggle_agent_panel") {
+            handleToggleAgentPanel();
+          } else if (action === "view.cursor_inline") {
+            setCursorOverlayTab("inline");
+            setCursorOverlayOpen(true);
+          }
+        }),
+      )
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [
+    handleCloseFolder,
+    handleHibernateIde,
+    handleToggleAgentPanel,
+    handleToggleSidebar,
+    handleTopBarAddProject,
+  ]);
+
   // Hybrid A+B: collapsing the rail (`⌘B`) in Agents mode enters focus mode;
   // in active IDE mode, the embedded IDE already provides the primary Activity Bar,
   // so hiding the duplicate outer rail keeps a single unified workbench chrome.
