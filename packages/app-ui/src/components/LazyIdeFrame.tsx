@@ -60,10 +60,11 @@ function normalizeComparablePath(rawPath: string): string {
 
 export interface LazyIdeFrameProps {
   activeProject: Project | null;
+  projects?: Project[];
+  onSelectProject?: (projectId: string) => void;
   ideStatus: IdeHostStatus;
   agentStatus?: AgentHostStatus;
   agentPanelOpen?: boolean;
-  onToggleAgentPanel?: () => void;
   onEnsureAgent?: (projectId?: string) => Promise<void>;
   theme: ThemeId;
   sidebarVisible: boolean;
@@ -80,10 +81,11 @@ export interface LazyIdeFrameProps {
 
 export function LazyIdeFrame({
   activeProject,
+  projects = [],
+  onSelectProject,
   ideStatus,
   agentStatus,
   agentPanelOpen = true,
-  onToggleAgentPanel,
   onEnsureAgent,
   theme,
   sidebarVisible,
@@ -452,6 +454,28 @@ export function LazyIdeFrame({
                   {localError ?? errorMessage}
                 </div>
               )}
+
+              {projects.length > 0 && onSelectProject && (
+                <div className="gaolda-recent-section">
+                  <div className="gaolda-pane-heading">{t.recentFoldersHeading}</div>
+                  <ul className="gaolda-recent-list">
+                    {projects.map((project) => (
+                      <li key={project.id}>
+                        <button
+                          type="button"
+                          className="gaolda-recent-item"
+                          onClick={() => onSelectProject(project.id)}
+                          disabled={busy}
+                          title={project.path}
+                        >
+                          <span className="gaolda-recent-name">{project.name}</span>
+                          <span className="gaolda-recent-path">{project.path}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           </aside>
         )}
@@ -541,52 +565,6 @@ export function LazyIdeFrame({
           </div>
           {showAgentDock && (
             <aside className="gaolda-ide-agent-dock" aria-label={t.agentDockLabel}>
-              <div className="gaolda-ide-agent-dock-header">
-                <span className="gaolda-ide-agent-dock-title">{t.agentDockTitle}</span>
-                <div className="gaolda-ide-agent-dock-actions">
-                  <button
-                    type="button"
-                    className="gaolda-icon-btn"
-                    aria-label={t.expandAgents}
-                    title={t.expandAgents}
-                    onClick={onGoToAgents}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M9.5 2.5h4v4M13.5 2.5 8 8M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"
-                        stroke="currentColor"
-                        strokeWidth="1.35"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                  {onToggleAgentPanel && (
-                    <button
-                      type="button"
-                      className="gaolda-icon-btn"
-                      aria-label={t.closeAgentDock}
-                      title={t.closeAgentDock}
-                      onClick={onToggleAgentPanel}
-                    >
-                      <svg
-                        width="13"
-                        height="13"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M4 4l8 8M12 4l-8 8"
-                          stroke="currentColor"
-                          strokeWidth="1.35"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                    </button>
-                  )}
-                </div>
-              </div>
               <div className="gaolda-ide-agent-dock-body">
                 {dockAgentReady && agentStatus.url ? (
                   <iframe

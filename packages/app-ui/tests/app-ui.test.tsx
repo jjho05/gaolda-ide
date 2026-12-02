@@ -2552,6 +2552,10 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     // Zero developer debug strip showing raw PID inside the IDE canvas
     expect(screen.queryByText(/PID 51860/i)).not.toBeInTheDocument();
+    // Outer duplicate Activity Bar is hidden while IDE workspace is active
+    expect(
+      screen.queryByRole("complementary", { name: /Barra de actividad/i }),
+    ).not.toBeInTheDocument();
 
     // Cmd+L hides and restores the docked right-hand Agents panel
     fireEvent.keyDown(window, { key: "l", metaKey: true });
@@ -2559,5 +2563,13 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     fireEvent.keyDown(window, { key: "l", metaKey: true });
     expect(screen.getByLabelText(/Panel lateral de Gaolda Agents/i)).toBeInTheDocument();
+
+    // Close Folder returns cleanly to Welcome screen with Recent Folders list
+    fireEvent.click(screen.getByRole("button", { name: /^Cerrar carpeta$/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("ide.hibernate", {});
+      expect(screen.getByText(/RECIENTES/i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /AetherStudio/i })).toBeInTheDocument();
+    });
   });
 });

@@ -7,6 +7,8 @@ export interface Messages {
     agentsTab: string;
     activeRepositoryLabel: string;
     noRepositoryOption: string;
+    closeFolder: string;
+    closeFolderOption: string;
     toggleSidebar: string;
     toggleAgentPanel: string;
     openSettings: string;
@@ -39,6 +41,7 @@ export interface Messages {
   };
   ide: {
     explorerHeading: string;
+    recentFoldersHeading: string;
     explorerRegionLabel: string;
     emptyCanvasLabel: string;
     noFolderOpened: string;
@@ -540,6 +543,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       agentsTab: "Agents",
       activeRepositoryLabel: "Repositorio activo",
       noRepositoryOption: "Sin repositorio",
+      closeFolder: "Cerrar carpeta",
+      closeFolderOption: "Cerrar carpeta (Inicio)",
       toggleSidebar: "Alternar barra lateral",
       toggleAgentPanel: "Alternar panel de agentes",
       openSettings: "Abrir ajustes unificados",
@@ -572,6 +577,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     ide: {
       explorerHeading: "EXPLORADOR",
+      recentFoldersHeading: "RECIENTES",
       explorerRegionLabel: "Explorador de repositorio",
       emptyCanvasLabel: "Lienzo de bienvenida de Gaolda IDE",
       noFolderOpened: "Ninguna carpeta abierta en este espacio de trabajo.",
@@ -1101,6 +1107,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       agentsTab: "Agents",
       activeRepositoryLabel: "Active repository",
       noRepositoryOption: "No repository",
+      closeFolder: "Close Folder",
+      closeFolderOption: "Close Folder (Welcome)",
       toggleSidebar: "Toggle Sidebar",
       toggleAgentPanel: "Toggle Agent Panel",
       openSettings: "Open Unified Settings",
@@ -1133,6 +1141,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     },
     ide: {
       explorerHeading: "EXPLORER",
+      recentFoldersHeading: "RECENT",
       explorerRegionLabel: "Repository Explorer",
       emptyCanvasLabel: "Gaolda IDE empty workbench",
       noFolderOpened: "No folder opened in this workspace yet.",

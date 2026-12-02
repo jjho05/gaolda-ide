@@ -29,7 +29,9 @@
         "preferences": {
           "telemetry.telemetryLevel": "off",
           "workbench.colorTheme": "Gaolda Dark",
-          "security.workspace.trust.enabled": false
+          "security.workspace.trust.enabled": false,
+          "window.menuBarVisibility": "hidden",
+          "workbench.statusBar.visible": false
         }
       }
     },

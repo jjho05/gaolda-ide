@@ -57,6 +57,7 @@ import { type GaoldaDb, openGaoldaDb } from "./db.js";
 import {
   readEditorSettings,
   resolveDefaultTheiaSettingsPath,
+  syncEmbeddedWorkbenchDefaults,
   writeEditorSettingsPatch,
 } from "./editor-settings.js";
 import { type HardwareProbeIO, probeHardware } from "./hardware-profiler.js";
@@ -1084,7 +1085,13 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new Error("Daemon is shutting down");
     }
 
-    const { locale } = getPersistedUiPreferences();
+    const { locale, theme } = getPersistedUiPreferences();
+    const targetColorTheme = theme === "gaolda-light" ? "Gaolda Light" : "Gaolda Dark";
+    try {
+      syncEmbeddedWorkbenchDefaults(theiaSettingsPath, targetColorTheme);
+    } catch {
+      // Non-fatal if Theia config directory is read-only
+    }
     const promoted = milestone3.getActivePromotedWorktree();
     if (promoted && normalizeWorkspacePath(promoted.path) !== workspacePath) {
       milestone3.clearPromotedWorktree();

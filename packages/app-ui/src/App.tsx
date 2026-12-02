@@ -280,6 +280,7 @@ export function App({
   const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [workspaceClosed, setWorkspaceClosed] = useState<boolean>(false);
   const [ideStatus, setIdeStatus] = useState<IdeHostStatus>(HIBERNATED_STATUS);
   const [agentStatus, setAgentStatus] = useState<AgentHostStatus>(HIBERNATED_AGENT_STATUS);
   const [busy, setBusy] = useState(false);
@@ -502,8 +503,11 @@ export function App({
   }, [agentStatus.url]);
 
   const activeProject = useMemo(
-    () => projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null,
-    [projects, activeProjectId],
+    () =>
+      workspaceClosed
+        ? null
+        : (projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null),
+    [projects, activeProjectId, workspaceClosed],
   );
 
   const persistPreferences = useCallback(
@@ -587,6 +591,7 @@ export function App({
           }
           return [...prev, registered];
         });
+        setWorkspaceClosed(false);
         setActiveProjectId(registered.id);
         return true;
       } catch (err) {
@@ -771,8 +776,20 @@ export function App({
     setMode(nextMode);
   }, []);
 
+  const handleSelectProject = useCallback((projectId: string) => {
+    setWorkspaceClosed(false);
+    setActiveProjectId(projectId);
+  }, []);
+
+  const handleCloseFolder = useCallback(() => {
+    setWorkspaceClosed(true);
+    setActiveProjectId(null);
+    void handleHibernateIde().catch(() => undefined);
+  }, [handleHibernateIde]);
+
   const handleOpenInIde = useCallback((projectId: string) => {
     userModifiedPrefsRef.current.mode = true;
+    setWorkspaceClosed(false);
     setActiveProjectId(projectId);
     setSettingsOpen(false);
     setMode("ide");
@@ -816,8 +833,13 @@ export function App({
     setShowAddRepoForm((prev) => !prev);
   }, [effectivePickFolder, handleRegisterProject]);
 
-  // Hybrid A+B: collapsing the rail (`⌘B`) in Agents mode enters Codex Pure focus mode
+  // Hybrid A+B: collapsing the rail (`⌘B`) in Agents mode enters focus mode;
+  // in active IDE mode, the embedded IDE already provides the primary Activity Bar,
+  // so hiding the duplicate outer rail keeps a single unified workbench chrome.
   const agentsFocusMode = mode === "app" && !settingsOpen && !sidebarVisible;
+  const ideUnifiedChrome =
+    mode === "ide" && !settingsOpen && activeProject !== null && ideStatus.state === "ready";
+  const hideOuterRail = agentsFocusMode || ideUnifiedChrome;
 
   return (
     <div className={`gaolda-shell ${agentsFocusMode ? "gaolda-shell--focus" : ""}`}>
@@ -827,7 +849,8 @@ export function App({
         onSelectMode={handleSelectMode}
         projects={projects}
         activeProjectId={activeProject?.id ?? null}
-        onSelectProject={setActiveProjectId}
+        onSelectProject={handleSelectProject}
+        onCloseFolder={handleCloseFolder}
         onAddProject={handleTopBarAddProject}
         onOpenInIde={handleOpenInIde}
         sidebarVisible={sidebarVisible}
@@ -858,8 +881,8 @@ export function App({
         messages={messages}
       />
 
-      <div className={`gaolda-workbench ${agentsFocusMode ? "gaolda-workbench--rail-hidden" : ""}`}>
-        {!agentsFocusMode && (
+      <div className={`gaolda-workbench ${hideOuterRail ? "gaolda-workbench--rail-hidden" : ""}`}>
+        {!hideOuterRail && (
           <ActivityBar
             activeMode={mode}
             settingsOpen={settingsOpen}
@@ -888,6 +911,7 @@ export function App({
               projects={projects}
               activeProjectId={activeProject?.id ?? null}
               onPromotedWorktreeToIde={(nextIdeStatus) => {
+                setWorkspaceClosed(false);
                 setIdeStatus(normalizeIdeStatus(nextIdeStatus));
                 setSettingsOpen(false);
                 setMode("ide");
@@ -930,10 +954,11 @@ export function App({
           ) : (
             <LazyIdeFrame
               activeProject={activeProject}
+              projects={projects}
+              onSelectProject={handleSelectProject}
               ideStatus={ideStatus}
               agentStatus={agentStatus}
               agentPanelOpen={agentPanelOpen}
-              onToggleAgentPanel={handleToggleAgentPanel}
               onEnsureAgent={handleEnsureAgent}
               theme={theme}
               sidebarVisible={sidebarVisible}

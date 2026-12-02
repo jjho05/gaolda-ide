@@ -12,6 +12,7 @@ export interface TopBarProps {
   projects: Project[];
   activeProjectId: string | null;
   onSelectProject: (projectId: string) => void;
+  onCloseFolder?: () => void;
   onAddProject: () => void;
   onOpenInIde: (projectId: string) => void;
   sidebarVisible: boolean;
@@ -36,6 +37,7 @@ export function TopBar({
   projects,
   activeProjectId,
   onSelectProject,
+  onCloseFolder,
   onAddProject,
   onOpenInIde,
   sidebarVisible,
@@ -56,7 +58,8 @@ export function TopBar({
     { mode: "ide", label: messages.topbar.ideTab },
     { mode: "app", label: messages.topbar.agentsTab },
   ];
-  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null;
+  const activeProject =
+    activeProjectId !== null ? (projects.find((p) => p.id === activeProjectId) ?? null) : null;
 
   return (
     <header className="gaolda-topbar">
@@ -117,22 +120,47 @@ export function TopBar({
             className="gaolda-workspace-select"
             value={activeProjectId ?? ""}
             onChange={(e) => {
+              if (e.target.value === "__close__") {
+                onCloseFolder?.();
+                return;
+              }
               if (e.target.value) {
                 onSelectProject(e.target.value);
               }
             }}
             disabled={projects.length === 0}
           >
-            {projects.length === 0 ? (
+            {projects.length === 0 || activeProjectId === null ? (
               <option value="">{messages.topbar.noRepositoryOption}</option>
-            ) : (
-              projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))
+            ) : null}
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+            {activeProject !== null && onCloseFolder && (
+              <option value="__close__">{messages.topbar.closeFolderOption}</option>
             )}
           </select>
+          {activeProject !== null && onCloseFolder && (
+            <button
+              type="button"
+              className="gaolda-icon-btn"
+              aria-label={messages.topbar.closeFolder}
+              title={messages.topbar.closeFolder}
+              onClick={onCloseFolder}
+              disabled={busy}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          )}
           <button
             type="button"
             className="gaolda-icon-btn"

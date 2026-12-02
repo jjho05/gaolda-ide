@@ -1405,8 +1405,9 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
   it("returns default UiPreferences on settings.get, supports partial merges on settings.set, persists across restarts, and recovers from corrupt JSON", async () => {
     const runDir = makeTempDir("gaolda-srv-settings-");
     const dbPath = path.join(runDir, "gaolda.sqlite");
+    const theiaSettingsPath = path.join(runDir, ".theia", "settings.json");
 
-    const srv1 = createDaemonServer({ runDir, dbPath });
+    const srv1 = createDaemonServer({ runDir, dbPath, theiaSettingsPath });
     activeServer = srv1;
     const info1 = await srv1.start();
 
@@ -1466,7 +1467,7 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
     await srv1.stop();
     activeServer = null;
 
-    const srv2 = createDaemonServer({ runDir, dbPath });
+    const srv2 = createDaemonServer({ runDir, dbPath, theiaSettingsPath });
     activeServer = srv2;
     const info2 = await srv2.start();
 
@@ -1486,7 +1487,7 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
     corruptDb.setSetting("ui_preferences", "{not-valid-json");
     corruptDb.close();
 
-    const srv3 = createDaemonServer({ runDir, dbPath });
+    const srv3 = createDaemonServer({ runDir, dbPath, theiaSettingsPath });
     activeServer = srv3;
     const info3 = await srv3.start();
 
@@ -1526,8 +1527,10 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
       };
     });
 
+    const theiaSettingsPath = path.join(runDir, ".theia", "settings.json");
     const srv = createDaemonServer({
       runDir,
+      theiaSettingsPath,
       ideController: {
         ensureRunning,
         hibernate,
@@ -1540,6 +1543,13 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
 
     await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/ws-default-locale" });
     expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/ws-default-locale", { locale: "es" });
+    const syncedSettings = JSON.parse(fs.readFileSync(theiaSettingsPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(syncedSettings["workbench.colorTheme"]).toBe("Gaolda Dark");
+    expect(syncedSettings["window.menuBarVisibility"]).toBe("hidden");
+    expect(syncedSettings["workbench.statusBar.visible"]).toBe(false);
 
     await callDaemonRpc(info, "settings.set", { locale: "en" });
     await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/ws-en-locale" });

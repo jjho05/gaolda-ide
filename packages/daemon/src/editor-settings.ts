@@ -88,3 +88,25 @@ export function writeEditorSettingsPatch(
 
   return readEditorSettings(settingsPath);
 }
+
+/**
+ * Ensures the embedded IDE host matches Gaolda's active color theme and hides redundant
+ * web menu/status bars so the workbench renders as one unified native shell.
+ */
+export function syncEmbeddedWorkbenchDefaults(
+  settingsPath: string,
+  colorTheme: "Gaolda Dark" | "Gaolda Light",
+): void {
+  const existing = readRawSettingsObject(settingsPath);
+  const nextRaw: Record<string, unknown> = {
+    ...existing,
+    "workbench.colorTheme": colorTheme,
+    "window.menuBarVisibility": "hidden",
+    "workbench.statusBar.visible": false,
+  };
+  const dir = path.dirname(settingsPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${settingsPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(nextRaw, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, settingsPath);
+}
