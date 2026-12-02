@@ -1,6 +1,12 @@
 import {
   type ActiveLocalModelStatus,
   type AgentHostStatus,
+  type BrowserCandidate,
+  type BrowserConsoleEntry,
+  type BrowserDomSnapshot,
+  type BrowserNetworkEntry,
+  type BrowserPreviewStatus,
+  type BrowserScreenshot,
   type BusMessage,
   type CatalogModelEntry,
   type CliAvailability,
@@ -34,6 +40,8 @@ import {
   type ResolvedContextItem,
   type RpcMethod,
   type SkillEntry,
+  type SpecDispatchResult,
+  type SpecGraphSnapshot,
   type TrustGrantState,
   type TurnTokenEstimate,
   type UiPreferences,
@@ -128,6 +136,21 @@ export interface RpcMethodResultMap {
   "extensions.removeVsix": { removed: boolean };
   "onboarding.discover": OnboardingDiscoverResult;
   "onboarding.import": OnboardingImportResult;
+  "specs.load": SpecGraphSnapshot;
+  "specs.create": SpecGraphSnapshot;
+  "specs.updateNode": SpecGraphSnapshot;
+  "specs.setMode": SpecGraphSnapshot;
+  "specs.dispatchReady": SpecDispatchResult;
+  "browser.discover": BrowserCandidate[];
+  "browser.status": BrowserPreviewStatus;
+  "browser.launch": BrowserPreviewStatus;
+  "browser.navigate": BrowserPreviewStatus;
+  "browser.screenshot": BrowserScreenshot;
+  "browser.console": BrowserConsoleEntry[];
+  "browser.network": BrowserNetworkEntry[];
+  "browser.domSnapshot": BrowserDomSnapshot;
+  "browser.detectPorts": number[];
+  "browser.stop": BrowserPreviewStatus;
 }
 
 /**

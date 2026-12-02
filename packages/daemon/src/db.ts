@@ -209,6 +209,34 @@ const MIGRATIONS: readonly DbMigration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: "004_milestone4_spec_graph_and_browser",
+    up(sqlite) {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS spec_graph_plans (
+          project_id TEXT PRIMARY KEY,
+          mode TEXT NOT NULL DEFAULT 'navigator',
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS spec_graph_runs (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          node_id TEXT NOT NULL,
+          status TEXT NOT NULL,
+          worktree_id TEXT,
+          cli_session_id TEXT,
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          error TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_spec_graph_runs_project_id
+          ON spec_graph_runs (project_id);
+      `);
+    },
+  },
 ];
 
 function runMigrations(sqlite: Database.Database): void {

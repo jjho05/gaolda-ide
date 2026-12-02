@@ -128,6 +128,8 @@ export interface Messages {
       modelos: string;
       agentes: string;
       extensiones: string;
+      specGraph: string;
+      browserPreview: string;
       rendimiento: string;
       privacidad: string;
     };
@@ -578,6 +580,59 @@ export interface Messages {
     relaunchDesc: string;
     relaunchBtn: string;
   };
+  m4: {
+    specGraph: {
+      heading: string;
+      desc: string;
+      noProjectHint: string;
+      navigatorModeBtn: string;
+      dagModeBtn: string;
+      dispatchReadyBtn: string;
+      workersLabel: string;
+      nodesLabel: string;
+      edgesLabel: string;
+      cycleDetectedPrefix: string;
+      nodeIdLabel: string;
+      nodeIdPlaceholder: string;
+      nodeTitleLabel: string;
+      nodeTitlePlaceholder: string;
+      dependsOnLabel: string;
+      dependsOnPlaceholder: string;
+      createNodeBtn: string;
+      createdPrefix: string;
+      dispatchedPrefix: string;
+      nothingToDispatch: string;
+      emptySpecs: string;
+      statusLabel: string;
+      dependsPrefix: string;
+      unblockedBadge: string;
+      blockedBadge: string;
+      cycleBadge: string;
+    };
+    browser: {
+      heading: string;
+      desc: string;
+      stoppedBadge: string;
+      offlineLoopbackNote: string;
+      detectedBrowsersLabel: string;
+      noBrowsersFound: string;
+      localPortsLabel: string;
+      noLocalPorts: string;
+      scanPortsBtn: string;
+      urlInputLabel: string;
+      launchBtn: string;
+      navigateBtn: string;
+      screenshotBtn: string;
+      domBtn: string;
+      stopBtn: string;
+      consoleTab: string;
+      networkTab: string;
+      domTab: string;
+      emptyConsole: string;
+      emptyNetwork: string;
+      emptyDom: string;
+    };
+  };
   errors: {
     invalidProjectPayload: string;
   };
@@ -718,6 +773,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         modelos: "Modelos (Model Hub)",
         agentes: "Agentes",
         extensiones: "MCP, Skills y Extensiones",
+        specGraph: "Spec Graph (DAG)",
+        browserPreview: "Vista previa Web",
         rendimiento: "Rendimiento y RAM",
         privacidad: "Privacidad y Offline",
       },
@@ -1199,6 +1256,59 @@ export const MESSAGES: Record<Locale, Messages> = {
         "Vuelve a abrir el asistente para importar ajustes, extensiones, MCPs o skills desde Antigravity, VS Code, Cursor o Windsurf.",
       relaunchBtn: "Abrir asistente / Importar configuración",
     },
+    m4: {
+      specGraph: {
+        heading: "Spec Graph Dual (Navegador + DAG Ejecutable)",
+        desc: "Fuente única en .gaolda/specs/*.md con sincronización bidireccional Markdown, detección de ciclos y despacho por perfil.",
+        noProjectHint: "Abre o registra un repositorio para visualizar y ejecutar su Spec Graph.",
+        navigatorModeBtn: "Navegador",
+        dagModeBtn: "DAG Ejecutable",
+        dispatchReadyBtn: "Despachar listos",
+        workersLabel: "Workers",
+        nodesLabel: "nodos",
+        edgesLabel: "aristas",
+        cycleDetectedPrefix: "Ciclo detectado (ejecución bloqueada):",
+        nodeIdLabel: "ID de spec",
+        nodeIdPlaceholder: "spec-api",
+        nodeTitleLabel: "Título de spec",
+        nodeTitlePlaceholder: "Implementar capa API",
+        dependsOnLabel: "Depende de (IDs separados por coma)",
+        dependsOnPlaceholder: "spec-schema",
+        createNodeBtn: "+ Crear spec",
+        createdPrefix: "Spec creada:",
+        dispatchedPrefix: "Nodos despachados:",
+        nothingToDispatch: "No hay nodos desbloqueados pendientes para despachar.",
+        emptySpecs: "Aún no hay archivos en .gaolda/specs/*.md.",
+        statusLabel: "Estado de",
+        dependsPrefix: "Depende de",
+        unblockedBadge: "Desbloqueado",
+        blockedBadge: "Bloqueado",
+        cycleBadge: "Ciclo",
+      },
+      browser: {
+        heading: "Vista previa Web bajo demanda (CDP)",
+        desc: "Conecta sobre Chrome, Edge, Brave o Chromium del sistema (0 MiB en reposo, sin empaquetar navegador extra).",
+        stoppedBadge: "Detenido · 0 MiB",
+        offlineLoopbackNote: "Solo localhost (Offline)",
+        detectedBrowsersLabel: "Navegadores detectados",
+        noBrowsersFound: "No se detectó Chrome, Edge, Brave ni Chromium.",
+        localPortsLabel: "Puertos locales detectados",
+        noLocalPorts: "Ningún servidor local escuchando todavía.",
+        scanPortsBtn: "Escanear puertos",
+        urlInputLabel: "URL de vista previa",
+        launchBtn: "Iniciar vista previa",
+        navigateBtn: "Navegar",
+        screenshotBtn: "Captura",
+        domBtn: "DOM",
+        stopBtn: "Detener",
+        consoleTab: "Consola",
+        networkTab: "Red",
+        domTab: "DOM",
+        emptyConsole: "Sin mensajes de consola todavía.",
+        emptyNetwork: "Sin solicitudes de red registradas todavía.",
+        emptyDom: "Pulsa DOM con el navegador activo para inspeccionar la página.",
+      },
+    },
     errors: {
       invalidProjectPayload: "El daemon devolvió un payload de proyecto inválido.",
     },
@@ -1340,6 +1450,8 @@ export const MESSAGES: Record<Locale, Messages> = {
         modelos: "Models (Model Hub)",
         agentes: "Agents",
         extensiones: "MCP, Skills & Extensions",
+        specGraph: "Spec Graph (DAG)",
+        browserPreview: "Browser Preview",
         rendimiento: "Performance & RAM",
         privacidad: "Privacy & Offline",
       },
@@ -1816,6 +1928,59 @@ export const MESSAGES: Record<Locale, Messages> = {
       relaunchDesc:
         "Re-open the setup wizard anytime to import settings, extensions, MCP servers, or skills from Antigravity, VS Code, Cursor, or Windsurf.",
       relaunchBtn: "Open Setup Wizard / Import Config",
+    },
+    m4: {
+      specGraph: {
+        heading: "Dual Spec Graph (Navigator + Executable DAG)",
+        desc: "Single source of truth in .gaolda/specs/*.md with bidirectional Markdown sync, cycle detection, and profile-capped dispatch.",
+        noProjectHint: "Open or register a repository to view and run its Spec Graph.",
+        navigatorModeBtn: "Navigator",
+        dagModeBtn: "Executable DAG",
+        dispatchReadyBtn: "Dispatch Ready",
+        workersLabel: "Workers",
+        nodesLabel: "nodes",
+        edgesLabel: "edges",
+        cycleDetectedPrefix: "Dependency cycle detected (dispatch blocked):",
+        nodeIdLabel: "Spec ID",
+        nodeIdPlaceholder: "spec-api",
+        nodeTitleLabel: "Spec title",
+        nodeTitlePlaceholder: "Implement API layer",
+        dependsOnLabel: "Depends on (comma-separated IDs)",
+        dependsOnPlaceholder: "spec-schema",
+        createNodeBtn: "+ Create Spec",
+        createdPrefix: "Spec created:",
+        dispatchedPrefix: "Dispatched nodes:",
+        nothingToDispatch: "No unblocked pending/ready nodes to dispatch.",
+        emptySpecs: "No .gaolda/specs/*.md files yet.",
+        statusLabel: "Status for",
+        dependsPrefix: "Depends on",
+        unblockedBadge: "Unblocked",
+        blockedBadge: "Blocked",
+        cycleBadge: "Cycle",
+      },
+      browser: {
+        heading: "Browser Preview On-Demand (CDP)",
+        desc: "Connects to system Chrome, Edge, Brave, or Chromium (0 MiB at rest, zero bundled browser bloat).",
+        stoppedBadge: "Stopped · 0 MiB",
+        offlineLoopbackNote: "Localhost only (Offline)",
+        detectedBrowsersLabel: "Detected browsers",
+        noBrowsersFound: "No Chrome, Edge, Brave, or Chromium detected.",
+        localPortsLabel: "Detected local ports",
+        noLocalPorts: "No local dev servers listening yet.",
+        scanPortsBtn: "Scan Ports",
+        urlInputLabel: "Preview URL",
+        launchBtn: "Launch Preview",
+        navigateBtn: "Navigate",
+        screenshotBtn: "Screenshot",
+        domBtn: "DOM",
+        stopBtn: "Stop",
+        consoleTab: "Console",
+        networkTab: "Network",
+        domTab: "DOM",
+        emptyConsole: "No console output captured yet.",
+        emptyNetwork: "No network requests captured yet.",
+        emptyDom: "Click DOM while running to inspect the active page.",
+      },
     },
     errors: {
       invalidProjectPayload: "Daemon returned an invalid project payload.",

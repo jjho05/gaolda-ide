@@ -139,6 +139,16 @@ type ParsedCommand =
   | { kind: "skills_list"; json: boolean; projectId?: string }
   | { kind: "extensions_list"; json: boolean }
   | { kind: "extensions_install"; json: boolean; vsixPath: string }
+  | { kind: "specs_list"; json: boolean; projectId: string }
+  | { kind: "specs_create"; json: boolean; projectId: string; id: string; title: string }
+  | { kind: "specs_mode"; json: boolean; projectId: string; mode: "navigator" | "dag" }
+  | { kind: "specs_dispatch"; json: boolean; projectId: string }
+  | { kind: "browser_discover"; json: boolean }
+  | { kind: "browser_status"; json: boolean }
+  | { kind: "browser_launch"; json: boolean; url?: string }
+  | { kind: "browser_navigate"; json: boolean; url: string }
+  | { kind: "browser_ports"; json: boolean }
+  | { kind: "browser_stop"; json: boolean }
   | { kind: "daemon_start"; json: boolean }
   | { kind: "daemon_stop"; json: boolean };
 
@@ -688,6 +698,59 @@ function parseCommandArgs(argv: string[]): ParsedCommand {
         return { kind: "extensions_install", json, vsixPath: path.resolve(vsixPath) };
       }
       return usageError("Unknown extensions subcommand (list|install-vsix)");
+    }
+
+    case "specs": {
+      const sub = positionals[1];
+      if (sub === "list") {
+        const projectId = positionals[2];
+        if (!projectId) return usageError("Usage: gaolda specs list <projectId> [--json]");
+        return { kind: "specs_list", json, projectId };
+      }
+      if (sub === "create") {
+        const projectId = positionals[2];
+        const id = positionals[3];
+        const title = positionals.slice(4).join(" ").trim();
+        if (!projectId || !id || !title) {
+          return usageError("Usage: gaolda specs create <projectId> <id> <title> [--json]");
+        }
+        return { kind: "specs_create", json, projectId, id, title };
+      }
+      if (sub === "mode") {
+        const projectId = positionals[2];
+        const mode = positionals[3];
+        if (!projectId || (mode !== "navigator" && mode !== "dag")) {
+          return usageError("Usage: gaolda specs mode <projectId> navigator|dag [--json]");
+        }
+        return { kind: "specs_mode", json, projectId, mode };
+      }
+      if (sub === "dispatch") {
+        const projectId = positionals[2];
+        if (!projectId) return usageError("Usage: gaolda specs dispatch <projectId> [--json]");
+        return { kind: "specs_dispatch", json, projectId };
+      }
+      return usageError("Unknown specs subcommand (list|create|mode|dispatch)");
+    }
+
+    case "browser": {
+      const sub = positionals[1];
+      if (sub === "discover") return { kind: "browser_discover", json };
+      if (sub === "status") return { kind: "browser_status", json };
+      if (sub === "launch") {
+        return {
+          kind: "browser_launch",
+          json,
+          ...(positionals[2] ? { url: positionals[2] } : {}),
+        };
+      }
+      if (sub === "navigate") {
+        const url = positionals[2];
+        if (!url) return usageError("Usage: gaolda browser navigate <url> [--json]");
+        return { kind: "browser_navigate", json, url };
+      }
+      if (sub === "ports") return { kind: "browser_ports", json };
+      if (sub === "stop") return { kind: "browser_stop", json };
+      return usageError("Unknown browser subcommand (discover|status|launch|navigate|ports|stop)");
     }
 
     case "daemon": {
@@ -1473,6 +1536,163 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<CliRes
           stdout: parsed.json
             ? formatJson(res.value)
             : `Installed ${res.value.id}@${res.value.version}\n`,
+          stderr: "",
+        };
+      }
+
+      case "specs_list": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("specs.load", { projectId: parsed.projectId }),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : res.value.nodes.length === 0
+              ? `No specs found (mode=${res.value.mode}).\n`
+              : formatTable(
+                  ["ID", "TITLE", "STATUS", "DEPENDS_ON", "UNBLOCKED"],
+                  res.value.nodes.map((n) => [
+                    n.id,
+                    n.title,
+                    n.status,
+                    n.dependsOn.join(",") || "-",
+                    n.unblocked ? "yes" : "no",
+                  ]),
+                ),
+          stderr: "",
+        };
+      }
+
+      case "specs_create": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("specs.create", {
+            projectId: parsed.projectId,
+            id: parsed.id,
+            title: parsed.title,
+          }),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : `Created spec ${parsed.id}\n`,
+          stderr: "",
+        };
+      }
+
+      case "specs_mode": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("specs.setMode", { projectId: parsed.projectId, mode: parsed.mode }),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : `Spec Graph mode: ${res.value.mode}\n`,
+          stderr: "",
+        };
+      }
+
+      case "specs_dispatch": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("specs.dispatchReady", { projectId: parsed.projectId }),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : res.value.dispatchedNodeIds.length > 0
+              ? `Dispatched: ${res.value.dispatchedNodeIds.join(", ")}\n`
+              : `${res.value.skippedReason ?? "No nodes dispatched."}\n`,
+          stderr: "",
+        };
+      }
+
+      case "browser_discover": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("browser.discover", {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : formatTable(
+                ["ID", "NAME", "AVAILABLE", "PATH"],
+                res.value.map((b) => [
+                  b.id,
+                  b.name,
+                  b.available ? "yes" : "no",
+                  b.executablePath ?? "-",
+                ]),
+              ),
+          stderr: "",
+        };
+      }
+
+      case "browser_status": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("browser.status", {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : `Browser Preview: ${res.value.state}${res.value.activeUrl ? ` (${res.value.activeUrl})` : ""}\n`,
+          stderr: "",
+        };
+      }
+
+      case "browser_launch": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("browser.launch", parsed.url ? { url: parsed.url } : {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : `Browser Preview running (${res.value.browserName ?? "system"})\n`,
+          stderr: "",
+        };
+      }
+
+      case "browser_navigate": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("browser.navigate", { url: parsed.url }),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : `Navigated to ${parsed.url}\n`,
+          stderr: "",
+        };
+      }
+
+      case "browser_ports": {
+        const res = await withLiveClient(runDir, deps, (client) =>
+          client.call("browser.detectPorts", {}),
+        );
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json
+            ? formatJson(res.value)
+            : res.value.length === 0
+              ? "No local dev ports listening.\n"
+              : `Listening localhost ports: ${res.value.join(", ")}\n`,
+          stderr: "",
+        };
+      }
+
+      case "browser_stop": {
+        const res = await withLiveClient(runDir, deps, (client) => client.call("browser.stop", {}));
+        if (!res.ok) return res.result;
+        return {
+          exitCode: 0,
+          stdout: parsed.json ? formatJson(res.value) : "Browser Preview stopped.\n",
           stderr: "",
         };
       }

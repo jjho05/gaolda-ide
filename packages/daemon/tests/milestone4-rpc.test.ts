@@ -1,0 +1,177 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type {
+  BrowserCandidate,
+  BrowserDomSnapshot,
+  BrowserPreviewStatus,
+  BrowserScreenshot,
+  DaemonDiscovery,
+  SpecDispatchResult,
+  SpecGraphSnapshot,
+} from "@gaolda/contracts";
+import type { CdpClientTransport } from "@gaolda/orchestrator";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type DaemonServer, createDaemonServer } from "../src/server.js";
+
+const tempDirs: string[] = [];
+let activeServer: DaemonServer | null = null;
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  if (activeServer) {
+    await activeServer.stop();
+    activeServer = null;
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  }
+});
+
+async function callRpc<T>(
+  info: DaemonDiscovery,
+  method: string,
+  params: Record<string, unknown> = {},
+): Promise<T> {
+  const res = await fetch(`http://${info.host}:${info.port}/rpc`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${info.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const body = (await res.json()) as { result?: T; error?: { message: string } };
+  if (body.error) {
+    throw new Error(body.error.message);
+  }
+  return body.result as T;
+}
+
+describe("daemon Milestone 4 end-to-end RPC integration (Dual Spec Graph + Browser Preview)", () => {
+  it("wires specs.* bidirectional Markdown DAG + browser.* CDP preview + offline guard + stop() cleanup", async () => {
+    const runDir = makeTempDir("gaolda-m4-run-");
+    const repoDir = makeTempDir("gaolda-m4-repo-");
+    const killBrowser = vi.fn(async () => {});
+
+    const fakeCdp: CdpClientTransport = {
+      async send(method) {
+        if (method === "Page.captureScreenshot") {
+          return {
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          };
+        }
+        if (method === "Runtime.evaluate") {
+          return {
+            result: {
+              value: JSON.stringify({
+                url: "http://127.0.0.1:5173/",
+                title: "Gaolda Preview",
+                elementCount: 18,
+                headings: ["Preview OK"],
+                textExcerpt: "Preview OK",
+              }),
+            },
+          };
+        }
+        return {};
+      },
+      onEvent() {
+        return () => {};
+      },
+      async close() {},
+    };
+
+    activeServer = createDaemonServer({
+      runDir,
+      dbPath: path.join(runDir, "gaolda.sqlite"),
+      theiaSettingsPath: path.join(runDir, ".theia", "settings.json"),
+      homeDir: runDir,
+      browserOptions: {
+        discoverBrowsers: () => [
+          {
+            id: "chrome",
+            name: "Google Chrome",
+            executablePath: "/mock/chrome",
+            available: true,
+          },
+        ],
+        launchAdapter: async () => ({
+          pid: 55111,
+          cdp: fakeCdp,
+          kill: killBrowser,
+        }),
+      },
+    });
+    const info = await activeServer.start();
+
+    const project = await callRpc<{ id: string }>(info, "projects.register", {
+      path: repoDir,
+      name: "demo-m4",
+    });
+
+    // 1. Dual Spec Graph: create nodes, switch to DAG mode, dispatch ready node
+    await callRpc<SpecGraphSnapshot>(info, "specs.create", {
+      projectId: project.id,
+      id: "spec-schema",
+      title: "Define Schema",
+      status: "done",
+      body: "Schema spec body.",
+    });
+    await callRpc<SpecGraphSnapshot>(info, "specs.create", {
+      projectId: project.id,
+      id: "spec-api",
+      title: "Implement API",
+      dependsOn: ["spec-schema"],
+      status: "ready",
+      body: "API spec body.",
+    });
+
+    const dagSnap = await callRpc<SpecGraphSnapshot>(info, "specs.setMode", {
+      projectId: project.id,
+      mode: "dag",
+    });
+    expect(dagSnap.mode).toBe("dag");
+    expect(dagSnap.topologicalOrder).toEqual(["spec-schema", "spec-api"]);
+
+    const dispatched = await callRpc<SpecDispatchResult>(info, "specs.dispatchReady", {
+      projectId: project.id,
+    });
+    expect(dispatched.dispatchedNodeIds).toEqual(["spec-api"]);
+    expect(dispatched.snapshot.nodes.find((n) => n.id === "spec-api")?.status).toBe("running");
+
+    // 2. Browser Preview On-Demand: discover, launch, screenshot, DOM snapshot, offline guard
+    const candidates = await callRpc<BrowserCandidate[]>(info, "browser.discover", {});
+    expect(candidates[0]?.available).toBe(true);
+
+    const launched = await callRpc<BrowserPreviewStatus>(info, "browser.launch", {
+      url: "http://127.0.0.1:5173/",
+    });
+    expect(launched.state).toBe("running");
+
+    const shot = await callRpc<BrowserScreenshot>(info, "browser.screenshot", {});
+    expect(shot.mimeType).toBe("image/png");
+
+    const dom = await callRpc<BrowserDomSnapshot>(info, "browser.domSnapshot", {});
+    expect(dom.title).toBe("Gaolda Preview");
+
+    // Offline Mode blocks external URLs via daemon browser.navigate
+    await callRpc(info, "settings.set", { offlineMode: true });
+    await expect(callRpc(info, "browser.navigate", { url: "https://example.org" })).rejects.toThrow(
+      /Offline Mode/i,
+    );
+
+    // Daemon stop cleanly stops running browser preview
+    await activeServer.stop();
+    activeServer = null;
+    expect(killBrowser).toHaveBeenCalledTimes(1);
+  });
+});

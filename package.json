@@ -16,7 +16,9 @@
     "format": "biome format --write .",
     "audit:telemetry": "node scripts/audit-telemetry.mjs",
     "audit:licenses": "node scripts/audit-licenses.mjs",
-    "bench:ram": "node scripts/bench-ram.mjs"
+    "bench:ram": "node scripts/bench-ram.mjs",
+    "stress:8gb": "node scripts/stress-8gb-offline.mjs",
+    "release:stage": "node scripts/prepare-standalone-bundle.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",

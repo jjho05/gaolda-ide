@@ -2691,4 +2691,169 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  it("supports Milestone 4 Dual Spec Graph (Navigator <-> Executable DAG + dispatch) and Browser Preview On-Demand panels", async () => {
+    let specMode: "navigator" | "dag" = "navigator";
+    const nodes = [
+      {
+        id: "spec-schema",
+        title: "Define Schema",
+        filePath: ".gaolda/specs/spec-schema.md",
+        dependsOn: [],
+        status: "done",
+        mode: "navigator",
+        agentProfile: "architect",
+        worktree: null as string | null,
+        bodyPreview: "Schema spec",
+        unblocked: true,
+        inCycle: false,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      },
+      {
+        id: "spec-api",
+        title: "Build API",
+        filePath: ".gaolda/specs/spec-api.md",
+        dependsOn: ["spec-schema"],
+        status: "ready",
+        mode: "navigator",
+        agentProfile: "backend",
+        worktree: null as string | null,
+        bodyPreview: "API spec",
+        unblocked: true,
+        inCycle: false,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      },
+    ];
+    let browserState: "stopped" | "running" = "stopped";
+
+    const makeSnapshot = () => ({
+      projectId: "proj-m4",
+      repoPath: "/tmp/proj-m4",
+      mode: specMode,
+      nodes,
+      edges: [{ from: "spec-schema", to: "spec-api", satisfied: true }],
+      topologicalOrder: ["spec-schema", "spec-api"],
+      cyclePaths: [],
+      maxParallelWorkers: 1,
+      activeWorkers: nodes.filter((n) => n.status === "running").length,
+    });
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") {
+        return [{ id: "proj-m4", name: "proj-m4", path: "/tmp/proj-m4", lastOpenedAt: null }];
+      }
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") {
+        return { locale: "en", theme: "gaolda-dark", startupMode: "ide", offlineMode: false };
+      }
+      if (method === "specs.load") return makeSnapshot();
+      if (method === "specs.setMode") {
+        specMode = params?.mode === "dag" ? "dag" : "navigator";
+        return makeSnapshot();
+      }
+      if (method === "specs.dispatchReady") {
+        const second = nodes[1];
+        if (second) {
+          nodes[1] = { ...second, status: "running", worktree: "gaolda/spec-api" };
+        }
+        return {
+          projectId: "proj-m4",
+          dispatchedNodeIds: ["spec-api"],
+          skippedReason: null,
+          snapshot: makeSnapshot(),
+        };
+      }
+      if (method === "browser.discover") {
+        return [
+          { id: "chrome", name: "Google Chrome", executablePath: "/mock/chrome", available: true },
+        ];
+      }
+      if (method === "browser.status") {
+        return {
+          state: browserState,
+          browserId: browserState === "running" ? "chrome" : null,
+          browserName: browserState === "running" ? "Google Chrome" : null,
+          executablePath: browserState === "running" ? "/mock/chrome" : null,
+          pid: browserState === "running" ? 4242 : null,
+          cdpPort: browserState === "running" ? 9222 : null,
+          activeUrl: browserState === "running" ? "http://127.0.0.1:5173/" : null,
+          pageTitle: null,
+          detectedLocalPorts: [5173],
+        };
+      }
+      if (method === "browser.detectPorts") return [5173];
+      if (method === "browser.launch") {
+        browserState = "running";
+        return {
+          state: "running",
+          browserId: "chrome",
+          browserName: "Google Chrome",
+          executablePath: "/mock/chrome",
+          pid: 4242,
+          cdpPort: 9222,
+          activeUrl: String(params?.url ?? "http://127.0.0.1:5173/"),
+          pageTitle: null,
+          detectedLocalPorts: [5173],
+        };
+      }
+      if (method === "browser.console")
+        return [{ timestamp: "2026-12-01T00:00:00.000Z", level: "info", text: "Preview ready" }];
+      if (method === "browser.network") return [];
+      if (method === "browser.domSnapshot") {
+        return {
+          url: "http://127.0.0.1:5173/",
+          title: "Local App",
+          elementCount: 24,
+          headings: ["Hello"],
+          textExcerpt: "Hello from Local App",
+          capturedAt: "2026-12-01T00:00:00.000Z",
+        };
+      }
+      if (method === "browser.stop") {
+        browserState = "stopped";
+        return {
+          state: "stopped",
+          browserId: null,
+          browserName: null,
+          executablePath: null,
+          pid: null,
+          cdpPort: null,
+          activeUrl: null,
+          pageTitle: null,
+          detectedLocalPorts: [5173],
+        };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} initialLocale="en" />);
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+
+    // 1. Spec Graph Dual
+    fireEvent.click(screen.getByRole("button", { name: /Spec Graph \(DAG\)/i }));
+    await waitFor(() => expect(screen.getByText("Build API")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Executable DAG$/i }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("specs.setMode", { projectId: "proj-m4", mode: "dag" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Dispatch Ready$/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/Dispatched nodes: spec-api/i)).toBeInTheDocument(),
+    );
+
+    // 2. Browser Preview On-Demand
+    fireEvent.click(screen.getByRole("button", { name: /^Browser Preview$/i }));
+    await waitFor(() => expect(screen.getByText("Google Chrome")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Launch Preview$/i }));
+    await waitFor(() => expect(screen.getByText(/Preview ready/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /^DOM$/i }));
+    await waitFor(() => expect(screen.getByText(/Hello from Local App/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Stop$/i }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("browser.stop", {}));
+  });
 });

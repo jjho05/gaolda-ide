@@ -2,6 +2,12 @@ import type {
   ActiveLocalModelState,
   ActiveLocalModelStatus,
   AgentHostStatus,
+  BrowserCandidate,
+  BrowserConsoleEntry,
+  BrowserDomSnapshot,
+  BrowserNetworkEntry,
+  BrowserPreviewStatus,
+  BrowserScreenshot,
   BusMessage,
   CatalogModelEntry,
   CliAvailability,
@@ -45,6 +51,8 @@ import type {
   ResourceProfile,
   RpcMethod,
   SkillEntry,
+  SpecDispatchResult,
+  SpecGraphSnapshot,
   StartupMode,
   ThemeId,
   TrustGrantState,
@@ -199,6 +207,21 @@ export interface RpcMethodResultMap {
   "extensions.removeVsix": { removed: boolean };
   "onboarding.discover": OnboardingDiscoverResult;
   "onboarding.import": OnboardingImportResult;
+  "specs.load": SpecGraphSnapshot;
+  "specs.create": SpecGraphSnapshot;
+  "specs.updateNode": SpecGraphSnapshot;
+  "specs.setMode": SpecGraphSnapshot;
+  "specs.dispatchReady": SpecDispatchResult;
+  "browser.discover": BrowserCandidate[];
+  "browser.status": BrowserPreviewStatus;
+  "browser.launch": BrowserPreviewStatus;
+  "browser.navigate": BrowserPreviewStatus;
+  "browser.screenshot": BrowserScreenshot;
+  "browser.console": BrowserConsoleEntry[];
+  "browser.network": BrowserNetworkEntry[];
+  "browser.domSnapshot": BrowserDomSnapshot;
+  "browser.detectPorts": number[];
+  "browser.stop": BrowserPreviewStatus;
 }
 
 export class DaemonRpcClientError extends Error {

@@ -961,4 +961,29 @@ describe("contracts: Milestone 3 Trust, Worktrees, MCP, Skills, 5 CLIs & Cursor 
       expect(RpcMethodSchema.parse(method)).toBe(method);
     }
   });
+
+  it("registers all Milestone 4 Dual Spec Graph & Browser Preview RPC_METHODS", () => {
+    const expectedM4 = [
+      "specs.load",
+      "specs.create",
+      "specs.updateNode",
+      "specs.setMode",
+      "specs.dispatchReady",
+      "browser.discover",
+      "browser.status",
+      "browser.launch",
+      "browser.navigate",
+      "browser.screenshot",
+      "browser.console",
+      "browser.network",
+      "browser.domSnapshot",
+      "browser.detectPorts",
+      "browser.stop",
+    ] as const;
+
+    for (const method of expectedM4) {
+      expect(RPC_METHODS).toContain(method);
+      expect(RpcMethodSchema.parse(method)).toBe(method);
+    }
+  });
 });

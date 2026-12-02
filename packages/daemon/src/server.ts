@@ -35,6 +35,7 @@ import type {
   InlineEditLlmGenerator,
 } from "@gaolda/cursor-layer";
 import type { LlamaServerController, LlamaServerControllerOptions } from "@gaolda/model-hub";
+import type { BrowserPreviewControllerOptions } from "@gaolda/orchestrator";
 import {
   type IdeHostController,
   LazyIdeHostController,
@@ -64,6 +65,7 @@ import {
 import { type HardwareProbeIO, probeHardware } from "./hardware-profiler.js";
 import { createMilestone3Context } from "./milestone3-handlers.js";
 import { createMilestone3Store } from "./milestone3-store.js";
+import { createMilestone4Context } from "./milestone4-handlers.js";
 import {
   type DaemonSecretStore,
   createModelHubContext,
@@ -170,6 +172,7 @@ export interface DaemonServerOptions {
   inlineEditGenerator?: InlineEditLlmGenerator;
   composerGenerator?: ComposerLlmGenerator;
   fimRouteResolver?: () => Promise<FimRouteTarget | null> | FimRouteTarget | null;
+  browserOptions?: BrowserPreviewControllerOptions;
 }
 
 /**
@@ -567,6 +570,15 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     },
   });
 
+  const milestone4 = createMilestone4Context({
+    getDb: () => requireDb(),
+    getRegistry: () => requireRegistry(),
+    getUiPreferences: getPersistedUiPreferences,
+    getActiveProfile: () => getPersistedProfile() ?? "eco",
+    broadcastEvent,
+    ...(opts.browserOptions !== undefined ? { browserOptions: opts.browserOptions } : {}),
+  });
+
   async function dispatchJsonRpc(rawText: string): Promise<JsonRpcResponse> {
     let parsed: unknown;
     try {
@@ -924,6 +936,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
           milestone3.disposeOnStop().catch(() => {
             // Ensure daemon teardown completes even if external CLI teardown throws
           }),
+          milestone4.stop().catch(() => {
+            // Ensure daemon teardown completes even if Browser Preview teardown throws
+          }),
         ]);
         registry = null;
         if (db !== null) {
@@ -1280,6 +1295,10 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   });
 
   milestone3.registerHandlers((method, handler) => {
+    handlers.set(method, handler);
+  });
+
+  milestone4.registerHandlers((method, handler) => {
     handlers.set(method, handler);
   });
 

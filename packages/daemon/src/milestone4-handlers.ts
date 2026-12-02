@@ -1,0 +1,262 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  BrowserLaunchParamsSchema,
+  BrowserNavigateParamsSchema,
+  type ResourceProfile,
+  type RpcMethod,
+  SpecCreateParamsSchema,
+  SpecDispatchResultSchema,
+  type SpecGraphMode,
+  SpecSetModeParamsSchema,
+  SpecUpdateNodeParamsSchema,
+  type UiPreferences,
+} from "@gaolda/contracts";
+import {
+  BrowserPreviewController,
+  type BrowserPreviewControllerOptions,
+  createGitWorktree,
+  createSpecNode,
+  loadSpecGraph,
+  publishBusMessage,
+  selectReadyNodesForDispatch,
+  updateSpecNode,
+} from "@gaolda/orchestrator";
+import type { GaoldaDb } from "./db.js";
+import type { ProjectRegistry } from "./project-registry.js";
+
+export interface Milestone4ContextOptions {
+  getDb: () => GaoldaDb;
+  getRegistry: () => ProjectRegistry;
+  getUiPreferences: () => UiPreferences;
+  getActiveProfile: () => ResourceProfile;
+  broadcastEvent: (event: { method: string; params: unknown }) => void;
+  browserOptions?: BrowserPreviewControllerOptions;
+}
+
+export interface Milestone4Context {
+  registerHandlers(
+    register: (
+      method: RpcMethod,
+      handler: (params: Record<string, unknown>) => Promise<unknown> | unknown,
+    ) => void,
+  ): void;
+  stop(): Promise<void>;
+}
+
+function getPlanMode(db: GaoldaDb, projectId: string): SpecGraphMode {
+  const row = db.queryOne<{ mode: string }>(
+    "SELECT mode FROM spec_graph_plans WHERE project_id = ?",
+    projectId,
+  );
+  return row?.mode === "dag" ? "dag" : "navigator";
+}
+
+function setPlanMode(db: GaoldaDb, projectId: string, mode: SpecGraphMode): void {
+  db.execute(
+    `INSERT INTO spec_graph_plans (project_id, mode, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(project_id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at`,
+    projectId,
+    mode,
+    new Date().toISOString(),
+  );
+}
+
+/**
+ * Wires Milestone 4 JSON-RPC handlers (`specs.*` Dual Spec Graph + `browser.*` On-Demand CDP Preview).
+ */
+export function createMilestone4Context(opts: Milestone4ContextOptions): Milestone4Context {
+  const browser = new BrowserPreviewController({
+    isOfflineMode: () => opts.getUiPreferences().offlineMode,
+    onStatusChange: (status) => {
+      opts.broadcastEvent({ method: "browser.status", params: status });
+    },
+    onConsoleEntry: (entry) => {
+      opts.broadcastEvent({ method: "browser.console", params: entry });
+    },
+    onNetworkEntry: (entry) => {
+      opts.broadcastEvent({ method: "browser.network", params: entry });
+    },
+    ...opts.browserOptions,
+  });
+
+  function resolveProjectRepo(projectIdRaw: unknown): { projectId: string; repoPath: string } {
+    if (typeof projectIdRaw !== "string" || projectIdRaw.trim().length === 0) {
+      throw new Error("projectId is required");
+    }
+    const project = opts.getRegistry().getById(projectIdRaw.trim());
+    if (!project) {
+      throw new Error(`Unknown projectId: ${projectIdRaw}`);
+    }
+    return { projectId: project.id, repoPath: project.path };
+  }
+
+  return {
+    registerHandlers(register) {
+      register("specs.load", (params) => {
+        const { projectId, repoPath } = resolveProjectRepo(params.projectId);
+        const mode = getPlanMode(opts.getDb(), projectId);
+        return loadSpecGraph({
+          projectId,
+          repoPath,
+          mode,
+          profile: opts.getActiveProfile(),
+        });
+      });
+
+      register("specs.create", (params) => {
+        const parsed = SpecCreateParamsSchema.parse(params);
+        const { projectId, repoPath } = resolveProjectRepo(parsed.projectId);
+        createSpecNode(repoPath, parsed);
+        const mode = getPlanMode(opts.getDb(), projectId);
+        const snapshot = loadSpecGraph({
+          projectId,
+          repoPath,
+          mode,
+          profile: opts.getActiveProfile(),
+        });
+        opts.broadcastEvent({ method: "specs.updated", params: snapshot });
+        return snapshot;
+      });
+
+      register("specs.updateNode", (params) => {
+        const parsed = SpecUpdateNodeParamsSchema.parse(params);
+        const { projectId, repoPath } = resolveProjectRepo(parsed.projectId);
+        updateSpecNode(repoPath, parsed);
+        const mode = getPlanMode(opts.getDb(), projectId);
+        const snapshot = loadSpecGraph({
+          projectId,
+          repoPath,
+          mode,
+          profile: opts.getActiveProfile(),
+        });
+        opts.broadcastEvent({ method: "specs.updated", params: snapshot });
+        return snapshot;
+      });
+
+      register("specs.setMode", (params) => {
+        const parsed = SpecSetModeParamsSchema.parse(params);
+        const { projectId, repoPath } = resolveProjectRepo(parsed.projectId);
+        setPlanMode(opts.getDb(), projectId, parsed.mode);
+        const snapshot = loadSpecGraph({
+          projectId,
+          repoPath,
+          mode: parsed.mode,
+          profile: opts.getActiveProfile(),
+        });
+        opts.broadcastEvent({ method: "specs.updated", params: snapshot });
+        return snapshot;
+      });
+
+      register("specs.dispatchReady", async (params) => {
+        const { projectId, repoPath } = resolveProjectRepo(params.projectId);
+        const db = opts.getDb();
+        const mode = getPlanMode(db, projectId);
+        const before = loadSpecGraph({
+          projectId,
+          repoPath,
+          mode,
+          profile: opts.getActiveProfile(),
+        });
+        const readyIds = selectReadyNodesForDispatch(before);
+        const dispatched: string[] = [];
+        const isGitRepo = fs.existsSync(path.join(repoPath, ".git"));
+
+        for (const nodeId of readyIds) {
+          let worktreeBranch = `gaolda/${nodeId}`;
+          let worktreeId: string | null = null;
+          if (isGitRepo) {
+            try {
+              const wt = await createGitWorktree({
+                projectId,
+                repoPath,
+                taskId: nodeId,
+              });
+              worktreeBranch = wt.branch;
+              worktreeId = wt.id;
+            } catch {
+              // If branch/worktree already exists, continue marking node running with branch ref
+            }
+          }
+
+          updateSpecNode(repoPath, {
+            nodeId,
+            status: "running",
+            worktree: worktreeBranch,
+          });
+
+          const runId = `run-${crypto.randomBytes(6).toString("hex")}`;
+          db.execute(
+            `INSERT INTO spec_graph_runs (id, project_id, node_id, status, worktree_id, cli_session_id, started_at, finished_at, error)
+             VALUES (?, ?, ?, 'running', ?, NULL, ?, NULL, NULL)`,
+            runId,
+            projectId,
+            nodeId,
+            worktreeId,
+            new Date().toISOString(),
+          );
+
+          try {
+            publishBusMessage(repoPath, {
+              projectId,
+              worktreeId,
+              sender: "spec-dag",
+              topic: "spec.dispatched",
+              payload: { nodeId, worktree: worktreeBranch, runId },
+            });
+          } catch {
+            // non-fatal if bus cannot be written
+          }
+
+          dispatched.push(nodeId);
+        }
+
+        const after = loadSpecGraph({
+          projectId,
+          repoPath,
+          mode,
+          profile: opts.getActiveProfile(),
+        });
+        opts.broadcastEvent({ method: "specs.updated", params: after });
+
+        return SpecDispatchResultSchema.parse({
+          projectId,
+          dispatchedNodeIds: dispatched,
+          skippedReason:
+            dispatched.length === 0
+              ? before.activeWorkers >= before.maxParallelWorkers
+                ? `Active workers (${before.activeWorkers}) reached profile limit (${before.maxParallelWorkers}).`
+                : "No unblocked pending/ready nodes available."
+              : null,
+          snapshot: after,
+        });
+      });
+
+      register("browser.discover", () => browser.discover());
+      register("browser.status", () => browser.status());
+      register("browser.launch", async (params) => {
+        const parsed = BrowserLaunchParamsSchema.parse(params);
+        return browser.launch(parsed);
+      });
+      register("browser.navigate", async (params) => {
+        const parsed = BrowserNavigateParamsSchema.parse(params);
+        return browser.navigate(parsed.url);
+      });
+      register("browser.screenshot", () => browser.screenshot());
+      register("browser.console", () => browser.consoleEntries());
+      register("browser.network", () => browser.networkEntries());
+      register("browser.domSnapshot", () => browser.domSnapshot());
+      register("browser.detectPorts", (params) => {
+        const text = typeof params.terminalText === "string" ? params.terminalText : undefined;
+        return browser.detectLocalPorts(text);
+      });
+      register("browser.stop", () => browser.stop());
+    },
+
+    async stop() {
+      await browser.stop().catch(() => undefined);
+    },
+  };
+}

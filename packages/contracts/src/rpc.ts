@@ -79,6 +79,21 @@ export const RPC_METHODS = [
   "extensions.removeVsix",
   "onboarding.discover",
   "onboarding.import",
+  "specs.load",
+  "specs.create",
+  "specs.updateNode",
+  "specs.setMode",
+  "specs.dispatchReady",
+  "browser.discover",
+  "browser.status",
+  "browser.launch",
+  "browser.navigate",
+  "browser.screenshot",
+  "browser.console",
+  "browser.network",
+  "browser.domSnapshot",
+  "browser.detectPorts",
+  "browser.stop",
 ] as const;
 
 export const RpcMethodSchema = z.enum(RPC_METHODS);

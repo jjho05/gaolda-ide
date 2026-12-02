@@ -16,7 +16,9 @@ import type {
   Project,
   ResourceProfile,
 } from "../services/daemonClient.js";
+import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
 import { ModelHubView } from "./ModelHubView.js";
+import { SpecGraphView } from "./SpecGraphView.js";
 import { TrustMcpSkillsView } from "./TrustMcpSkillsView.js";
 import { WorktreeFleetPanel } from "./WorktreeFleetPanel.js";
 
@@ -27,6 +29,8 @@ export type SettingsSection =
   | "modelos"
   | "agentes"
   | "extensiones"
+  | "spec-graph"
+  | "browser-preview"
   | "rendimiento"
   | "privacidad";
 
@@ -140,6 +144,8 @@ export function SettingsView({
     { id: "modelos", label: t.categories.modelos },
     { id: "agentes", label: t.categories.agentes },
     { id: "extensiones", label: t.categories.extensiones },
+    { id: "spec-graph", label: t.categories.specGraph },
+    { id: "browser-preview", label: t.categories.browserPreview },
     { id: "rendimiento", label: t.categories.rendimiento },
     { id: "privacidad", label: t.categories.privacidad },
   ];
@@ -169,6 +175,8 @@ export function SettingsView({
   const showModelos = !isSearching && activeSection === "modelos";
   const showAgentes = !isSearching && activeSection === "agentes";
   const showExtensiones = !isSearching && activeSection === "extensiones";
+  const showSpecGraph = !isSearching && activeSection === "spec-graph";
+  const showBrowserPreview = !isSearching && activeSection === "browser-preview";
   const showRendimiento = !isSearching && activeSection === "rendimiento";
   const showPrivacidad = isSearching || activeSection === "privacidad";
 
@@ -1178,6 +1186,18 @@ export function SettingsView({
             pickFile={pickFile}
             messages={messages}
           />
+        )}
+
+        {showSpecGraph && (
+          <SpecGraphView
+            client={client}
+            activeProject={projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null}
+            messages={messages}
+          />
+        )}
+
+        {showBrowserPreview && (
+          <BrowserPreviewPanel client={client} offlineMode={offlineMode} messages={messages} />
         )}
 
         {showRendimiento && (

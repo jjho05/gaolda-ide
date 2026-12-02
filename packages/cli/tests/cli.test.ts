@@ -656,4 +656,68 @@ describe("gaolda CLI models and providers headless commands (Task 5)", () => {
       await srv.stop();
     }
   });
+
+  it("executes Milestone 4 CLI subcommands (specs list/create/mode/dispatch and browser discover/status/ports/stop)", async () => {
+    const root = makeTempDir("gaolda-cli-m4-");
+    const runDir = path.join(root, "run");
+    const repoDir = path.join(root, "repo");
+    fs.mkdirSync(repoDir, { recursive: true });
+
+    const srv = createDaemonServer({
+      runDir,
+      dbPath: path.join(root, "gaolda.sqlite"),
+      pluginsDir: path.join(root, "plugins"),
+      userSkillsDir: path.join(root, "user-skills"),
+      homeDir: root,
+      theiaSettingsPath: path.join(root, "theia-settings.json"),
+    });
+    await srv.start();
+    try {
+      const reg = await runCli(["projects", "add", repoDir, "--name", "cli-m4", "--json"], {
+        runDir,
+      });
+      expect(reg.exitCode).toBe(0);
+      const projectId = (JSON.parse(reg.stdout) as { id: string }).id;
+
+      const created = await runCli(
+        ["specs", "create", projectId, "spec-auth", "Auth", "Gateway", "--json"],
+        { runDir },
+      );
+      expect(created.exitCode).toBe(0);
+      expect(
+        (JSON.parse(created.stdout) as { nodes: Array<{ id: string }> }).nodes.map((n) => n.id),
+      ).toContain("spec-auth");
+
+      const listed = await runCli(["specs", "list", projectId, "--json"], { runDir });
+      expect(listed.exitCode).toBe(0);
+      const snap = JSON.parse(listed.stdout) as {
+        mode: string;
+        nodes: Array<{ id: string }>;
+      };
+      expect(snap.mode).toBe("navigator");
+      expect(snap.nodes.map((n) => n.id)).toContain("spec-auth");
+
+      const modeRes = await runCli(["specs", "mode", projectId, "dag", "--json"], { runDir });
+      expect(modeRes.exitCode).toBe(0);
+      expect((JSON.parse(modeRes.stdout) as { mode: string }).mode).toBe("dag");
+
+      const browserDiscover = await runCli(["browser", "discover", "--json"], { runDir });
+      expect(browserDiscover.exitCode).toBe(0);
+      expect(Array.isArray(JSON.parse(browserDiscover.stdout))).toBe(true);
+
+      const browserStatus = await runCli(["browser", "status", "--json"], { runDir });
+      expect(browserStatus.exitCode).toBe(0);
+      expect((JSON.parse(browserStatus.stdout) as { state: string }).state).toBe("stopped");
+
+      const browserPorts = await runCli(["browser", "ports", "--json"], { runDir });
+      expect(browserPorts.exitCode).toBe(0);
+      expect(Array.isArray(JSON.parse(browserPorts.stdout))).toBe(true);
+
+      const browserStop = await runCli(["browser", "stop", "--json"], { runDir });
+      expect(browserStop.exitCode).toBe(0);
+      expect((JSON.parse(browserStop.stdout) as { state: string }).state).toBe("stopped");
+    } finally {
+      await srv.stop();
+    }
+  });
 });

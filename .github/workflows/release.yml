@@ -1,17 +1,13 @@
-name: Release Desktop Preview Shells (M1 Preview — Standalone Zero-Node in M4)
+name: Release Gaolda IDE (Milestone 4 Standalone Multi-OS Installers)
 
-# NOTE (Milestone 1 Controller Ruling):
-# Standalone zero-Node desktop installers (bundling private Node.js 24 via `bundle.externalBin`
-# plus `@gaolda/daemon` and `@gaolda/theia-ide` via `bundle.resources`) belong to Milestone 4 (Plan 04).
-# Automatic `push.tags` publishing is intentionally gated to manual `workflow_dispatch` until M4 so
-# Milestone 1 QA teammates do not download preview bundles expecting zero-Node standalone execution.
-# Milestone 1 preview bundles require Node.js 24 LTS + a built workspace (or `gaolda daemon start`).
 on:
-  # Re-enable `push.tags: ["v*.*.*"]` in Milestone 4 (Plan 04) once private Node 24 sidecars are bundled.
+  push:
+    tags:
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Preview release tag (e.g. v0.1.0-alpha.1)"
+        description: "Release tag (e.g. v0.4.0)"
         required: true
         type: string
 
@@ -20,7 +16,7 @@ permissions:
 
 jobs:
   preflight:
-    name: Privacy, License & Test Preflight
+    name: Privacy, License, Tests & 8 GB Eco Offline Rehearsal
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,23 +31,33 @@ jobs:
       - run: pnpm audit:telemetry
       - run: pnpm audit:licenses
       - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm build
       - run: pnpm typecheck && pnpm lint && pnpm test
+      - run: pnpm run stress:8gb
 
   build-desktop:
-    name: Package (${{ matrix.platform }})
+    name: Package Standalone (${{ matrix.label }})
     needs: preflight
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          - label: macOS Apple Silicon (.dmg)
+            platform: macos-latest
+            target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
+          - label: macOS Intel (.dmg)
+            platform: macos-latest
+            target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin"
-          - platform: ubuntu-22.04
+          - label: Linux x64 (.AppImage / .deb)
+            platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
             args: ""
-          - platform: windows-latest
+          - label: Windows x64 (.msi / .exe)
+            platform: windows-latest
+            target: x86_64-pc-windows-msvc
             args: ""
 
     steps:
@@ -68,6 +74,18 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+
+      - name: Upgrade node-gyp for Visual Studio 2026 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm install -g node-gyp@latest
+          $nodeGypJs = Join-Path (npm root -g).Trim() "node-gyp\bin\node-gyp.js"
+          if (-not (Test-Path $nodeGypJs)) {
+            throw "Expected node-gyp entrypoint not found at: $nodeGypJs"
+          }
+          node $nodeGypJs --version
+          "npm_config_node_gyp=$nodeGypJs" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -86,6 +104,9 @@ jobs:
       - name: Build workspace packages
         run: pnpm build
 
+      - name: Stage standalone zero-Node sidecar & manifest
+        run: pnpm run release:stage -- --target=${{ matrix.target }}
+
       - name: Build Tauri installers & upload to GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -93,15 +114,16 @@ jobs:
         with:
           projectPath: apps/desktop
           tagName: ${{ inputs.tag_name || github.ref_name }}
-          releaseName: "Gaolda IDE ${{ inputs.tag_name || github.ref_name }} (M1 Preview Shell — Requires Node 24 + Built Workspace)"
+          releaseName: "Gaolda IDE ${{ inputs.tag_name || github.ref_name }}"
           releaseBody: |
-            ## Gaolda IDE — Milestone 1 Preview Shell Build (Not Standalone Zero-Node)
+            ## Gaolda IDE — Standalone Multi-OS Release (Milestone 4)
 
-            > **Important:** Standalone zero-Node installers (bundling private Node.js 24 via `bundle.externalBin` and `daemon`/`theia-ide` via `bundle.resources`) belong to **Milestone 4 (Plan 04)**.
-            > For **Milestone 1 Phase 0 Exit Gate QA**, run the source build directly (`pnpm install && pnpm build && pnpm --filter @gaolda/desktop exec tauri dev`) as documented in [`docs/qa/milestone-1-cross-os-checklist.md`](docs/qa/milestone-1-cross-os-checklist.md).
-            > These unsigned preview shell artifacts require **Node.js 24 LTS** and a built workspace (or running `gaolda daemon start` / setting `GAOLDA_DAEMON_BIN`) to boot `gaolda-daemon` and Eclipse Theia.
+            - **Dual Spec Graph**: Bidirectional `.gaolda/specs/*.md` Navigator + Executable DAG with cycle detection and Eco/Balanced/Performance worktree dispatch.
+            - **Browser Preview On-Demand**: Zero bundled Chromium (0 MB RAM at rest), discovering system Chrome/Edge/Brave/Chromium over loopback CDP with fail-closed Offline Mode protection.
+            - **8 GB Eco & 100% Offline Verified**: Passed automated telemetry, license, RAM budget, and offline rehearsal gates.
+            - **Native Desktop Installers**: `.dmg` (Apple Silicon & Intel), `.AppImage` / `.deb` (Linux x64), and `.msi` / `.exe` (Windows x64).
 
-            ### First-run notes (unsigned preview shells)
+            ### First-run notes (unsigned community builds)
             - **macOS (`.dmg`)**: If Gatekeeper blocks launch, run `xattr -cr "/Applications/Gaolda IDE.app"` or right-click → **Open**.
             - **Linux (`.AppImage` / `.deb`)**: Run `chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage` or `sudo apt install ./gaolda-ide*.deb`.
             - **Windows (`.msi` / `.exe`)**: On SmartScreen, click **More info → Run anyway**.

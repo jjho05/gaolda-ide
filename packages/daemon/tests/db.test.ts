@@ -45,6 +45,7 @@ describe("SQLite migration 002_model_hub", () => {
       { version: 1, name: "001_initial_projects_and_settings" },
       { version: 2, name: "002_model_hub" },
       { version: 3, name: "003_milestone3_trust_worktrees_mcp_clis_vsix" },
+      { version: 4, name: "004_milestone4_spec_graph_and_browser" },
     ]);
 
     const localModelCols = db1
@@ -99,7 +100,7 @@ describe("SQLite migration 002_model_hub", () => {
     // Reopening applies migrations idempotently
     const db2 = trackDb(openGaoldaDb(dbPath));
     const migrations2 = db2.getAppliedMigrations();
-    expect(migrations2.map((m) => m.version)).toEqual([1, 2, 3]);
+    expect(migrations2.map((m) => m.version)).toEqual([1, 2, 3, 4]);
     db2.close();
   });
 
@@ -136,7 +137,7 @@ describe("SQLite migration 002_model_hub", () => {
     legacy.close();
 
     const upgraded = trackDb(openGaoldaDb(dbPath));
-    expect(upgraded.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2, 3]);
+    expect(upgraded.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2, 3, 4]);
     expect(upgraded.getSetting("activeProfile")).toBe("eco");
     expect(
       upgraded.queryOne<{ name: string }>(
