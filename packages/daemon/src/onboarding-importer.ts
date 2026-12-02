@@ -193,11 +193,14 @@ function resolveUserBaseDir(
   if (platform === "darwin") {
     return path.join(homeDir, "Library", "Application Support", folderName, "User");
   }
+  const usingCustomHome = path.resolve(homeDir) !== path.resolve(os.homedir());
   if (platform === "win32") {
-    const appData = appDataDir ?? process.env.APPDATA ?? path.join(homeDir, "AppData", "Roaming");
+    const envAppData = usingCustomHome ? undefined : process.env.APPDATA;
+    const appData = appDataDir ?? envAppData ?? path.join(homeDir, "AppData", "Roaming");
     return path.join(appData, folderName, "User");
   }
-  const xdg = xdgConfigHome ?? process.env.XDG_CONFIG_HOME ?? path.join(homeDir, ".config");
+  const envXdg = usingCustomHome ? undefined : process.env.XDG_CONFIG_HOME;
+  const xdg = xdgConfigHome ?? envXdg ?? path.join(homeDir, ".config");
   return path.join(xdg, folderName, "User");
 }
 

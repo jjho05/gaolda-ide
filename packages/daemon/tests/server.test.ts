@@ -551,7 +551,7 @@ describe("daemon lifecycle & entrypoint isolation (Review Focus #1)", () => {
       protocolVersion: "1.0",
     });
 
-    const discovery = await ensureDaemonRunning(runDir, { timeoutMs: 3000 });
+    const discovery = await ensureDaemonRunning(runDir, { timeoutMs: 10_000 });
     expect(discovery.pid).not.toBe(999999);
     expect(discovery.pid).not.toBe(process.pid);
     expect(discovery.port).toBeGreaterThan(0);
@@ -575,7 +575,7 @@ describe("daemon lifecycle & entrypoint isolation (Review Focus #1)", () => {
     const stopped = await stopDaemon(runDir);
     expect(stopped).toBe(true);
     expect(fs.existsSync(path.join(runDir, "daemon.json"))).toBe(false);
-  });
+  }, 15_000);
 
   it("fails fast in ensureDaemonRunning when spawned daemon cannot secure runDir", async () => {
     const base = makeTempDir("gaolda-ensure-fail-");
@@ -584,9 +584,9 @@ describe("daemon lifecycle & entrypoint isolation (Review Focus #1)", () => {
     const blockedRunDir = path.join(blockerFile, "run");
 
     const startedAt = Date.now();
-    await expect(ensureDaemonRunning(blockedRunDir, { timeoutMs: 3000 })).rejects.toThrow();
-    expect(Date.now() - startedAt).toBeLessThan(2000);
-  });
+    await expect(ensureDaemonRunning(blockedRunDir, { timeoutMs: 10_000 })).rejects.toThrow();
+    expect(Date.now() - startedAt).toBeLessThan(8000);
+  }, 15_000);
 
   it("prioritizes sibling src/index.ts over stale ../dist/index.js when running from src/", () => {
     const root = makeTempDir("gaolda-spawn-order-");

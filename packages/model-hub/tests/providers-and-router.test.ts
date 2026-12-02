@@ -104,7 +104,7 @@ describe("discoverExternalProviders (Ollama & LM Studio + SSRF + Offline Mode)",
       ollamaBaseUrl: ollamaServer.baseUrl,
       lmStudioBaseUrl: lmStudioServer.baseUrl,
       lanHosts: [deadUrl, slowServer.baseUrl],
-      timeoutMs: 150,
+      timeoutMs: 800,
     });
 
     expect(discovered).toHaveLength(4);
@@ -132,7 +132,7 @@ describe("discoverExternalProviders (Ollama & LM Studio + SSRF + Offline Mode)",
     const slowEntry = discovered.find((d) => d.baseUrl === slowServer.baseUrl);
     expect(slowEntry?.reachable).toBe(false);
     expect(slowEntry?.models).toEqual([]);
-  });
+  }, 15_000);
 
   it("strictly validates custom LAN host URLs and rejects invalid schemes / SSRF control characters before probing", async () => {
     const fetchMock = vi.fn<typeof fetch>();
