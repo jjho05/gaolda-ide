@@ -102,6 +102,7 @@ export interface LazyIdeFrameProps {
   onSelectDockTab?: (tab: IdeDockTab) => void;
   onPromotedWorktreeToIde?: (ideStatus: IdeHostStatus) => void;
   onEnsureAgent?: (projectId?: string) => Promise<void>;
+  onClearAgentSessions?: () => Promise<void>;
   theme: ThemeId;
   sidebarVisible: boolean;
   busy: boolean;
@@ -128,6 +129,7 @@ export function LazyIdeFrame({
   onSelectDockTab,
   onPromotedWorktreeToIde,
   onEnsureAgent,
+  onClearAgentSessions,
   theme,
   sidebarVisible,
   busy,
@@ -680,26 +682,56 @@ export function LazyIdeFrame({
                 style={{ flexBasis: `${dockWidth}px`, width: `${dockWidth}px` }}
               >
                 {client && (
-                  <div className="gaolda-ide-dock-tabs" role="tablist" aria-label="Dock views">
-                    {(
-                      [
-                        ["agents", messages.topbar.agentsTab],
-                        ["preview", messages.settings.categories.browserPreview],
-                        ["specs", messages.settings.categories.specGraph],
-                        ["worktrees", messages.agents.worktreeLabel],
-                      ] as const
-                    ).map(([tabId, label]) => (
+                  <div className="gaolda-ide-dock-bar">
+                    <div className="gaolda-ide-dock-tabs" role="tablist" aria-label="Dock views">
+                      {(
+                        [
+                          ["agents", messages.topbar.agentsTab],
+                          ["preview", messages.settings.categories.browserPreview],
+                          ["specs", messages.settings.categories.specGraph],
+                          ["worktrees", messages.agents.worktreeLabel],
+                        ] as const
+                      ).map(([tabId, label]) => (
+                        <button
+                          key={tabId}
+                          type="button"
+                          role="tab"
+                          aria-selected={activeDockTab === tabId}
+                          className={`gaolda-ide-dock-tab ${activeDockTab === tabId ? "gaolda-ide-dock-tab--active" : ""}`}
+                          onClick={() => setActiveDockTab(tabId)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="gaolda-ide-dock-quick-actions">
                       <button
-                        key={tabId}
                         type="button"
-                        role="tab"
-                        aria-selected={activeDockTab === tabId}
-                        className={`gaolda-ide-dock-tab ${activeDockTab === tabId ? "gaolda-ide-dock-tab--active" : ""}`}
-                        onClick={() => setActiveDockTab(tabId)}
+                        className="gaolda-ide-dock-tab"
+                        title={messages.settings.categories.modelos}
+                        onClick={() => onOpenSettings("modelos")}
                       >
-                        {label}
+                        API Keys
                       </button>
-                    ))}
+                      {activeDockTab === "agents" && onClearAgentSessions && (
+                        <button
+                          type="button"
+                          className="gaolda-ide-dock-tab"
+                          title="Clear saved chats"
+                          disabled={busy || agentDockEnsuring}
+                          onClick={() => {
+                            lastRequestedAgentProjectIdRef.current = null;
+                            void onClearAgentSessions().then(() => {
+                              if (mountedRef.current && onEnsureAgent && activeProject) {
+                                void onEnsureAgent(activeProject.id).catch(() => undefined);
+                              }
+                            });
+                          }}
+                        >
+                          ✕ Chats
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
                 <div className="gaolda-ide-agent-dock-body">

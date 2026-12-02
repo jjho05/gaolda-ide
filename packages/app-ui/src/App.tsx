@@ -806,6 +806,27 @@ export function App({
     }
   }, [client]);
 
+  const handleClearAgentSessions = useCallback(async () => {
+    const seq = ++agentMutationSeqRef.current;
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const res = (await client.call("agent.clearSessions", {})) as {
+        agentStatus?: unknown;
+      };
+      if (agentMutationSeqRef.current === seq) {
+        setAgentStatus(
+          res?.agentStatus ? normalizeAgentStatus(res.agentStatus) : HIBERNATED_AGENT_STATUS,
+        );
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }, [client]);
+
   const handleSelectMode = useCallback((nextMode: WorkbenchMode) => {
     userModifiedPrefsRef.current.mode = true;
     setSettingsOpen(false);
@@ -999,6 +1020,12 @@ export function App({
           void handleHibernateIde().catch(() => undefined);
         }}
         onToggleSettings={handleToggleSettings}
+        onOpenModels={() => handleOpenSettings("modelos")}
+        onClearAgentSessions={() => {
+          void handleClearAgentSessions()
+            .then(() => handleEnsureAgent(activeProject?.id))
+            .catch(() => undefined);
+        }}
         activeWorktreeBranch={ideStatus.activeWorktreeBranch ?? null}
         {...(activeProject
           ? {
@@ -1109,6 +1136,7 @@ export function App({
                 setMode("ide");
               }}
               onEnsureAgent={handleEnsureAgent}
+              onClearAgentSessions={handleClearAgentSessions}
               theme={theme}
               sidebarVisible={sidebarVisible}
               busy={busy}

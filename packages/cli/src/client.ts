@@ -72,6 +72,7 @@ export interface RpcMethodResultMap {
   "agent.status": AgentHostStatus;
   "agent.ensure": AgentHostStatus;
   "agent.hibernate": AgentHostStatus;
+  "agent.clearSessions": { cleared: boolean; agentStatus: AgentHostStatus };
   "settings.get": UiPreferences;
   "settings.set": UiPreferences;
   "editorSettings.get": EditorSettings;

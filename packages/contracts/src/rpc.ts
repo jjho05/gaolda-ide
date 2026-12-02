@@ -18,6 +18,7 @@ export const RPC_METHODS = [
   "agent.status",
   "agent.ensure",
   "agent.hibernate",
+  "agent.clearSessions",
   "settings.get",
   "settings.set",
   "editorSettings.get",

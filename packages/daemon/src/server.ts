@@ -1363,6 +1363,22 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return AgentHostStatusSchema.parse(agentController.status());
   });
 
+  handlers.set("agent.clearSessions", async () => {
+    await agentController.hibernate();
+    const agentHarnessDir = path.join(baseDataDir, "agent-harness");
+    for (const sub of ["sessions", "storages"]) {
+      const target = path.join(agentHarnessDir, sub);
+      if (fs.existsSync(target)) {
+        fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    }
+    const liveStatus = AgentHostStatusSchema.parse(agentController.status());
+    if (!stopping) {
+      broadcastEvent({ method: "agent.status", params: liveStatus });
+    }
+    return { cleared: true, agentStatus: liveStatus };
+  });
+
   modelHub.registerHandlers((method, handler) => {
     handlers.set(method, handler);
   });

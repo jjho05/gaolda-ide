@@ -17,12 +17,27 @@ export interface BrowserPreviewPanelProps {
 }
 
 type InspectorTab = "console" | "network" | "dom";
+type ViewportMode = "desktop" | "mobile";
+
+function isLoopbackHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+  } catch {
+    return false;
+  }
+}
 
 export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPreviewPanelProps) {
   const [candidates, setCandidates] = useState<BrowserCandidate[]>([]);
   const [status, setStatus] = useState<BrowserPreviewStatus | null>(null);
   const [ports, setPorts] = useState<number[]>([]);
   const [urlInput, setUrlInput] = useState("http://127.0.0.1:5173/");
+  const [liveUrl, setLiveUrl] = useState<string | null>(null);
+  const [liveReloadKey, setLiveReloadKey] = useState(0);
+  const [viewportMode, setViewportMode] = useState<ViewportMode>("desktop");
   const [screenshot, setScreenshot] = useState<BrowserScreenshot | null>(null);
   const [domSnapshot, setDomSnapshot] = useState<BrowserDomSnapshot | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<BrowserConsoleEntry[]>([]);
@@ -52,9 +67,33 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
       if (st.activeUrl) setUrlInput(st.activeUrl);
     }
     if (portsRes.status === "fulfilled" && Array.isArray(portsRes.value)) {
-      setPorts(portsRes.value as number[]);
+      const detected = portsRes.value as number[];
+      setPorts(detected);
+      if (detected.length > 0) {
+        const firstPort = detected[0];
+        setUrlInput((curr) =>
+          curr === "http://127.0.0.1:5173/" && firstPort !== undefined
+            ? `http://127.0.0.1:${firstPort}/`
+            : curr,
+        );
+      }
     }
   }, [client]);
+
+  function openLiveIframe(targetUrl: string): void {
+    const trimmed = targetUrl.trim();
+    if (!trimmed) return;
+    if (!isLoopbackHttpUrl(trimmed)) {
+      setError(
+        "Live embedded preview only supports http://127.0.0.1:* or http://localhost:* URLs.",
+      );
+      return;
+    }
+    setError(null);
+    setUrlInput(trimmed);
+    setLiveUrl(trimmed);
+    setLiveReloadKey((k) => k + 1);
+  }
 
   useEffect(() => {
     void refresh();
@@ -104,6 +143,10 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
           : ((await client.call("browser.launch", { url: targetUrl })) as BrowserPreviewStatus);
       setStatus(next);
       setUrlInput(targetUrl);
+      if (isLoopbackHttpUrl(targetUrl)) {
+        setLiveUrl(targetUrl);
+        setLiveReloadKey((k) => k + 1);
+      }
       await syncLogs();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -199,7 +242,7 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
               key={port}
               type="button"
               className="gaolda-btn gaolda-btn--compact"
-              onClick={() => void handleLaunchOrNavigate(`http://127.0.0.1:${port}/`)}
+              onClick={() => openLiveIframe(`http://127.0.0.1:${port}/`)}
               disabled={busy}
             >
               localhost:{port}
@@ -228,10 +271,14 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
           placeholder="http://127.0.0.1:5173/"
         />
         <button
-          type="submit"
+          type="button"
           className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-          disabled={busy}
+          disabled={busy || !urlInput.trim()}
+          onClick={() => openLiveIframe(urlInput)}
         >
+          Live
+        </button>
+        <button type="submit" className="gaolda-btn gaolda-btn--compact" disabled={busy}>
           {isRunning ? t.navigateBtn : t.launchBtn}
         </button>
         <button
@@ -263,6 +310,54 @@ export function BrowserPreviewPanel({ client, offlineMode, messages }: BrowserPr
       {error && (
         <div className="gaolda-banner-error" role="alert">
           {error}
+        </div>
+      )}
+
+      {liveUrl && (
+        <div className="gaolda-live-preview-shell" data-testid="live-preview-shell">
+          <div className="gaolda-live-preview-bar">
+            <span className="gaolda-mono-inline">{liveUrl}</span>
+            <div className="gaolda-actions">
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact"
+                onClick={() => setLiveReloadKey((k) => k + 1)}
+              >
+                ↻
+              </button>
+              <button
+                type="button"
+                className={`gaolda-btn gaolda-btn--compact ${viewportMode === "desktop" ? "gaolda-btn--primary" : ""}`}
+                onClick={() => setViewportMode("desktop")}
+              >
+                Desktop
+              </button>
+              <button
+                type="button"
+                className={`gaolda-btn gaolda-btn--compact ${viewportMode === "mobile" ? "gaolda-btn--primary" : ""}`}
+                onClick={() => setViewportMode("mobile")}
+              >
+                390px
+              </button>
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--compact"
+                onClick={() => setLiveUrl(null)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          <div
+            className={`gaolda-live-preview-stage ${viewportMode === "mobile" ? "gaolda-live-preview-stage--mobile" : ""}`}
+          >
+            <iframe
+              key={`${liveUrl}-${liveReloadKey}`}
+              src={liveUrl}
+              title={`Live Preview: ${liveUrl}`}
+              className="gaolda-live-preview-frame"
+            />
+          </div>
         </div>
       )}
 

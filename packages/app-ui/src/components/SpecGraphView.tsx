@@ -133,8 +133,81 @@ export function SpecGraphView({ client, activeProject, messages }: SpecGraphView
   const [newTitle, setNewTitle] = useState("");
   const [newDeps, setNewDeps] = useState("");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editBody, setEditBody] = useState("");
+  const [savingNode, setSavingNode] = useState(false);
 
   const dagLayout = useMemo(() => computeDagLayout(snapshot), [snapshot]);
+  const selectedNode = useMemo(
+    () => snapshot?.nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [snapshot, selectedNodeId],
+  );
+
+  useEffect(() => {
+    if (selectedNode) {
+      setEditTitle(selectedNode.title);
+      setEditBody(selectedNode.bodyPreview);
+    }
+  }, [selectedNode]);
+
+  async function handleSeedStarterPlan(): Promise<void> {
+    if (!activeProject) return;
+    setError(null);
+    setNotice(null);
+    setLoading(true);
+    try {
+      await client.call("specs.create", {
+        projectId: activeProject.id,
+        id: "spec-architecture",
+        title: "Architecture & Contracts",
+        dependsOn: [],
+        body: "## Goal\nDefine data contracts, schemas, and boundaries.\n\n## Acceptance Criteria\n- Types and API contracts frozen.",
+      });
+      await client.call("specs.create", {
+        projectId: activeProject.id,
+        id: "spec-implementation",
+        title: "Core Implementation",
+        dependsOn: ["spec-architecture"],
+        body: "## Goal\nImplement core modules cleanly against contracts.\n\n## Acceptance Criteria\n- Unit and integration tests pass.",
+      });
+      const finalSnap = (await client.call("specs.create", {
+        projectId: activeProject.id,
+        id: "spec-verification",
+        title: "QA & Release Verification",
+        dependsOn: ["spec-implementation"],
+        body: "## Goal\nVerify end-to-end flows, lint, typecheck, and offline behavior.",
+      })) as SpecGraphSnapshot;
+      setSnapshot(finalSnap);
+      setSelectedNodeId("spec-architecture");
+      setNotice("3 starter specs created in .gaolda/specs/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleSaveSelectedNode(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (!activeProject || !selectedNode) return;
+    setSavingNode(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = (await client.call("specs.updateNode", {
+        projectId: activeProject.id,
+        id: selectedNode.id,
+        title: editTitle.trim() || selectedNode.title,
+        body: editBody,
+      })) as SpecGraphSnapshot;
+      setSnapshot(updated);
+      setNotice(`Saved .gaolda/specs/${selectedNode.id}.md`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingNode(false);
+    }
+  }
 
   const t = messages.m4.specGraph;
 
@@ -355,7 +428,17 @@ export function SpecGraphView({ client, activeProject, messages }: SpecGraphView
       </form>
 
       {snapshot && snapshot.nodes.length === 0 ? (
-        <p className="gaolda-setting-desc">{t.emptySpecs}</p>
+        <div className="gaolda-spec-empty-box">
+          <p className="gaolda-setting-desc">{t.emptySpecs}</p>
+          <button
+            type="button"
+            className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+            disabled={loading}
+            onClick={() => void handleSeedStarterPlan()}
+          >
+            + Starter Plan (3 specs)
+          </button>
+        </div>
       ) : (
         <>
           {dagLayout.nodes.length > 0 && snapshot && (
@@ -474,6 +557,51 @@ export function SpecGraphView({ client, activeProject, messages }: SpecGraphView
                 })}
               </svg>
             </div>
+          )}
+          {selectedNode && (
+            <form
+              className="gaolda-spec-editor-box"
+              data-testid="spec-inline-editor"
+              onSubmit={(e) => void handleSaveSelectedNode(e)}
+            >
+              <div className="gaolda-m4-node-top">
+                <strong className="gaolda-mono-inline">.gaolda/specs/{selectedNode.id}.md</strong>
+                <div className="gaolda-actions">
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--compact"
+                    onClick={() => {
+                      const prompt = `Implement spec "${selectedNode.title}" (${selectedNode.filePath}):\n${editBody}`;
+                      void navigator.clipboard?.writeText(prompt).catch(() => undefined);
+                      setNotice(`Copied prompt for ${selectedNode.id}`);
+                    }}
+                  >
+                    Copy Prompt
+                  </button>
+                  <button
+                    type="submit"
+                    className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
+                    disabled={savingNode}
+                  >
+                    Save Markdown
+                  </button>
+                </div>
+              </div>
+              <input
+                type="text"
+                className="gaolda-input"
+                aria-label="Edit spec title"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+              />
+              <textarea
+                className="gaolda-textarea"
+                rows={4}
+                aria-label="Edit spec markdown"
+                value={editBody}
+                onChange={(e) => setEditBody(e.target.value)}
+              />
+            </form>
           )}
           <div className="gaolda-m4-node-grid">
             {(snapshot?.nodes ?? []).map((node) => (

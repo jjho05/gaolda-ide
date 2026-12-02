@@ -26,6 +26,8 @@ export interface TopBarProps {
   activeWorktreeBranch?: string | null;
   onReturnToMainRepo?: () => void;
   onOpenCursorOverlay?: () => void;
+  onOpenModels?: () => void;
+  onClearAgentSessions?: () => void;
   busy: boolean;
   theme: ThemeId;
   messages: Messages;
@@ -52,6 +54,8 @@ export function TopBar({
   activeWorktreeBranch,
   onReturnToMainRepo,
   onOpenCursorOverlay,
+  onOpenModels,
+  onClearAgentSessions,
   busy,
   theme,
   messages,
@@ -219,6 +223,28 @@ export function TopBar({
             disabled={busy}
           >
             <span>{messages.m3.topbarQuickEditBtn}</span>
+          </button>
+        )}
+
+        {!settingsOpen && activeMode === "app" && onOpenModels && (
+          <button
+            type="button"
+            className="gaolda-topbar-ghost-btn"
+            onClick={onOpenModels}
+            disabled={busy}
+          >
+            <span>API Keys</span>
+          </button>
+        )}
+
+        {!settingsOpen && activeMode === "app" && onClearAgentSessions && (
+          <button
+            type="button"
+            className="gaolda-topbar-ghost-btn"
+            onClick={onClearAgentSessions}
+            disabled={busy}
+          >
+            <span>✕ Chats</span>
           </button>
         )}
 
