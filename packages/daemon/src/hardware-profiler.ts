@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import {
   type GpuBackend,
@@ -178,6 +179,81 @@ async function detectGpuBackend(
  * Probes host RAM, CPU cores, and GPU acceleration non-blockingly and returns a
  * validated `HardwareSnapshot`.
  */
+/**
+ * Parses `vm_stat` output on macOS to compute reclaimable available RAM bytes
+ * (`free + inactive + speculative + purgeable` pages * page size), avoiding
+ * `os.freemem()`'s misleading ~50-150 MiB count when XNU uses RAM for file caches.
+ */
+export function parseDarwinVmStatAvailableBytes(stdout: string): number | null {
+  const pageSizeMatch = /page size of (\d+) bytes/i.exec(stdout);
+  const pageSize = pageSizeMatch?.[1] ? Number.parseInt(pageSizeMatch[1], 10) : 16384;
+  if (!Number.isFinite(pageSize) || pageSize <= 0) {
+    return null;
+  }
+  const readPages = (label: string): number => {
+    const m = new RegExp(`^Pages\\s+${label}:\\s+(\\d+)\\.`, "mi").exec(stdout);
+    return m?.[1] ? Number.parseInt(m[1], 10) : 0;
+  };
+  const freePages = readPages("free");
+  const inactivePages = readPages("inactive");
+  const speculativePages = readPages("speculative");
+  const purgeablePages = readPages("purgeable");
+  const totalPages = freePages + inactivePages + speculativePages + purgeablePages;
+  if (totalPages <= 0) {
+    return null;
+  }
+  return totalPages * pageSize;
+}
+
+/**
+ * Parses `/proc/meminfo` on Linux for `MemAvailable` (in bytes).
+ */
+export function parseLinuxMemAvailableBytes(meminfo: string): number | null {
+  const match = /^MemAvailable:\s+(\d+)\s+kB/im.exec(meminfo);
+  if (!match?.[1]) {
+    return null;
+  }
+  const kib = Number.parseInt(match[1], 10);
+  return Number.isFinite(kib) && kib >= 0 ? kib * 1024 : null;
+}
+
+function probeAvailableMemBytes(
+  platform: NodeJS.Platform,
+  fallbackBytes: () => number,
+  totalMemBytes: number,
+  timeoutMs: number,
+): Promise<number> {
+  if (platform === "linux") {
+    try {
+      const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
+      const avail = parseLinuxMemAvailableBytes(meminfo);
+      if (avail !== null) {
+        return Promise.resolve(Math.min(totalMemBytes, avail));
+      }
+    } catch {
+      // fall through to os.freemem
+    }
+    return Promise.resolve(fallbackBytes());
+  }
+
+  if (platform === "darwin") {
+    return new Promise((resolve) => {
+      execFile("vm_stat", [], { timeout: Math.min(timeoutMs, 1000) }, (err, stdout) => {
+        if (!err && typeof stdout === "string") {
+          const avail = parseDarwinVmStatAvailableBytes(stdout);
+          if (avail !== null) {
+            resolve(Math.min(totalMemBytes, avail));
+            return;
+          }
+        }
+        resolve(fallbackBytes());
+      });
+    });
+  }
+
+  return Promise.resolve(fallbackBytes());
+}
+
 export async function probeHardware(
   overrides: Partial<HardwareProbeIO> = {},
 ): Promise<HardwareSnapshot> {
@@ -185,25 +261,36 @@ export async function probeHardware(
   const freeMemFn = overrides.freeMemBytes ?? os.freemem;
   const cpusFn = overrides.cpus ?? os.cpus;
 
+  const platform = overrides.platform ?? process.platform;
+  const arch = overrides.arch ?? process.arch;
+  const runCommand = overrides.runCommand ?? probeCommandWithTimeout;
+  const timeoutMs = overrides.commandTimeoutMs ?? DEFAULT_GPU_PROBE_TIMEOUT_MS;
+
+  const detectedTotalMemBytes = totalMemFn();
   const totalRamMb =
     overrides.totalRamMb !== undefined
       ? Math.max(1, Math.round(overrides.totalRamMb))
-      : Math.max(1, Math.round(totalMemFn() / BYTES_PER_MIB));
+      : Math.max(1, Math.round(detectedTotalMemBytes / BYTES_PER_MIB));
 
-  const freeRamMb =
-    overrides.freeRamMb !== undefined
-      ? Math.max(0, Math.round(overrides.freeRamMb))
-      : Math.max(0, Math.round(freeMemFn() / BYTES_PER_MIB));
+  let freeRamMb: number;
+  if (overrides.freeRamMb !== undefined) {
+    freeRamMb = Math.max(0, Math.round(overrides.freeRamMb));
+  } else if (overrides.freeMemBytes !== undefined) {
+    freeRamMb = Math.max(0, Math.round(overrides.freeMemBytes() / BYTES_PER_MIB));
+  } else {
+    const availBytes = await probeAvailableMemBytes(
+      platform,
+      freeMemFn,
+      detectedTotalMemBytes,
+      timeoutMs,
+    );
+    freeRamMb = Math.max(0, Math.round(availBytes / BYTES_PER_MIB));
+  }
 
   const cpuCores =
     overrides.cpuCores !== undefined
       ? Math.max(1, Math.round(overrides.cpuCores))
       : Math.max(1, cpusFn().length);
-
-  const platform = overrides.platform ?? process.platform;
-  const arch = overrides.arch ?? process.arch;
-  const runCommand = overrides.runCommand ?? probeCommandWithTimeout;
-  const timeoutMs = overrides.commandTimeoutMs ?? DEFAULT_GPU_PROBE_TIMEOUT_MS;
 
   const gpuBackend =
     overrides.gpuBackend ?? (await detectGpuBackend(platform, arch, runCommand, timeoutMs));

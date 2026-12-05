@@ -12,6 +12,7 @@ import {
   SpecSetModeParamsSchema,
   SpecUpdateNodeParamsSchema,
   type UiPreferences,
+  type WorktreeEntry,
 } from "@gaolda/contracts";
 import {
   BrowserPreviewController,
@@ -32,6 +33,7 @@ export interface Milestone4ContextOptions {
   getUiPreferences: () => UiPreferences;
   getActiveProfile: () => ResourceProfile;
   broadcastEvent: (event: { method: string; params: unknown }) => void;
+  ensureTaskWorktree?: (opts: { projectId: string; taskId: string }) => Promise<WorktreeEntry>;
   browserOptions?: BrowserPreviewControllerOptions;
 }
 
@@ -125,7 +127,27 @@ export function createMilestone4Context(opts: Milestone4ContextOptions): Milesto
         const parsed = SpecUpdateNodeParamsSchema.parse(params);
         const { projectId, repoPath } = resolveProjectRepo(parsed.projectId);
         updateSpecNode(repoPath, parsed);
-        const mode = getPlanMode(opts.getDb(), projectId);
+        const db = opts.getDb();
+        if (parsed.status && parsed.status !== "running") {
+          const runStatus =
+            parsed.status === "failed"
+              ? "failed"
+              : parsed.status === "done"
+                ? "done"
+                : parsed.status === "review"
+                  ? "review"
+                  : "cancelled";
+          db.execute(
+            `UPDATE spec_graph_runs
+             SET status = ?, finished_at = ?
+             WHERE project_id = ? AND node_id = ? AND status = 'running'`,
+            runStatus,
+            new Date().toISOString(),
+            projectId,
+            parsed.nodeId,
+          );
+        }
+        const mode = getPlanMode(db, projectId);
         const snapshot = loadSpecGraph({
           projectId,
           repoPath,
@@ -169,15 +191,17 @@ export function createMilestone4Context(opts: Milestone4ContextOptions): Milesto
           let worktreeId: string | null = null;
           if (isGitRepo) {
             try {
-              const wt = await createGitWorktree({
-                projectId,
-                repoPath,
-                taskId: nodeId,
-              });
+              const wt = opts.ensureTaskWorktree
+                ? await opts.ensureTaskWorktree({ projectId, taskId: nodeId })
+                : await createGitWorktree({
+                    projectId,
+                    repoPath,
+                    taskId: nodeId,
+                  });
               worktreeBranch = wt.branch;
               worktreeId = wt.id;
             } catch {
-              // If branch/worktree already exists, continue marking node running with branch ref
+              // If branch/worktree already exists or repo has unborn HEAD, continue tracking branch ref
             }
           }
 

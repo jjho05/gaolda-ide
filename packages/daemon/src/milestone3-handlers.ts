@@ -9,15 +9,18 @@ import {
   type RpcMethod,
   SafeTaskIdSchema,
   type UiPreferences,
+  type WorktreeEntry,
   WorktreeMergeStrategySchema,
 } from "@gaolda/contracts";
 import {
+  type ChatWireApi,
   type ComposerLlmGenerator,
   FimEngine,
   type FimRouteTarget,
   type InlineEditLlmGenerator,
   applyComposerFileChange,
   applyInlineEditHunks,
+  callChatCompletionEndpoint,
   generateInlineEditProposal,
   installLocalVsix,
   parseContextMentions,
@@ -157,6 +160,7 @@ export interface Milestone3ContextOptions {
   resolveChatCompletionEndpoint: () => Promise<{
     baseUrl: string;
     modelId: string;
+    wireApi?: ChatWireApi;
     apiKey?: string | null;
     isRemote?: boolean;
   } | null>;
@@ -173,47 +177,14 @@ export interface Milestone3Context {
       handler: (params: Record<string, unknown>) => unknown | Promise<unknown>,
     ) => void,
   ): void;
+  ensureTaskWorktree(opts: {
+    projectId: string;
+    taskId: string;
+    baseBranch?: string;
+  }): Promise<WorktreeEntry>;
   getActivePromotedWorktree(): { id: string; branch: string; path: string } | null;
   clearPromotedWorktree(): void;
   disposeOnStop(): Promise<void>;
-}
-
-async function callOpenAiCompatibleChat(opts: {
-  baseUrl: string;
-  modelId: string;
-  apiKey?: string | null;
-  systemPrompt: string;
-  userPrompt: string;
-  fetchImpl: typeof fetch;
-}): Promise<string> {
-  const base = opts.baseUrl.replace(/\/+$/, "");
-  const endpoint = base.endsWith("/v1")
-    ? `${base}/chat/completions`
-    : `${base}/v1/chat/completions`;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (opts.apiKey) {
-    headers.Authorization = `Bearer ${opts.apiKey}`;
-  }
-  const res = await opts.fetchImpl(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      model: opts.modelId,
-      temperature: 0.15,
-      messages: [
-        { role: "system", content: opts.systemPrompt },
-        { role: "user", content: opts.userPrompt },
-      ],
-    }),
-    signal: AbortSignal.timeout(45_000),
-  });
-  if (!res.ok) {
-    throw new Error(`Model endpoint returned HTTP ${res.status}`);
-  }
-  const json = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return String(json.choices?.[0]?.message?.content ?? "");
 }
 
 export function createMilestone3Context(opts: Milestone3ContextOptions): Milestone3Context {
@@ -269,9 +240,10 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
     if (target.isRemote && opts.getUiPreferences().offlineMode) {
       throw new Error("Offline Mode active: cloud Inline Edit route is blocked.");
     }
-    const replacement = await callOpenAiCompatibleChat({
+    const replacement = await callChatCompletionEndpoint({
       baseUrl: target.baseUrl,
       modelId: target.modelId,
+      wireApi: target.wireApi,
       apiKey: target.apiKey,
       fetchImpl: fetchFn,
       systemPrompt:
@@ -294,9 +266,10 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
     const ctxText = params.contextItems
       .map((item) => `### ${item.label}\n${item.content}`)
       .join("\n\n");
-    const raw = await callOpenAiCompatibleChat({
+    const raw = await callChatCompletionEndpoint({
       baseUrl: target.baseUrl,
       modelId: target.modelId,
+      wireApi: target.wireApi,
       apiKey: target.apiKey,
       fetchImpl: fetchFn,
       systemPrompt:
@@ -326,9 +299,46 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
     }
   };
 
+  async function createAndRegisterWorktree(createOpts: {
+    projectId: string;
+    taskId: string;
+    baseBranch?: string | undefined;
+    reuseExisting?: boolean;
+  }): Promise<WorktreeEntry> {
+    const project = requireProject(createOpts.projectId);
+    const activeStore = requireStore();
+    if (createOpts.reuseExisting) {
+      const existing = activeStore
+        .listWorktrees(project.id)
+        .find((w) => w.taskId === createOpts.taskId && w.status === "active");
+      if (existing) {
+        opts.broadcastEvent({ method: "worktree.updated", params: existing });
+        return existing;
+      }
+    }
+    const entry = await createGitWorktree({
+      projectId: project.id,
+      repoPath: project.path,
+      taskId: createOpts.taskId,
+      ...(createOpts.baseBranch !== undefined ? { baseBranch: createOpts.baseBranch } : {}),
+    });
+    const saved = activeStore.upsertWorktree(entry);
+    opts.broadcastEvent({ method: "worktree.updated", params: saved });
+    return saved;
+  }
+
   return {
     initOnStart(db: GaoldaDb): void {
       store = createMilestone3Store(db);
+    },
+
+    ensureTaskWorktree(taskOpts): Promise<WorktreeEntry> {
+      return createAndRegisterWorktree({
+        projectId: taskOpts.projectId,
+        taskId: taskOpts.taskId,
+        baseBranch: taskOpts.baseBranch,
+        reuseExisting: true,
+      });
     },
 
     getActivePromotedWorktree(): { id: string; branch: string; path: string } | null {
@@ -380,16 +390,11 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
 
       register("worktrees.create", async (params) => {
         const parsed = WorktreeCreateParamsSchema.parse(params);
-        const project = requireProject(parsed.projectId);
-        const entry = await createGitWorktree({
-          projectId: project.id,
-          repoPath: project.path,
+        return createAndRegisterWorktree({
+          projectId: parsed.projectId,
           taskId: parsed.taskId,
-          ...(parsed.baseBranch !== undefined ? { baseBranch: parsed.baseBranch } : {}),
+          baseBranch: parsed.baseBranch,
         });
-        const saved = requireStore().upsertWorktree(entry);
-        opts.broadcastEvent({ method: "worktree.updated", params: saved });
-        return saved;
       });
 
       register("worktrees.diff", async (params) => {

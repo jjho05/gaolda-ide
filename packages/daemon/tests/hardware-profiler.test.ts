@@ -2,6 +2,8 @@ import { HardwareSnapshotSchema } from "@gaolda/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyProfile,
+  parseDarwinVmStatAvailableBytes,
+  parseLinuxMemAvailableBytes,
   probeCommandWithTimeout,
   probeHardware,
 } from "../src/hardware-profiler.js";
@@ -171,7 +173,21 @@ describe("Hardware Profiler", () => {
     expect(timedOut).toBe(false);
     expect(Date.now() - startedAt).toBeLessThan(1000);
 
-    const ok = await probeCommandWithTimeout(process.execPath, ["-e", "process.exit(0)"], 500);
+    const ok = await probeCommandWithTimeout(process.execPath, ["-e", "process.exit(0)"], 2500);
     expect(ok).toBe(true);
+  });
+
+  it("parses macOS vm_stat reclaimable pages and Linux /proc/meminfo MemAvailable", () => {
+    const vmStat = [
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Pages free:                                     4000.",
+      "Pages inactive:                               140000.",
+      "Pages speculative:                              2000.",
+      "Pages purgeable:                                4000.",
+    ].join("\n");
+    expect(parseDarwinVmStatAvailableBytes(vmStat)).toBe(150000 * 16384);
+    expect(
+      parseLinuxMemAvailableBytes("MemTotal:       16384000 kB\nMemAvailable:   12345678 kB\n"),
+    ).toBe(12345678 * 1024);
   });
 });

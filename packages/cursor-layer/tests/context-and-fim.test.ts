@@ -2,7 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FimEngine, parseContextMentions, resolveContextMentions } from "../src/index.js";
+import {
+  FimEngine,
+  callChatCompletionEndpoint,
+  parseContextMentions,
+  resolveContextMentions,
+} from "../src/index.js";
 
 const tempDirs: string[] = [];
 
@@ -156,5 +161,92 @@ describe("Tab FIM Engine (Review Focus #4)", () => {
         debounceMs: 0,
       }),
     ).rejects.toThrow(/Offline Mode active/i);
+  });
+
+  it("supports Anthropic Messages, Google Gemini generateContent, and /infill fallback to /v1/chat/completions", async () => {
+    const seen: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : null;
+      seen.push({ url, headers: hdrs, body: parsedBody });
+
+      if (url.endsWith("/infill")) {
+        return new Response("no fim template in model metadata", { status: 400 });
+      }
+      if (url.endsWith("/v1/chat/completions")) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: "fallback()" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/messages")) {
+        return new Response(
+          JSON.stringify({ content: [{ type: "text", text: "anthropicOk()" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(":generateContent")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "geminiOk()" }] } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const fallbackEngine = new FimEngine({
+      resolveRoute: () => ({
+        kind: "local-infill",
+        baseUrl: "http://127.0.0.1:44112",
+        modelId: "gemma-4-e4b",
+        isRemote: false,
+      }),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const fbRes = await fallbackEngine.complete({
+      documentId: "doc-fb",
+      filePath: "fb.ts",
+      language: "typescript",
+      prefix: "const x = ",
+      suffix: "",
+      maxTokens: 16,
+      debounceMs: 0,
+    });
+    expect(fbRes.completion).toBe("fallback()");
+
+    const anthropicText = await callChatCompletionEndpoint({
+      baseUrl: "https://api.anthropic.com",
+      modelId: "claude-sonnet-4-20250514",
+      wireApi: "anthropic-messages",
+      apiKey: "sk-ant-test-key",
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(anthropicText).toBe("anthropicOk()");
+    const antReq = seen.find((s) => s.url === "https://api.anthropic.com/v1/messages");
+    expect(antReq?.headers["x-api-key"]).toBe("sk-ant-test-key");
+    expect(antReq?.headers["anthropic-version"]).toBe("2023-06-01");
+
+    const geminiText = await callChatCompletionEndpoint({
+      baseUrl: "https://generativelanguage.googleapis.com",
+      modelId: "gemini-2.5-flash",
+      wireApi: "google-generative-ai",
+      apiKey: "AIza-gem-test-key",
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(geminiText).toBe("geminiOk()");
+    const gemReq = seen.find((s) =>
+      s.url.startsWith(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      ),
+    );
+    expect(gemReq?.url).not.toContain("AIza-gem-test-key");
+    expect(gemReq?.headers["x-goog-api-key"]).toBe("AIza-gem-test-key");
   });
 });

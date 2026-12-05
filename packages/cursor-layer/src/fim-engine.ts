@@ -5,9 +5,11 @@ import {
   type FimResponse,
   FimResponseSchema,
 } from "@gaolda/contracts";
+import { type ChatWireApi, callChatCompletionEndpoint } from "./chat-completion.js";
 
 export interface FimRouteTarget {
   kind: "local-infill" | "openai-chat";
+  wireApi?: ChatWireApi;
   baseUrl: string;
   modelId: string;
   apiKey?: string | null;
@@ -142,6 +144,10 @@ export class FimEngine {
       const base = route.baseUrl.replace(/\/+$/, "");
       let completion = "";
 
+      const fimSystemPrompt =
+        "Return ONLY the exact code insertion that fits between <PREFIX> and <SUFFIX>. No markdown fences or explanations.";
+      const fimUserPrompt = `Language: ${req.language}\n<PREFIX>\n${req.prefix.slice(-2000)}\n</PREFIX>\n<SUFFIX>\n${req.suffix.slice(0, 800)}\n</SUFFIX>`;
+
       if (route.kind === "local-infill") {
         const res = await fetchFn(`${base}/infill`, {
           method: "POST",
@@ -155,47 +161,39 @@ export class FimEngine {
           }),
           signal: controller.signal,
         });
-        if (!res.ok) {
+        if (res.ok) {
+          const json = (await res.json()) as { content?: string; completion?: string };
+          completion = String(json.content ?? json.completion ?? "");
+        } else if (res.status === 400 || res.status === 404 || res.status === 501) {
+          // Chat-only local GGUFs (e.g. Gemma/Llama instruct without FIM tokens) reject /infill -> fall back cleanly
+          completion = await callChatCompletionEndpoint({
+            baseUrl: base,
+            modelId: route.modelId,
+            wireApi: route.wireApi ?? "openai-completions",
+            apiKey: route.apiKey,
+            systemPrompt: fimSystemPrompt,
+            userPrompt: fimUserPrompt,
+            maxTokens: req.maxTokens,
+            temperature: 0.1,
+            signal: controller.signal,
+            fetchImpl: fetchFn,
+          });
+        } else {
           throw new Error(`Local /infill failed with HTTP ${res.status}`);
         }
-        const json = (await res.json()) as { content?: string; completion?: string };
-        completion = String(json.content ?? json.completion ?? "");
       } else {
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
-        if (route.apiKey) {
-          headers.Authorization = `Bearer ${route.apiKey}`;
-        }
-        const endpoint = base.endsWith("/v1")
-          ? `${base}/chat/completions`
-          : `${base}/v1/chat/completions`;
-        const res = await fetchFn(endpoint, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            model: route.modelId,
-            max_tokens: req.maxTokens,
-            temperature: 0.1,
-            messages: [
-              {
-                role: "system",
-                content:
-                  "Return ONLY the exact code insertion that fits between <PREFIX> and <SUFFIX>. No markdown fences or explanations.",
-              },
-              {
-                role: "user",
-                content: `Language: ${req.language}\n<PREFIX>\n${req.prefix.slice(-2000)}\n</PREFIX>\n<SUFFIX>\n${req.suffix.slice(0, 800)}\n</SUFFIX>`,
-              },
-            ],
-          }),
+        completion = await callChatCompletionEndpoint({
+          baseUrl: base,
+          modelId: route.modelId,
+          wireApi: route.wireApi ?? "openai-completions",
+          apiKey: route.apiKey,
+          systemPrompt: fimSystemPrompt,
+          userPrompt: fimUserPrompt,
+          maxTokens: req.maxTokens,
+          temperature: 0.1,
           signal: controller.signal,
+          fetchImpl: fetchFn,
         });
-        if (!res.ok) {
-          throw new Error(`FIM chat completion failed with HTTP ${res.status}`);
-        }
-        const json = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        completion = String(json.choices?.[0]?.message?.content ?? "");
       }
 
       if (controller.signal.aborted) {

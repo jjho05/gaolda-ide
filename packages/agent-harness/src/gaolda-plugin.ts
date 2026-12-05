@@ -236,6 +236,18 @@ function buildEmbedBootstrapScript(themeId: string): string {
           ev.preventDefault();
           ev.stopPropagation();
           window.parent.postMessage({ type: "gaolda:shortcut", action: "toggle-sidebar" }, "*");
+        } else if (!ev.shiftKey && k === "l") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.parent.postMessage({ type: "gaolda:shortcut", action: "toggle-agent-panel" }, "*");
+        } else if (!ev.shiftKey && k === "k") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.parent.postMessage({ type: "gaolda:shortcut", action: "cursor-inline" }, "*");
+        } else if (!ev.shiftKey && k === "i") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.parent.postMessage({ type: "gaolda:shortcut", action: "cursor-composer" }, "*");
         }
       }, true);
     }

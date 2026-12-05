@@ -18,6 +18,7 @@ import {
   RamEstimateSchema,
   TurnTokenEstimateSchema,
 } from "@gaolda/contracts";
+import { buildStoredZipBuffer } from "@gaolda/cursor-layer";
 import {
   CURATED_GGUF_CATALOG,
   KeychainSecretStore,
@@ -1524,6 +1525,61 @@ describe("daemon Model Hub, Provider & Hybrid Router RPC integration (Task 5)", 
       expect(fs.existsSync(path.join(modelsDir, "not-a-gguf.gguf"))).toBe(false);
     } finally {
       await dlServer.close();
+    }
+  });
+
+  it("extracts compressed runtime archives (.zip) via models.installRuntime and removes temp archive", async () => {
+    const root = makeTempDir("gaolda-rt-zip-rpc-");
+    const runtimesDir = path.join(root, "runtimes");
+    const binaryName = process.platform === "win32" ? "llama-server.exe" : "llama-server";
+    const zipBytes = buildStoredZipBuffer([
+      { name: `llama-b13002/${binaryName}`, data: Buffer.from("#!/bin/sh\necho zip-ok\n") },
+      { name: "llama-b13002/libllama.dylib", data: Buffer.from("LIB-DATA") },
+    ]);
+    const zipSha = sha256Hex(zipBytes);
+
+    const mockServer = await startMockHttpServer((req, res) => {
+      if (req.url === "/llama-b13002-bin.zip") {
+        res.writeHead(200, {
+          "Content-Type": "application/zip",
+          "Content-Length": String(zipBytes.byteLength),
+        });
+        res.end(zipBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    activeServer = createDaemonServer({
+      runDir: path.join(root, "run"),
+      dbPath: path.join(root, "gaolda.sqlite"),
+      modelsDir: path.join(root, "models"),
+      runtimesDir,
+      secretStore: new KeychainSecretStore({ fallback: { mode: "memory" } }),
+    });
+    const info = await activeServer.start();
+
+    try {
+      const installed = await rpc<Record<string, unknown>>(info, "models.installRuntime", {
+        url: `${mockServer.url}/llama-b13002-bin.zip`,
+        expectedSha256: zipSha,
+        backend: "cpu",
+        version: "b13002",
+        fileName: "llama-b13002-bin.zip",
+      });
+      expect(installed.body.error).toBeUndefined();
+      const rt = LlamaRuntimeStatusSchema.parse(installed.body.result);
+      expect(rt.installed).toBe(true);
+      expect(rt.version).toBe("b13002");
+      expect(rt.binaryPath).toBe(path.join(runtimesDir, "active", "llama-b13002", binaryName));
+      expect(rt.binaryPath && fs.existsSync(rt.binaryPath)).toBe(true);
+      expect(fs.existsSync(path.join(runtimesDir, "llama-b13002-bin.zip"))).toBe(false);
+      if (process.platform !== "win32" && rt.binaryPath) {
+        expect((fs.statSync(rt.binaryPath).mode & 0o111) !== 0).toBe(true);
+      }
+    } finally {
+      await mockServer.close();
     }
   });
 });

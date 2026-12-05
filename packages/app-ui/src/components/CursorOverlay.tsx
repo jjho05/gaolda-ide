@@ -82,7 +82,9 @@ export function CursorOverlay({
         filesRes.value &&
         Array.isArray((filesRes.value as ProjectFilesResult).files)
       ) {
-        setRepoFiles((filesRes.value as ProjectFilesResult).files);
+        const files = (filesRes.value as ProjectFilesResult).files;
+        setRepoFiles(files);
+        setFilePath((prev) => (prev.trim().length > 0 ? prev : (files[0] ?? "")));
       } else {
         setRepoFiles([]);
       }

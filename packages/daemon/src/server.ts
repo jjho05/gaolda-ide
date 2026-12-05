@@ -539,18 +539,24 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       if (localRoute) {
         return {
           kind: "local-infill",
+          wireApi: localRoute.api,
           baseUrl: localRoute.baseUrl.replace(/\/v1\/?$/, ""),
           modelId: localRoute.models[0]?.id ?? "local",
           isRemote: false,
         };
       }
-      const fallback = routes[0];
+      const fallback = routes.find((r) => r.id === cfg.defaultAgentModel?.provider) ?? routes[0];
       if (!fallback) return null;
       const apiKey = fallback.apiKeyEnv ? (secrets[fallback.apiKeyEnv] ?? null) : null;
+      const modelId =
+        cfg.defaultAgentModel?.provider === fallback.id && cfg.defaultAgentModel.model
+          ? cfg.defaultAgentModel.model
+          : (fallback.models[0]?.id ?? fallback.id);
       return {
         kind: "openai-chat",
+        wireApi: fallback.api,
         baseUrl: fallback.baseUrl,
-        modelId: fallback.models[0]?.id ?? fallback.id,
+        modelId,
         apiKey,
         isRemote: !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(fallback.baseUrl),
       };
@@ -562,9 +568,14 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       const preferred = routes.find((r) => r.id === cfg.defaultAgentModel?.provider) ?? routes[0];
       if (!preferred) return null;
       const apiKey = preferred.apiKeyEnv ? (secrets[preferred.apiKeyEnv] ?? null) : null;
+      const modelId =
+        cfg.defaultAgentModel?.provider === preferred.id && cfg.defaultAgentModel.model
+          ? cfg.defaultAgentModel.model
+          : (preferred.models[0]?.id ?? preferred.id);
       return {
         baseUrl: preferred.baseUrl,
-        modelId: cfg.defaultAgentModel?.model ?? preferred.models[0]?.id ?? preferred.id,
+        modelId,
+        wireApi: preferred.api,
         apiKey,
         isRemote: !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(preferred.baseUrl),
       };
@@ -577,6 +588,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     getUiPreferences: getPersistedUiPreferences,
     getActiveProfile: () => getPersistedProfile() ?? "eco",
     broadcastEvent,
+    ensureTaskWorktree: (taskOpts) => milestone3.ensureTaskWorktree(taskOpts),
     ...(opts.browserOptions !== undefined ? { browserOptions: opts.browserOptions } : {}),
   });
 

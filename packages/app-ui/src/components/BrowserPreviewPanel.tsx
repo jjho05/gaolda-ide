@@ -78,14 +78,16 @@ export function BrowserPreviewPanel({
       setPorts(detected);
       if (detected.length > 0) {
         const firstPort = detected[0];
-        setUrlInput((curr) =>
-          curr === "http://127.0.0.1:5173/" && firstPort !== undefined
-            ? `http://127.0.0.1:${firstPort}/`
-            : curr,
-        );
+        if (firstPort !== undefined) {
+          const autoUrl = `http://127.0.0.1:${firstPort}/`;
+          setUrlInput((curr) => (curr === "http://127.0.0.1:5173/" ? autoUrl : curr));
+          if (compact) {
+            setLiveUrl((curr) => curr ?? autoUrl);
+          }
+        }
       }
     }
-  }, [client]);
+  }, [client, compact]);
 
   function openLiveIframe(targetUrl: string): void {
     const trimmed = targetUrl.trim();

@@ -494,11 +494,32 @@ export class BrowserPreviewController {
     return this.status();
   }
 
-  async screenshot(): Promise<BrowserScreenshot> {
+  private async sendWithPageRetry(
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
     if (!this.cdp || this.currentStatus.state !== "running") {
       throw new Error("Browser Preview is not running. Launch it first.");
     }
-    const result = await this.cdp.send("Page.captureScreenshot", { format: "png" });
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await this.cdp.send(method, params);
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/not attached to an active page/i.test(msg) || attempt === 2) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 150));
+        await this.cdp.send("Page.enable").catch(() => undefined);
+      }
+    }
+    throw lastErr;
+  }
+
+  async screenshot(): Promise<BrowserScreenshot> {
+    const result = await this.sendWithPageRetry("Page.captureScreenshot", { format: "png" });
     const data = typeof result.data === "string" ? result.data : "";
     if (!data) {
       throw new Error("Browser returned empty PNG screenshot.");
@@ -512,9 +533,6 @@ export class BrowserPreviewController {
   }
 
   async domSnapshot(): Promise<BrowserDomSnapshot> {
-    if (!this.cdp || this.currentStatus.state !== "running") {
-      throw new Error("Browser Preview is not running. Launch it first.");
-    }
     const expression = `JSON.stringify({
       url: location.href,
       title: document.title || "",
@@ -522,7 +540,7 @@ export class BrowserPreviewController {
       headings: Array.from(document.querySelectorAll("h1,h2,h3")).slice(0, 20).map((el) => (el.textContent || "").trim()).filter(Boolean),
       textExcerpt: (document.body?.innerText || "").trim().slice(0, 1000)
     })`;
-    const res = await this.cdp.send("Runtime.evaluate", {
+    const res = await this.sendWithPageRetry("Runtime.evaluate", {
       expression,
       returnByValue: true,
     });
@@ -672,10 +690,12 @@ export class BrowserPreviewController {
     executablePath: string,
     cdpPort: number,
     headless: boolean,
-    initialUrl: string,
+    _initialUrl: string,
   ): Promise<{ pid: number; cdp: CdpClientTransport; kill: () => Promise<void> }> {
     const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-browser-"));
     const isWindows = process.platform === "win32";
+    // Start on about:blank so Page.enable attaches cleanly before launch() executes a single Page.navigate,
+    // avoiding a race where initial CLI navigation swaps the active renderer mid-attach.
     const args = [
       ...(headless ? ["--headless=new"] : []),
       `--remote-debugging-port=${cdpPort}`,
@@ -686,7 +706,7 @@ export class BrowserPreviewController {
       "--disable-background-networking",
       "--disable-sync",
       "--metrics-recording-only",
-      initialUrl,
+      "about:blank",
     ];
 
     const child: ChildProcess = spawn(executablePath, args, {
@@ -771,6 +791,15 @@ export class BrowserPreviewController {
     }
 
     const cdp = await connectNativeCdpWebSocket(wsDebuggerUrl);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        await cdp.send("Page.enable");
+        break;
+      } catch {
+        if (attempt === 9) break;
+        await new Promise((r) => setTimeout(r, 60));
+      }
+    }
     return { pid, cdp, kill };
   }
 }

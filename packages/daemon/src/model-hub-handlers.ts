@@ -52,13 +52,16 @@ import {
   ModelRouteNotFoundError,
   OfflineModeError,
   OversizeModelError,
+  detectRuntimeArchiveKind,
   discoverExternalProviders,
   downloadVerifiedFile,
   estimateModelRam,
+  extractRuntimeArchive,
   importLocalGguf,
   importLocalLlamaRuntime,
   inferQuantizationFromFilename,
   isLoopbackUrl,
+  isSupportedRuntimeArchiveName,
   maskApiKey,
   normalizeValidatedBaseUrl,
   searchHuggingFaceGguf,
@@ -526,7 +529,9 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         parsed.success &&
         parsed.data.installed &&
         parsed.data.binaryPath &&
-        fs.existsSync(parsed.data.binaryPath)
+        fs.existsSync(parsed.data.binaryPath) &&
+        !isSupportedRuntimeArchiveName(parsed.data.binaryPath) &&
+        detectRuntimeArchiveKind(parsed.data.binaryPath) === null
       ) {
         ctrl.setRuntime(parsed.data);
       }
@@ -973,7 +978,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
               ? "win32"
               : "linux";
         const hostArch: "arm64" | "x64" = process.arch === "arm64" ? "arm64" : "x64";
-        const ver = "b5120";
+        const ver = "b13002";
         const base = `https://github.com/ggml-org/llama.cpp/releases/download/${ver}`;
 
         const entries: RuntimeCatalogEntry[] = [
@@ -984,8 +989,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             arch: "arm64",
             backend: "metal",
             version: ver,
-            fileName: `llama-${ver}-bin-macos-arm64.zip`,
-            downloadUrl: `${base}/llama-${ver}-bin-macos-arm64.zip`,
+            fileName: `llama-${ver}-bin-macos-arm64.tar.gz`,
+            downloadUrl: `${base}/llama-${ver}-bin-macos-arm64.tar.gz`,
             recommended: hostPlatform === "darwin" && hostArch === "arm64",
             notes: "Official ggml-org llama.cpp build with Metal acceleration for M1/M2/M3/M4.",
           },
@@ -996,8 +1001,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             arch: "x64",
             backend: "cpu",
             version: ver,
-            fileName: `llama-${ver}-bin-macos-x64.zip`,
-            downloadUrl: `${base}/llama-${ver}-bin-macos-x64.zip`,
+            fileName: `llama-${ver}-bin-macos-x64.tar.gz`,
+            downloadUrl: `${base}/llama-${ver}-bin-macos-x64.tar.gz`,
             recommended: hostPlatform === "darwin" && hostArch === "x64",
             notes: "Official ggml-org llama.cpp build for Intel macOS.",
           },
@@ -1008,20 +1013,20 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             arch: "x64",
             backend: "vulkan",
             version: ver,
-            fileName: `llama-${ver}-bin-ubuntu-vulkan-x64.zip`,
-            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-vulkan-x64.zip`,
+            fileName: `llama-${ver}-bin-ubuntu-vulkan-x64.tar.gz`,
+            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-vulkan-x64.tar.gz`,
             recommended: hostPlatform === "linux" && hw.gpuBackend === "vulkan",
             notes: "Official ggml-org llama.cpp Linux build with Vulkan GPU support.",
           },
           {
             id: "llama-linux-x64-cpu",
-            label: "Linux x64 (CPU AVX2)",
+            label: "Linux x64 (CPU)",
             platform: "linux",
             arch: "x64",
             backend: "cpu",
             version: ver,
-            fileName: `llama-${ver}-bin-ubuntu-x64.zip`,
-            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-x64.zip`,
+            fileName: `llama-${ver}-bin-ubuntu-x64.tar.gz`,
+            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-x64.tar.gz`,
             recommended: hostPlatform === "linux" && hw.gpuBackend !== "vulkan",
             notes: "Official ggml-org llama.cpp Linux CPU build (zero GPU driver deps).",
           },
@@ -1032,8 +1037,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             arch: "x64",
             backend: "cuda",
             version: ver,
-            fileName: `llama-${ver}-bin-win-cuda-cu12.4-x64.zip`,
-            downloadUrl: `${base}/llama-${ver}-bin-win-cuda-cu12.4-x64.zip`,
+            fileName: `llama-${ver}-bin-win-cuda-12.4-x64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-win-cuda-12.4-x64.zip`,
             recommended: hostPlatform === "win32" && hw.gpuBackend === "cuda",
             notes: "Official ggml-org llama.cpp Windows build with CUDA 12.4 acceleration.",
           },
@@ -1051,13 +1056,13 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
           },
           {
             id: "llama-win32-x64-cpu",
-            label: "Windows x64 (CPU AVX2)",
+            label: "Windows x64 (CPU)",
             platform: "win32",
             arch: "x64",
             backend: "cpu",
             version: ver,
-            fileName: `llama-${ver}-bin-win-avx2-x64.zip`,
-            downloadUrl: `${base}/llama-${ver}-bin-win-avx2-x64.zip`,
+            fileName: `llama-${ver}-bin-win-cpu-x64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-win-cpu-x64.zip`,
             recommended:
               hostPlatform === "win32" && hw.gpuBackend !== "cuda" && hw.gpuBackend !== "vulkan",
             notes: "Official ggml-org llama.cpp Windows CPU build.",
@@ -1096,7 +1101,28 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
           target: "runtime",
           offlineMode,
           onDownloaded: async (downloaded) => {
-            if (process.platform !== "win32") {
+            let finalBinaryPath = downloaded.path;
+            let finalSha256 = downloaded.sha256;
+
+            const isArchive =
+              detectRuntimeArchiveKind(downloaded.path) !== null ||
+              isSupportedRuntimeArchiveName(downloaded.path);
+
+            if (isArchive) {
+              const extracted = await extractRuntimeArchive({
+                archivePath: downloaded.path,
+                extractDir: path.join(runtimesDir, "active"),
+              });
+              finalBinaryPath = extracted.binaryPath;
+              finalSha256 = await new Promise<string>((resolve, reject) => {
+                const hash = crypto.createHash("sha256");
+                const stream = fs.createReadStream(finalBinaryPath);
+                stream.on("data", (chunk) => hash.update(chunk));
+                stream.on("end", () => resolve(hash.digest("hex")));
+                stream.on("error", reject);
+              });
+              await fs.promises.rm(downloaded.path, { force: true }).catch(() => undefined);
+            } else if (process.platform !== "win32") {
               await fs.promises.chmod(downloaded.path, 0o755);
             }
 
@@ -1106,10 +1132,10 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             }
             const runtimeStatus = LlamaRuntimeStatusSchema.parse({
               installed: true,
-              binaryPath: downloaded.path,
+              binaryPath: finalBinaryPath,
               backend,
               version: parsed.data.version ?? null,
-              sha256: downloaded.sha256,
+              sha256: finalSha256,
             });
             requireLlamaController().setRuntime(runtimeStatus);
             persistRuntimeMetadata(runtimeStatus);

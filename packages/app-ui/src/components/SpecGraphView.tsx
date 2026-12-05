@@ -111,6 +111,7 @@ export interface SpecGraphViewProps {
   client: DaemonClient;
   activeProject: Project | null;
   compact?: boolean;
+  onOpenWorktrees?: () => void;
   messages: Messages;
 }
 
@@ -128,6 +129,7 @@ export function SpecGraphView({
   client,
   activeProject,
   compact = false,
+  onOpenWorktrees,
   messages,
 }: SpecGraphViewProps) {
   const [snapshot, setSnapshot] = useState<SpecGraphSnapshot | null>(null);
@@ -393,6 +395,9 @@ export function SpecGraphView({
             type="button"
             className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
             disabled={mode !== "dag" || hasCycles || loading}
+            title={
+              mode !== "dag" ? `${t.dagModeBtn}` : hasCycles ? t.cycleBadge : t.dispatchReadyBtn
+            }
             onClick={() => void handleDispatchReady()}
           >
             {t.dispatchReadyBtn}
@@ -682,7 +687,27 @@ export function SpecGraphView({
                   <span>
                     {t.dependsPrefix}: {node.dependsOn.length > 0 ? node.dependsOn.join(", ") : "—"}
                   </span>
-                  {node.worktree && <span className="gaolda-mono-inline">{node.worktree}</span>}
+                  {node.worktree &&
+                    (onOpenWorktrees ? (
+                      <button
+                        type="button"
+                        className="gaolda-btn-ghost gaolda-mono-inline"
+                        onClick={onOpenWorktrees}
+                      >
+                        {node.worktree} ↗
+                      </button>
+                    ) : (
+                      <span className="gaolda-mono-inline">{node.worktree}</span>
+                    ))}
+                  {(node.status === "running" || node.status === "review") && (
+                    <button
+                      type="button"
+                      className="gaolda-btn gaolda-btn--compact"
+                      onClick={() => void handleUpdateStatus(node.id, "done")}
+                    >
+                      ✓ Done
+                    </button>
+                  )}
                   <span className={`gaolda-badge ${node.unblocked ? "gaolda-badge--ready" : ""}`}>
                     {node.inCycle
                       ? t.cycleBadge

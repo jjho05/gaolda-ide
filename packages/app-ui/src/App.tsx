@@ -529,6 +529,14 @@ export function App({
         setMode((prev) => (prev === "ide" ? "app" : "ide"));
       } else if (data.action === "toggle-sidebar") {
         setSidebarVisible((prev) => !prev);
+      } else if (data.action === "toggle-agent-panel") {
+        handleToggleAgentPanel();
+      } else if (data.action === "cursor-inline") {
+        setCursorOverlayTab("inline");
+        setCursorOverlayOpen(true);
+      } else if (data.action === "cursor-composer") {
+        setCursorOverlayTab("composer");
+        setCursorOverlayOpen(true);
       }
     }
 
@@ -931,6 +939,9 @@ export function App({
             handleToggleAgentPanel();
           } else if (action === "view.cursor_inline") {
             setCursorOverlayTab("inline");
+            setCursorOverlayOpen(true);
+          } else if (action === "view.cursor_composer") {
+            setCursorOverlayTab("composer");
             setCursorOverlayOpen(true);
           } else if (action === "view.browser_preview") {
             if (mode === "ide" && activeProject) {

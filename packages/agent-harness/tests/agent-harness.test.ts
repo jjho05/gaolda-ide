@@ -365,7 +365,11 @@ describe("@gaolda/agent-harness", () => {
 
   it("scrubs cloud API keys from child process env in offlineMode and spawns default DSH host with secret-free YAML", async () => {
     const onlineEnv = buildDshChildProcessEnv({
-      baseEnv: { PATH: "/usr/bin", GAOLDA_KEY_STALE: "stale-secret" },
+      baseEnv: {
+        PATH: "/usr/bin",
+        GAOLDA_KEY_STALE: "stale-secret",
+        DSH_BUNDLED_SKILL_DIR: "/host/global/bundled-skills",
+      },
       dshHomeDir: "/tmp/dsh-home",
       embedSecret: "e".repeat(64),
       theme: "gaolda-dark",
@@ -388,6 +392,8 @@ describe("@gaolda/agent-harness", () => {
     expect(onlineEnv.GAOLDA_KEY_ANTHROPIC_MAIN).toBe("sk-ant-live-key");
     expect(onlineEnv.GAOLDA_KEY_STALE).toBeUndefined();
     expect(onlineEnv.GAOLDA_KEY_UNUSED).toBeUndefined();
+    expect(onlineEnv.DSH_AGENTS_HOME).toBe(path.join("/tmp/dsh-home", "agents-isolated"));
+    expect(onlineEnv.DSH_BUNDLED_SKILL_DIR).toBeUndefined();
 
     const offlineEnv = buildDshChildProcessEnv({
       baseEnv: { PATH: "/usr/bin", GAOLDA_KEY_ANTHROPIC_MAIN: "leaked-from-parent" },

@@ -1216,6 +1216,7 @@ export function SettingsView({
           <SpecGraphView
             client={client}
             activeProject={projects.find((p) => p.id === activeProjectId) ?? projects[0] ?? null}
+            onOpenWorktrees={() => onSelectSection("agentes")}
             messages={messages}
           />
         )}

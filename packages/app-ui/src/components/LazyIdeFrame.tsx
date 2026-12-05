@@ -895,6 +895,7 @@ export function LazyIdeFrame({
                         client={client}
                         activeProject={activeProject}
                         compact
+                        onOpenWorktrees={() => setActiveDockTab("worktrees")}
                         messages={messages}
                       />
                     </div>

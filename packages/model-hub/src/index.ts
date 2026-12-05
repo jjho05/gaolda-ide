@@ -51,8 +51,19 @@ export {
   type SpawnLlamaServerOptions,
   buildLlamaServerArgs,
   buildWindowsTaskkillArgs,
+  findRuntimeBinaryInDir,
   resolveGpuLayers,
 } from "./llama-server-controller.js";
+export {
+  type ExtractRuntimeArchiveOptions,
+  type ExtractRuntimeArchiveResult,
+  type RuntimeArchiveKind,
+  RuntimeArchiveError,
+  detectRuntimeArchiveKind,
+  extractRuntimeArchive,
+  isSupportedRuntimeArchiveName,
+  locateExtractedRuntimeBinary,
+} from "./runtime-archive.js";
 export {
   DEFAULT_DISCOVERY_TIMEOUT_MS,
   DEFAULT_LM_STUDIO_BASE_URL,

@@ -21,6 +21,7 @@ import {
   OversizeModelError,
 } from "./errors.js";
 import { estimateModelRam } from "./ram-budget.js";
+import { isSupportedRuntimeArchiveName, locateExtractedRuntimeBinary } from "./runtime-archive.js";
 
 const BYTES_PER_MIB = 1024 * 1024;
 const DEFAULT_CTX_SIZE = 8192;
@@ -204,17 +205,18 @@ function isRegularFile(filePath: string): boolean {
   }
 }
 
-function findRuntimeBinaryInDir(runtimesDir: string): string | null {
-  const preferredNames =
-    process.platform === "win32"
-      ? ["llama-server.exe", "llama-server.cmd", "llama-server"]
-      : ["llama-server", "llama-server.exe"];
-
-  for (const name of preferredNames) {
-    const candidate = path.join(runtimesDir, name);
-    if (isRegularFile(candidate)) {
-      return candidate;
+export function findRuntimeBinaryInDir(runtimesDir: string): string | null {
+  const activeSubdir = path.join(runtimesDir, "active");
+  if (fs.existsSync(activeSubdir)) {
+    const activeBinary = locateExtractedRuntimeBinary(activeSubdir, 4);
+    if (activeBinary) {
+      return activeBinary;
     }
+  }
+
+  const nestedExact = locateExtractedRuntimeBinary(runtimesDir, 4);
+  if (nestedExact) {
+    return nestedExact;
   }
 
   let entries: fs.Dirent[];
@@ -225,7 +227,12 @@ function findRuntimeBinaryInDir(runtimesDir: string): string | null {
   }
 
   const sortedNames = entries
-    .filter((entry) => entry.isFile() && !entry.name.endsWith(".part"))
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        !entry.name.endsWith(".part") &&
+        !isSupportedRuntimeArchiveName(entry.name),
+    )
     .map((entry) => entry.name)
     .sort();
 

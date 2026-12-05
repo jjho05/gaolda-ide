@@ -9,8 +9,9 @@ import type {
   DaemonDiscovery,
   SpecDispatchResult,
   SpecGraphSnapshot,
+  WorktreeEntry,
 } from "@gaolda/contracts";
-import type { CdpClientTransport } from "@gaolda/orchestrator";
+import { type CdpClientTransport, defaultGitRunner } from "@gaolda/orchestrator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type DaemonServer, createDaemonServer } from "../src/server.js";
 
@@ -113,6 +114,14 @@ describe("daemon Milestone 4 end-to-end RPC integration (Dual Spec Graph + Brows
     });
     const info = await activeServer.start();
 
+    // Initialize real Git repo with an initial commit so specs.dispatchReady creates real worktrees
+    await defaultGitRunner(repoDir, ["init", "-b", "main"]);
+    await defaultGitRunner(repoDir, ["config", "user.email", "test@gaolda.local"]);
+    await defaultGitRunner(repoDir, ["config", "user.name", "Gaolda Test"]);
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo Repo\n", "utf8");
+    await defaultGitRunner(repoDir, ["add", "README.md"]);
+    await defaultGitRunner(repoDir, ["commit", "-m", "init"]);
+
     const project = await callRpc<{ id: string }>(info, "projects.register", {
       path: repoDir,
       name: "demo-m4",
@@ -147,6 +156,22 @@ describe("daemon Milestone 4 end-to-end RPC integration (Dual Spec Graph + Brows
     });
     expect(dispatched.dispatchedNodeIds).toEqual(["spec-api"]);
     expect(dispatched.snapshot.nodes.find((n) => n.id === "spec-api")?.status).toBe("running");
+
+    // Dispatched spec node must register an isolated worktree in Milestone 3 worktrees store
+    const registeredWorktrees = await callRpc<WorktreeEntry[]>(info, "worktrees.list", {
+      projectId: project.id,
+    });
+    expect(
+      registeredWorktrees.some((wt) => wt.taskId === "spec-api" && wt.branch === "gaolda/spec-api"),
+    ).toBe(true);
+
+    // Marking the node done unblocks downstream nodes and finalizes spec_graph_runs
+    const doneSnap = await callRpc<SpecGraphSnapshot>(info, "specs.updateNode", {
+      projectId: project.id,
+      nodeId: "spec-api",
+      status: "done",
+    });
+    expect(doneSnap.nodes.find((n) => n.id === "spec-api")?.status).toBe("done");
 
     // 2. Browser Preview On-Demand: discover, launch, screenshot, DOM snapshot, offline guard
     const candidates = await callRpc<BrowserCandidate[]>(info, "browser.discover", {});

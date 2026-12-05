@@ -166,6 +166,10 @@ export function buildDshChildProcessEnv(
   }
 
   env.DSH_HOME = opts.dshHomeDir;
+  // Isolate preset-scoped skill-filesystem instances from host `~/.agents/skills` or
+  // inherited `$DSH_BUNDLED_SKILL_DIR`, avoiding multi-hundred-skill first-turn bloat.
+  env.DSH_AGENTS_HOME = path.join(opts.dshHomeDir, "agents-isolated");
+  Reflect.deleteProperty(env, "DSH_BUNDLED_SKILL_DIR");
   env.GAOLDA_EMBED_SECRET = opts.embedSecret;
   env.GAOLDA_THEME = opts.theme;
   env.GAOLDA_LOCALE = opts.locale;
@@ -362,6 +366,9 @@ function createDefaultSpawnHost(
         : (runOpts?.defaultAgentModel ?? defaultAgentModel);
     const effectiveSecrets = runOpts?.providerEnvSecrets ?? defaultEnvSecrets;
     const effectiveEnv = runOpts?.providerEnv ?? defaultEnv;
+
+    fs.mkdirSync(path.join(dshHomeDir, "skills"), { recursive: true });
+    fs.mkdirSync(path.join(dshHomeDir, "agents-isolated", "skills"), { recursive: true });
 
     const patchPath = writeGaoldaDshPatchFile(dshHomeDir, {
       gaoldaPluginPath,

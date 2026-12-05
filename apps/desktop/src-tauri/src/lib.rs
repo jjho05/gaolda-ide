@@ -128,8 +128,12 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .accelerator("CmdOrCtrl+Shift+M")
         .build(app)?;
     let cursor_inline_item =
-        MenuItemBuilder::with_id("view.cursor_inline", "Inline Edit / Composer")
+        MenuItemBuilder::with_id("view.cursor_inline", "Inline Edit")
             .accelerator("CmdOrCtrl+K")
+            .build(app)?;
+    let cursor_composer_item =
+        MenuItemBuilder::with_id("view.cursor_composer", "Composer Multi-File")
+            .accelerator("CmdOrCtrl+I")
             .build(app)?;
 
     let view_submenu = SubmenuBuilder::new(app, "View")
@@ -144,6 +148,7 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&model_hub_item)
         .separator()
         .item(&cursor_inline_item)
+        .item(&cursor_composer_item)
         .separator()
         .item(&PredefinedMenuItem::fullscreen(app, None)?)
         .build()?;

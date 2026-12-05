@@ -1648,6 +1648,22 @@ export function ModelHubView({
                     onClick={() => {
                       const entry = runtimeCatalog.find((e) => e.id === selectedRuntimeId);
                       if (!entry) return;
+                      const downloadId =
+                        globalThis.crypto?.randomUUID?.() ??
+                        `rt-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+                      setDownloadsById((prev) => ({
+                        ...prev,
+                        [downloadId]: {
+                          downloadId,
+                          target: "runtime",
+                          fileName: entry.fileName,
+                          receivedBytes: 0,
+                          totalBytes: null,
+                          percent: null,
+                          state: "downloading",
+                          error: null,
+                        },
+                      }));
                       setHubBusy(true);
                       setHubError(null);
                       setHubNotice(null);
@@ -1657,6 +1673,7 @@ export function ModelHubView({
                           backend: entry.backend,
                           version: entry.version,
                           fileName: entry.fileName,
+                          downloadId,
                         })
                         .then((installed) => {
                           if (!mountedRef.current) return;
@@ -1667,12 +1684,20 @@ export function ModelHubView({
                         })
                         .catch((err) => {
                           if (!mountedRef.current) return;
-                          setHubError(err instanceof Error ? err.message : String(err));
+                          if (isDownloadCancelledError(err)) {
+                            setHubNotice(t.discover.downloadStates.cancelled);
+                          } else {
+                            setHubError(extractErrorMessage(err));
+                          }
                         })
                         .finally(() => {
-                          if (mountedRef.current) {
-                            setHubBusy(false);
-                          }
+                          if (!mountedRef.current) return;
+                          setDownloadsById((prev) => {
+                            const next = { ...prev };
+                            delete next[downloadId];
+                            return next;
+                          });
+                          setHubBusy(false);
                         });
                     }}
                   >
