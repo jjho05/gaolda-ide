@@ -11,6 +11,7 @@ import {
   type AvailableAppUpdate,
   type DesktopUpdaterBridge,
   checkForDesktopUpdate,
+  classifyUpdaterError,
   installDesktopUpdateSafely,
 } from "../src/services/updaterClient.js";
 
@@ -3029,6 +3030,8 @@ describe("Desktop Auto-Updater & Settings UI", () => {
   function renderSettingsWithUpdater(opts: {
     offlineMode: boolean;
     updaterBridge: DesktopUpdaterBridge;
+    autoCheckUpdates?: boolean;
+    onAutoCheckUpdatesHandled?: () => void;
   }) {
     const client = {
       call: vi.fn(async () => ({})),
@@ -3037,7 +3040,7 @@ describe("Desktop Auto-Updater & Settings UI", () => {
     return render(
       <SettingsView
         client={client}
-        activeSection="general"
+        activeSection="about"
         onSelectSection={vi.fn()}
         onClose={vi.fn()}
         locale="en"
@@ -3075,6 +3078,12 @@ describe("Desktop Auto-Updater & Settings UI", () => {
         onSelectProfile={vi.fn(async () => {})}
         onRefreshHardware={vi.fn(async () => {})}
         updaterBridge={opts.updaterBridge}
+        {...(opts.autoCheckUpdates !== undefined
+          ? { autoCheckUpdates: opts.autoCheckUpdates }
+          : {})}
+        {...(opts.onAutoCheckUpdatesHandled !== undefined
+          ? { onAutoCheckUpdatesHandled: opts.onAutoCheckUpdatesHandled }
+          : {})}
         messages={MESSAGES.en}
       />,
     );
@@ -3216,5 +3225,58 @@ describe("Desktop Auto-Updater & Settings UI", () => {
       "updater:downloadAndInstall",
     ]);
     expect(progressLog).toEqual([50]);
+  });
+
+  it("renders About section metadata, auto-checks when triggered from menu, and classifies no-release & network errors cleanly", async () => {
+    expect(
+      classifyUpdaterError(new Error("Could not fetch a valid release JSON from the remote")),
+    ).toBe("noReleasePublished");
+    expect(
+      classifyUpdaterError(
+        new Error(
+          "error sending request for url (https://github.com/jjho05/gaolda-ide/releases/latest/download/latest.json)",
+        ),
+      ),
+    ).toBe("networkError");
+    expect(classifyUpdaterError(new Error("Offline Mode active"))).toBe("offline");
+
+    const checkForUpdate = vi
+      .fn<DesktopUpdaterBridge["checkForUpdate"]>()
+      .mockRejectedValueOnce(new Error("Could not fetch a valid release JSON from the remote"))
+      .mockRejectedValueOnce(
+        new Error(
+          "error sending request for url (https://github.com/jjho05/gaolda-ide/releases/latest/download/latest.json)",
+        ),
+      );
+    const onAutoCheckUpdatesHandled = vi.fn();
+
+    renderSettingsWithUpdater({
+      offlineMode: false,
+      autoCheckUpdates: true,
+      onAutoCheckUpdatesHandled,
+      updaterBridge: {
+        isSupported: () => true,
+        getVersion: vi.fn(async () => "0.1.0"),
+        checkForUpdate,
+        installUpdate: vi.fn(async () => {}),
+        relaunch: vi.fn(async () => {}),
+      },
+    });
+
+    expect(screen.getByTestId("settings-about-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("settings-about-version")).toHaveTextContent("v0.1.0");
+    expect(screen.getByText("MIT / Apache-2.0")).toBeInTheDocument();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-updates-no-release")).toHaveTextContent(/latest\.json/i),
+    );
+    expect(onAutoCheckUpdatesHandled).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("settings-updates-check-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-updates-error")).toHaveTextContent(
+        /Could not reach GitHub Releases/i,
+      ),
+    );
   });
 });

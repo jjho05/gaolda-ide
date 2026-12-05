@@ -57,12 +57,16 @@ fn apply_adaptive_window_geometry(app: &tauri::App) {
 }
 
 fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let about_item = MenuItemBuilder::with_id("app.about", "About Gaolda IDE").build(app)?;
+    let check_updates_item =
+        MenuItemBuilder::with_id("app.check_updates", "Check for Updates…").build(app)?;
     let settings_item = MenuItemBuilder::with_id("app.settings", "Settings…")
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
 
     let app_submenu = SubmenuBuilder::new(app, "Gaolda IDE")
-        .item(&PredefinedMenuItem::about(app, None, None)?)
+        .item(&about_item)
+        .item(&check_updates_item)
         .separator()
         .item(&settings_item)
         .separator()
@@ -159,12 +163,21 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&PredefinedMenuItem::close_window(app, None)?)
         .build()?;
 
+    let help_about_item = MenuItemBuilder::with_id("help.about", "About Gaolda IDE").build(app)?;
+    let help_updates_item =
+        MenuItemBuilder::with_id("help.check_updates", "Check for Updates…").build(app)?;
+    let help_submenu = SubmenuBuilder::new(app, "Help")
+        .item(&help_about_item)
+        .item(&help_updates_item)
+        .build()?;
+
     MenuBuilder::new(app)
         .item(&app_submenu)
         .item(&file_submenu)
         .item(&edit_submenu)
         .item(&view_submenu)
         .item(&window_submenu)
+        .item(&help_submenu)
         .build()
 }
 

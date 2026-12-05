@@ -132,6 +132,7 @@ export interface Messages {
       browserPreview: string;
       rendimiento: string;
       privacidad: string;
+      about: string;
     };
     general: {
       title: string;
@@ -151,19 +152,6 @@ export interface Messages {
       commonEditorHeading: string;
       commonEditorSubtitle: string;
       keybindingsShortcutLabel: string;
-      updatesHeading: string;
-      updatesDesc: string;
-      updatesVersionPrefix: string;
-      updatesCheckBtn: string;
-      updatesCheckingBtn: string;
-      updatesUpToDate: string;
-      updatesAvailablePrefix: string;
-      updatesInstallBtn: string;
-      updatesInstallingBtn: string;
-      updatesReadyRestart: string;
-      updatesRelaunchBtn: string;
-      updatesOfflineBlocked: string;
-      updatesDesktopOnly: string;
     };
     editor: {
       title: string;
@@ -440,6 +428,34 @@ export interface Messages {
       telemetryLabel: string;
       telemetryDesc: string;
       telemetryVerified: string;
+    };
+    about: {
+      title: string;
+      subtitle: string;
+      appNameLabel: string;
+      appNameValue: string;
+      versionLabel: string;
+      architectureLabel: string;
+      architectureValue: string;
+      licenseLabel: string;
+      licenseValue: string;
+      repositoryLabel: string;
+      updatesHeading: string;
+      updatesDesc: string;
+      updatesVersionPrefix: string;
+      updatesCheckBtn: string;
+      updatesCheckingBtn: string;
+      updatesUpToDate: string;
+      updatesAvailablePrefix: string;
+      updatesInstallBtn: string;
+      updatesInstallingBtn: string;
+      updatesReadyRestart: string;
+      updatesRelaunchBtn: string;
+      updatesOfflineBlocked: string;
+      updatesDesktopOnly: string;
+      updatesNoReleaseYet: string;
+      updatesNetworkError: string;
+      updatesErrorPrefix: string;
     };
   };
   m3: {
@@ -790,6 +806,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         browserPreview: "Vista previa Web",
         rendimiento: "Rendimiento y RAM",
         privacidad: "Privacidad y Offline",
+        about: "Acerca de",
       },
       general: {
         title: "General",
@@ -812,21 +829,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         commonEditorSubtitle:
           "Cada cambio se guarda atómicamente en settings.json preservando tus extensiones.",
         keybindingsShortcutLabel: "Atajos de teclado del editor (keybindings.json)",
-        updatesHeading: "Actualizaciones de Gaolda IDE",
-        updatesDesc:
-          "Busca versiones firmadas en GitHub Releases. Bloqueado automáticamente en Modo Offline.",
-        updatesVersionPrefix: "Versión actual",
-        updatesCheckBtn: "Buscar actualizaciones",
-        updatesCheckingBtn: "Buscando…",
-        updatesUpToDate: "Gaolda IDE ya está actualizado.",
-        updatesAvailablePrefix: "Nueva versión disponible",
-        updatesInstallBtn: "Descargar e instalar",
-        updatesInstallingBtn: "Instalando…",
-        updatesReadyRestart: "Actualización instalada. Reinicia para aplicar la nueva versión.",
-        updatesRelaunchBtn: "Reiniciar Gaolda IDE",
-        updatesOfflineBlocked: "Modo Offline activo: desactívalo para buscar actualizaciones.",
-        updatesDesktopOnly:
-          "Las actualizaciones automáticas solo están disponibles en la app de escritorio.",
       },
       editor: {
         title: "Editor de texto",
@@ -1118,6 +1120,39 @@ export const MESSAGES: Record<Locale, Messages> = {
         telemetryDesc:
           "Gaolda IDE, el servicio local, el editor y el motor de agentes operan con telemetría y analítica completamente desactivadas.",
         telemetryVerified: "Verificado · 0 conexiones de telemetría",
+      },
+      about: {
+        title: "Acerca de Gaolda IDE",
+        subtitle:
+          "Información de versión, arquitectura local-first con cero telemetría y actualizaciones firmadas.",
+        appNameLabel: "Aplicación",
+        appNameValue: "Gaolda IDE (Desktop Local-First)",
+        versionLabel: "Versión instalada",
+        architectureLabel: "Privacidad y arquitectura",
+        architectureValue: "Local-first · 0 telemetría · Firmado con Minisign",
+        licenseLabel: "Licencia",
+        licenseValue: "MIT / Apache-2.0",
+        repositoryLabel: "Repositorio oficial",
+        updatesHeading: "Actualizaciones de Gaolda IDE",
+        updatesDesc:
+          "Busca versiones firmadas en GitHub Releases. Bloqueado automáticamente cuando el Modo Offline está activo.",
+        updatesVersionPrefix: "Versión actual",
+        updatesCheckBtn: "Buscar actualizaciones",
+        updatesCheckingBtn: "Buscando…",
+        updatesUpToDate: "Gaolda IDE ya está actualizado.",
+        updatesAvailablePrefix: "Nueva versión disponible",
+        updatesInstallBtn: "Descargar e instalar",
+        updatesInstallingBtn: "Instalando…",
+        updatesReadyRestart: "Actualización instalada. Reinicia para aplicar la nueva versión.",
+        updatesRelaunchBtn: "Reiniciar Gaolda IDE",
+        updatesOfflineBlocked: "Modo Offline activo: desactívalo para buscar actualizaciones.",
+        updatesDesktopOnly:
+          "Las actualizaciones automáticas solo están disponibles en la app de escritorio.",
+        updatesNoReleaseYet:
+          "Aún no hay ningún lanzamiento publicado en GitHub Releases (latest.json). Cuando publiques un tag v*, aquí aparecerán las actualizaciones.",
+        updatesNetworkError:
+          "No se pudo conectar con GitHub Releases. Revisa tu conexión a internet o activa el Modo Offline si trabajas sin red.",
+        updatesErrorPrefix: "No se pudo verificar actualizaciones",
       },
     },
     m3: {
@@ -1482,6 +1517,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         browserPreview: "Browser Preview",
         rendimiento: "Performance & RAM",
         privacidad: "Privacy & Offline",
+        about: "About",
       },
       general: {
         title: "General",
@@ -1503,20 +1539,6 @@ export const MESSAGES: Record<Locale, Messages> = {
         commonEditorSubtitle:
           "Every edit atomically updates settings.json while preserving extension settings.",
         keybindingsShortcutLabel: "Editor Keyboard Shortcuts (keybindings.json)",
-        updatesHeading: "Gaolda IDE Updates",
-        updatesDesc:
-          "Check signed releases on GitHub Releases. Automatically blocked when Offline Mode is active.",
-        updatesVersionPrefix: "Current version",
-        updatesCheckBtn: "Check for Updates",
-        updatesCheckingBtn: "Checking…",
-        updatesUpToDate: "Gaolda IDE is up to date.",
-        updatesAvailablePrefix: "Update available",
-        updatesInstallBtn: "Download & Install",
-        updatesInstallingBtn: "Installing…",
-        updatesReadyRestart: "Update installed. Restart Gaolda IDE to apply the new version.",
-        updatesRelaunchBtn: "Restart Gaolda IDE",
-        updatesOfflineBlocked: "Offline Mode active: disable Offline Mode to check for updates.",
-        updatesDesktopOnly: "Automatic updates are only available inside the desktop app.",
       },
       editor: {
         title: "Text Editor",
@@ -1806,6 +1828,38 @@ export const MESSAGES: Record<Locale, Messages> = {
         telemetryDesc:
           "Gaolda IDE, local service, editor, and agents engine run with telemetry and analytics completely disabled.",
         telemetryVerified: "Verified · Zero telemetry connections",
+      },
+      about: {
+        title: "About Gaolda IDE",
+        subtitle:
+          "Installed version info, telemetry-free local-first architecture, license, and signed updates.",
+        appNameLabel: "Application",
+        appNameValue: "Gaolda IDE (Local-First Desktop)",
+        versionLabel: "Installed version",
+        architectureLabel: "Privacy & Architecture",
+        architectureValue: "Local-first · Zero telemetry · Minisign signed",
+        licenseLabel: "License",
+        licenseValue: "MIT / Apache-2.0",
+        repositoryLabel: "Official repository",
+        updatesHeading: "Gaolda IDE Updates",
+        updatesDesc:
+          "Check signed releases on GitHub Releases. Automatically blocked when Offline Mode is active.",
+        updatesVersionPrefix: "Current version",
+        updatesCheckBtn: "Check for Updates",
+        updatesCheckingBtn: "Checking…",
+        updatesUpToDate: "Gaolda IDE is up to date.",
+        updatesAvailablePrefix: "Update available",
+        updatesInstallBtn: "Download & Install",
+        updatesInstallingBtn: "Installing…",
+        updatesReadyRestart: "Update installed. Restart Gaolda IDE to apply the new version.",
+        updatesRelaunchBtn: "Restart Gaolda IDE",
+        updatesOfflineBlocked: "Offline Mode active: disable Offline Mode to check for updates.",
+        updatesDesktopOnly: "Automatic updates are only available inside the desktop app.",
+        updatesNoReleaseYet:
+          "No published release manifest (latest.json) exists on GitHub Releases yet. Updates will appear once a signed v* release is published.",
+        updatesNetworkError:
+          "Could not reach GitHub Releases. Check your internet connection or enable Offline Mode if working offline.",
+        updatesErrorPrefix: "Failed to check for updates",
       },
     },
     m3: {

@@ -45,6 +45,16 @@ test("capabilities/default.json enables core, dialog, process, and updater permi
   assert.deepEqual(conf.plugins?.updater?.endpoints, [
     "https://github.com/jjho05/gaolda-ide/releases/latest/download/latest.json",
   ]);
+
+  const libRs = fs.readFileSync(path.join(srcTauriDir, "src", "lib.rs"), "utf8");
+  for (const menuId of [
+    '"app.about"',
+    '"app.check_updates"',
+    '"help.about"',
+    '"help.check_updates"',
+  ]) {
+    assert.ok(libRs.includes(menuId), `lib.rs must register native menu item ${menuId}`);
+  }
 });
 
 test("desktop package.json depends on @gaolda/app-ui and avoids racing parallel vite build", () => {

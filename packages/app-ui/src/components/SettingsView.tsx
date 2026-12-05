@@ -6,7 +6,7 @@ import type {
   StartupMode,
   ThemeId,
 } from "@gaolda/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type {
   DaemonClient,
@@ -20,6 +20,7 @@ import {
   type AppUpdateProgress,
   type AvailableAppUpdate,
   type DesktopUpdaterBridge,
+  classifyUpdaterError,
   defaultDesktopUpdaterBridge,
 } from "../services/updaterClient.js";
 import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
@@ -38,7 +39,8 @@ export type SettingsSection =
   | "spec-graph"
   | "browser-preview"
   | "rendimiento"
-  | "privacidad";
+  | "privacidad"
+  | "about";
 
 export interface SettingsViewProps {
   client: DaemonClient;
@@ -72,6 +74,8 @@ export interface SettingsViewProps {
   onRefreshHardware: () => Promise<void>;
   onOpenOnboarding?: () => void;
   updaterBridge?: DesktopUpdaterBridge;
+  autoCheckUpdates?: boolean;
+  onAutoCheckUpdatesHandled?: () => void;
   messages: Messages;
 }
 
@@ -137,18 +141,46 @@ export function SettingsView({
   onRefreshHardware,
   onOpenOnboarding,
   updaterBridge = defaultDesktopUpdaterBridge,
+  autoCheckUpdates = false,
+  onAutoCheckUpdatesHandled,
   messages,
 }: SettingsViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<
-    "idle" | "checking" | "upToDate" | "available" | "installing" | "readyRestart" | "error"
+    | "idle"
+    | "checking"
+    | "upToDate"
+    | "available"
+    | "installing"
+    | "readyRestart"
+    | "noRelease"
+    | "error"
   >("idle");
   const [availableUpdate, setAvailableUpdate] = useState<AvailableAppUpdate | null>(null);
   const [updateProgressPercent, setUpdateProgressPercent] = useState<number | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const t = messages.settings;
   const updaterSupported = updaterBridge.isSupported();
+  const handleCheckForUpdatesRef = useRef<() => Promise<void>>(async () => {});
+
+  function formatUpdaterError(err: unknown): {
+    state: "noRelease" | "error";
+    message: string;
+  } {
+    const kind = classifyUpdaterError(err);
+    if (kind === "offline") {
+      return { state: "error", message: t.about.updatesOfflineBlocked };
+    }
+    if (kind === "noReleasePublished") {
+      return { state: "noRelease", message: t.about.updatesNoReleaseYet };
+    }
+    if (kind === "networkError") {
+      return { state: "error", message: t.about.updatesNetworkError };
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    return { state: "error", message: `${t.about.updatesErrorPrefix}: ${detail}` };
+  }
 
   useEffect(() => {
     if (!updaterSupported) {
@@ -177,7 +209,7 @@ export function SettingsView({
     if (!updaterSupported) return;
     if (offlineMode) {
       setUpdateState("error");
-      setUpdateError(t.general.updatesOfflineBlocked);
+      setUpdateError(t.about.updatesOfflineBlocked);
       return;
     }
     setUpdateState("checking");
@@ -193,16 +225,26 @@ export function SettingsView({
         setUpdateState("upToDate");
       }
     } catch (err) {
-      setUpdateState("error");
-      setUpdateError(err instanceof Error ? err.message : String(err));
+      const formatted = formatUpdaterError(err);
+      setUpdateState(formatted.state);
+      setUpdateError(formatted.message);
     }
   }
+  handleCheckForUpdatesRef.current = handleCheckForUpdates;
+
+  useEffect(() => {
+    if (!autoCheckUpdates || !updaterSupported) {
+      return;
+    }
+    onAutoCheckUpdatesHandled?.();
+    void handleCheckForUpdatesRef.current();
+  }, [autoCheckUpdates, onAutoCheckUpdatesHandled, updaterSupported]);
 
   async function handleInstallUpdate() {
     if (!updaterSupported || !availableUpdate) return;
     if (offlineMode) {
       setUpdateState("error");
-      setUpdateError(t.general.updatesOfflineBlocked);
+      setUpdateError(t.about.updatesOfflineBlocked);
       return;
     }
     setUpdateState("installing");
@@ -225,8 +267,9 @@ export function SettingsView({
       setUpdateProgressPercent(100);
       setUpdateState("readyRestart");
     } catch (err) {
-      setUpdateState("error");
-      setUpdateError(err instanceof Error ? err.message : String(err));
+      const formatted = formatUpdaterError(err);
+      setUpdateState(formatted.state);
+      setUpdateError(formatted.message);
     }
   }
 
@@ -236,8 +279,9 @@ export function SettingsView({
     try {
       await updaterBridge.relaunch();
     } catch (err) {
-      setUpdateState("error");
-      setUpdateError(err instanceof Error ? err.message : String(err));
+      const formatted = formatUpdaterError(err);
+      setUpdateState(formatted.state);
+      setUpdateError(formatted.message);
     }
   }
 
@@ -258,6 +302,7 @@ export function SettingsView({
   const toolCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
     { id: "spec-graph", label: t.categories.specGraph },
     { id: "browser-preview", label: t.categories.browserPreview },
+    { id: "about", label: t.categories.about },
   ];
 
   function getProfileTarget(profile: ResourceProfile): string {
@@ -374,9 +419,22 @@ export function SettingsView({
     "actualizacion",
     "actualizaciones",
     "version",
-    t.general.updatesHeading,
-    t.general.updatesDesc,
+    t.about.updatesHeading,
+    t.about.updatesDesc,
   );
+  const showAboutInfo = matchesQuery(
+    searchQuery,
+    "about",
+    "acerca",
+    "license",
+    "licencia",
+    "repository",
+    "repositorio",
+    t.about.title,
+    t.about.subtitle,
+  );
+  const showAbout =
+    (!isSearching && activeSection === "about") || (isSearching && (showAboutInfo || showUpdates));
   const showOffline = matchesQuery(
     searchQuery,
     "gaolda.offlineMode",
@@ -565,118 +623,6 @@ export function SettingsView({
                     <option value="ide">{t.general.startupIde}</option>
                     <option value="app">{t.general.startupApp}</option>
                   </select>
-                </div>
-              )}
-
-              {showUpdates && (
-                <div className="gaolda-setting-row" data-testid="settings-updates-row">
-                  <div className="gaolda-setting-meta">
-                    <span className="gaolda-setting-label">
-                      {t.general.updatesHeading}{" "}
-                      <span className="gaolda-setting-key">gaolda.updates</span>
-                    </span>
-                    <p className="gaolda-setting-desc">{t.general.updatesDesc}</p>
-                    <div className="gaolda-actions">
-                      {appVersion && (
-                        <span className="gaolda-badge" data-testid="settings-updates-version">
-                          {t.general.updatesVersionPrefix}: v{appVersion}
-                        </span>
-                      )}
-                      {!updaterSupported && (
-                        <span className="gaolda-badge" data-testid="settings-updates-unsupported">
-                          {t.general.updatesDesktopOnly}
-                        </span>
-                      )}
-                      {updaterSupported && offlineMode && (
-                        <span className="gaolda-badge" data-testid="settings-updates-offline-badge">
-                          {t.general.updatesOfflineBlocked}
-                        </span>
-                      )}
-                      {updateState === "upToDate" && (
-                        <span
-                          className="gaolda-badge gaolda-badge--ok"
-                          data-testid="settings-updates-uptodate"
-                        >
-                          {t.general.updatesUpToDate}
-                        </span>
-                      )}
-                      {updateState === "available" && availableUpdate && (
-                        <span
-                          className="gaolda-badge gaolda-badge--ok"
-                          data-testid="settings-updates-available"
-                        >
-                          {t.general.updatesAvailablePrefix}: v{availableUpdate.version}
-                        </span>
-                      )}
-                      {updateState === "readyRestart" && (
-                        <span
-                          className="gaolda-badge gaolda-badge--ok"
-                          data-testid="settings-updates-ready"
-                        >
-                          {t.general.updatesReadyRestart}
-                        </span>
-                      )}
-                    </div>
-                    {updateState === "error" && updateError && (
-                      <p
-                        className="gaolda-banner-error"
-                        role="alert"
-                        data-testid="settings-updates-error"
-                      >
-                        {updateError}
-                      </p>
-                    )}
-                  </div>
-                  <div className="gaolda-actions">
-                    {updaterSupported && updateState === "readyRestart" ? (
-                      <button
-                        type="button"
-                        className="gaolda-btn gaolda-btn--primary"
-                        data-testid="settings-updates-relaunch-btn"
-                        onClick={() => void handleRelaunchApp()}
-                      >
-                        {t.general.updatesRelaunchBtn}
-                      </button>
-                    ) : updaterSupported ? (
-                      <>
-                        {(updateState === "available" || updateState === "installing") &&
-                          availableUpdate && (
-                            <button
-                              type="button"
-                              className="gaolda-btn gaolda-btn--primary"
-                              data-testid="settings-updates-install-btn"
-                              disabled={offlineMode || updateState === "installing"}
-                              onClick={() => void handleInstallUpdate()}
-                            >
-                              {updateState === "installing"
-                                ? updateProgressPercent !== null
-                                  ? `${t.general.updatesInstallingBtn} (${updateProgressPercent}%)`
-                                  : t.general.updatesInstallingBtn
-                                : t.general.updatesInstallBtn}
-                            </button>
-                          )}
-                        <button
-                          type="button"
-                          className={
-                            updateState === "available" || updateState === "installing"
-                              ? "gaolda-btn"
-                              : "gaolda-btn gaolda-btn--primary"
-                          }
-                          data-testid="settings-updates-check-btn"
-                          disabled={
-                            offlineMode ||
-                            updateState === "checking" ||
-                            updateState === "installing"
-                          }
-                          onClick={() => void handleCheckForUpdates()}
-                        >
-                          {updateState === "checking"
-                            ? t.general.updatesCheckingBtn
-                            : t.general.updatesCheckBtn}
-                        </button>
-                      </>
-                    ) : null}
-                  </div>
                 </div>
               )}
 
@@ -1604,6 +1550,159 @@ export function SettingsView({
                     <p className="gaolda-setting-desc">{t.privacidad.telemetryDesc}</p>
                   </div>
                   <span className="gaolda-status-ok">{t.privacidad.telemetryVerified}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {showAbout && (
+          <div className="gaolda-settings-panel" data-testid="settings-about-panel">
+            {!isSearching && (
+              <header className="gaolda-settings-header">
+                <div>
+                  <h1 className="gaolda-settings-title">{t.about.title}</h1>
+                  <p className="gaolda-settings-subtitle">{t.about.subtitle}</p>
+                </div>
+              </header>
+            )}
+
+            {showAboutInfo && !isSearching && (
+              <div className="gaolda-settings-section">
+                <dl className="gaolda-kv-table">
+                  <dt>{t.about.appNameLabel}</dt>
+                  <dd>{t.about.appNameValue}</dd>
+                  <dt>{t.about.versionLabel}</dt>
+                  <dd data-testid="settings-about-version">v{appVersion ?? "0.1.0"}</dd>
+                  <dt>{t.about.architectureLabel}</dt>
+                  <dd>{t.about.architectureValue}</dd>
+                  <dt>{t.about.licenseLabel}</dt>
+                  <dd>{t.about.licenseValue}</dd>
+                  <dt>{t.about.repositoryLabel}</dt>
+                  <dd>github.com/jjho05/gaolda-ide</dd>
+                </dl>
+              </div>
+            )}
+
+            <div className="gaolda-settings-rows">
+              {showUpdates && (
+                <div className="gaolda-setting-row" data-testid="settings-updates-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">
+                      {t.about.updatesHeading}{" "}
+                      <span className="gaolda-setting-key">gaolda.updates</span>
+                    </span>
+                    <p className="gaolda-setting-desc">{t.about.updatesDesc}</p>
+                    <div className="gaolda-actions">
+                      {appVersion && (
+                        <span className="gaolda-badge" data-testid="settings-updates-version">
+                          {t.about.updatesVersionPrefix}: v{appVersion}
+                        </span>
+                      )}
+                      {!updaterSupported && (
+                        <span className="gaolda-badge" data-testid="settings-updates-unsupported">
+                          {t.about.updatesDesktopOnly}
+                        </span>
+                      )}
+                      {updaterSupported && offlineMode && (
+                        <span className="gaolda-badge" data-testid="settings-updates-offline-badge">
+                          {t.about.updatesOfflineBlocked}
+                        </span>
+                      )}
+                      {updateState === "upToDate" && (
+                        <span
+                          className="gaolda-badge gaolda-badge--ok"
+                          data-testid="settings-updates-uptodate"
+                        >
+                          {t.about.updatesUpToDate}
+                        </span>
+                      )}
+                      {updateState === "available" && availableUpdate && (
+                        <span
+                          className="gaolda-badge gaolda-badge--ok"
+                          data-testid="settings-updates-available"
+                        >
+                          {t.about.updatesAvailablePrefix}: v{availableUpdate.version}
+                        </span>
+                      )}
+                      {updateState === "readyRestart" && (
+                        <span
+                          className="gaolda-badge gaolda-badge--ok"
+                          data-testid="settings-updates-ready"
+                        >
+                          {t.about.updatesReadyRestart}
+                        </span>
+                      )}
+                    </div>
+                    {updateState === "noRelease" && updateError && (
+                      <output
+                        className="gaolda-banner-warn"
+                        style={{ display: "block" }}
+                        data-testid="settings-updates-no-release"
+                      >
+                        {updateError}
+                      </output>
+                    )}
+                    {updateState === "error" && updateError && (
+                      <p
+                        className="gaolda-banner-error"
+                        role="alert"
+                        data-testid="settings-updates-error"
+                      >
+                        {updateError}
+                      </p>
+                    )}
+                  </div>
+                  <div className="gaolda-actions">
+                    {updaterSupported && updateState === "readyRestart" ? (
+                      <button
+                        type="button"
+                        className="gaolda-btn gaolda-btn--primary"
+                        data-testid="settings-updates-relaunch-btn"
+                        onClick={() => void handleRelaunchApp()}
+                      >
+                        {t.about.updatesRelaunchBtn}
+                      </button>
+                    ) : updaterSupported ? (
+                      <>
+                        {(updateState === "available" || updateState === "installing") &&
+                          availableUpdate && (
+                            <button
+                              type="button"
+                              className="gaolda-btn gaolda-btn--primary"
+                              data-testid="settings-updates-install-btn"
+                              disabled={offlineMode || updateState === "installing"}
+                              onClick={() => void handleInstallUpdate()}
+                            >
+                              {updateState === "installing"
+                                ? updateProgressPercent !== null
+                                  ? `${t.about.updatesInstallingBtn} (${updateProgressPercent}%)`
+                                  : t.about.updatesInstallingBtn
+                                : t.about.updatesInstallBtn}
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          className={
+                            updateState === "available" || updateState === "installing"
+                              ? "gaolda-btn"
+                              : "gaolda-btn gaolda-btn--primary"
+                          }
+                          data-testid="settings-updates-check-btn"
+                          disabled={
+                            offlineMode ||
+                            updateState === "checking" ||
+                            updateState === "installing"
+                          }
+                          onClick={() => void handleCheckForUpdates()}
+                        >
+                          {updateState === "checking"
+                            ? t.about.updatesCheckingBtn
+                            : t.about.updatesCheckBtn}
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
               )}
             </div>

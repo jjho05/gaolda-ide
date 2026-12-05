@@ -284,6 +284,10 @@ export function App({
   const [cursorOverlayOpen, setCursorOverlayOpen] = useState<boolean>(false);
   const [cursorOverlayTab, setCursorOverlayTab] = useState<CursorOverlayTab>("inline");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [autoCheckUpdatesPending, setAutoCheckUpdatesPending] = useState<boolean>(false);
+  const handleAutoCheckUpdatesHandled = useCallback(() => {
+    setAutoCheckUpdatesPending(false);
+  }, []);
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
   const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(true);
   const [dockTab, setDockTab] = useState<IdeDockTab>("agents");
@@ -920,6 +924,13 @@ export function App({
           const action = event.payload;
           if (action === "app.settings") {
             setSettingsOpen((prev) => !prev);
+          } else if (action === "app.about" || action === "help.about") {
+            setSettingsSection("about");
+            setSettingsOpen(true);
+          } else if (action === "app.check_updates" || action === "help.check_updates") {
+            setSettingsSection("about");
+            setSettingsOpen(true);
+            setAutoCheckUpdatesPending(true);
           } else if (action === "file.open_folder") {
             handleTopBarAddProject();
           } else if (action === "file.close_folder") {
@@ -1111,6 +1122,8 @@ export function App({
                 setSettingsOpen(false);
                 setOnboardingOpen(true);
               }}
+              autoCheckUpdates={autoCheckUpdatesPending}
+              onAutoCheckUpdatesHandled={handleAutoCheckUpdatesHandled}
               messages={messages}
             />
           ) : mode === "app" ? (

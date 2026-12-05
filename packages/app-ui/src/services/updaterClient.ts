@@ -117,6 +117,26 @@ export async function relaunchDesktopApp(): Promise<void> {
   await relaunch();
 }
 
+export type UpdaterErrorKind = "offline" | "noReleasePublished" | "networkError" | "unknown";
+
+export function classifyUpdaterError(err: unknown): UpdaterErrorKind {
+  const detail = err instanceof Error ? err.message : String(err);
+  if (/offline\s*mode|disabled.*offline|modo\s*offline/i.test(detail)) {
+    return "offline";
+  }
+  if (/valid release json|release not found|\b404\b|nosuchkey/i.test(detail)) {
+    return "noReleasePublished";
+  }
+  if (
+    /error sending request|timed out|\bdns\b|connect|network|proxy|certificate|\btls\b/i.test(
+      detail,
+    )
+  ) {
+    return "networkError";
+  }
+  return "unknown";
+}
+
 export const defaultDesktopUpdaterBridge: DesktopUpdaterBridge = {
   isSupported: isTauriRuntime,
   getVersion: getDesktopAppVersion,
