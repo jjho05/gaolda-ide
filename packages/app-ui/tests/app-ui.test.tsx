@@ -4,8 +4,15 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
+import { SettingsView } from "../src/components/SettingsView.js";
 import { MESSAGES } from "../src/i18n/messages.js";
 import { type DaemonEvent, DaemonRpcClientError } from "../src/services/daemonClient.js";
+import {
+  type AvailableAppUpdate,
+  type DesktopUpdaterBridge,
+  checkForDesktopUpdate,
+  installDesktopUpdateSafely,
+} from "../src/services/updaterClient.js";
 
 function makeEcoHardware(totalRamMb = 8192) {
   return {
@@ -2995,5 +3002,219 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       projectId: "proj-2",
       limit: 250,
     });
+  });
+});
+
+describe("Desktop Auto-Updater & Settings UI", () => {
+  const defaultEditorSettings = {
+    "files.autoSave": "afterDelay" as const,
+    "files.autoSaveDelay": 1000,
+    "editor.fontFamily": "'JetBrains Mono', monospace",
+    "editor.fontSize": 13,
+    "editor.fontLigatures": true,
+    "editor.tabSize": 2,
+    "editor.insertSpaces": true,
+    "editor.wordWrap": "on" as const,
+    "editor.formatOnSave": true,
+    "editor.minimap.enabled": true,
+    "editor.lineNumbers": "on" as const,
+    "editor.cursorStyle": "line" as const,
+    "workbench.colorTheme": "Gaolda Dark" as const,
+    "terminal.integrated.fontSize": 12,
+    "terminal.integrated.cursorBlinking": true,
+    "git.autofetch": false,
+    "git.confirmSync": true,
+  };
+
+  function renderSettingsWithUpdater(opts: {
+    offlineMode: boolean;
+    updaterBridge: DesktopUpdaterBridge;
+  }) {
+    const client = {
+      call: vi.fn(async () => ({})),
+      onEvent: () => () => {},
+    };
+    return render(
+      <SettingsView
+        client={client}
+        activeSection="general"
+        onSelectSection={vi.fn()}
+        onClose={vi.fn()}
+        locale="en"
+        theme="gaolda-dark"
+        startupMode="ide"
+        offlineMode={opts.offlineMode}
+        editorSettings={defaultEditorSettings}
+        ideStatus={{ state: "hibernated", url: null, workspacePath: null, pid: null }}
+        agentStatus={{
+          state: "hibernated",
+          url: null,
+          workspacePath: null,
+          pid: null,
+          engine: "deepseek-harness",
+        }}
+        projects={[]}
+        activeProjectId={null}
+        onChangeLocale={vi.fn(async () => {})}
+        onChangeTheme={vi.fn(async () => {})}
+        onChangeStartupMode={vi.fn(async () => {})}
+        onChangeOfflineMode={vi.fn(async () => {})}
+        onChangeEditorSettings={vi.fn(async () => {})}
+        onWakeAgent={vi.fn(async () => {})}
+        onHibernateAgent={vi.fn(async () => {})}
+        onHibernateIde={vi.fn(async () => {})}
+        onRemoveProject={vi.fn(async () => {})}
+        hardware={{
+          ...makeEcoHardware(),
+          gpuBackend: "metal",
+          recommendedProfile: "eco",
+          activeProfile: "eco",
+        }}
+        busy={false}
+        errorMessage={null}
+        onSelectProfile={vi.fn(async () => {})}
+        onRefreshHardware={vi.fn(async () => {})}
+        updaterBridge={opts.updaterBridge}
+        messages={MESSAGES.en}
+      />,
+    );
+  }
+
+  it("shows desktop-only badge when updater bridge is unsupported", () => {
+    const updaterBridge: DesktopUpdaterBridge = {
+      isSupported: () => false,
+      getVersion: vi.fn(async () => "0.1.0"),
+      checkForUpdate: vi.fn(async () => null),
+      installUpdate: vi.fn(async () => {}),
+      relaunch: vi.fn(async () => {}),
+    };
+
+    renderSettingsWithUpdater({ offlineMode: false, updaterBridge });
+
+    expect(screen.getByTestId("settings-updates-unsupported")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-updates-check-btn")).not.toBeInTheDocument();
+  });
+
+  it("fail-closes update check and install UI when offlineMode is active", async () => {
+    const checkForUpdate = vi.fn(async () => null);
+    const updaterBridge: DesktopUpdaterBridge = {
+      isSupported: () => true,
+      getVersion: vi.fn(async () => "0.1.0"),
+      checkForUpdate,
+      installUpdate: vi.fn(async () => {}),
+      relaunch: vi.fn(async () => {}),
+    };
+
+    renderSettingsWithUpdater({ offlineMode: true, updaterBridge });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-updates-version")).toHaveTextContent("v0.1.0"),
+    );
+    expect(screen.getByTestId("settings-updates-offline-badge")).toBeInTheDocument();
+    const checkBtn = screen.getByTestId("settings-updates-check-btn");
+    expect(checkBtn).toBeDisabled();
+    fireEvent.click(checkBtn);
+    expect(checkForUpdate).not.toHaveBeenCalled();
+  });
+
+  it("checks for updates, installs when found, and triggers desktop relaunch", async () => {
+    const fakeUpdate: AvailableAppUpdate = {
+      version: "0.2.0",
+      currentVersion: "0.1.0",
+      date: "2026-12-05T00:00:00Z",
+      body: "ARM64 & Auto-Updater release",
+      downloadAndInstall: vi.fn(async () => {}),
+    };
+    const checkForUpdate = vi
+      .fn<DesktopUpdaterBridge["checkForUpdate"]>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(fakeUpdate);
+    const installUpdate = vi.fn<DesktopUpdaterBridge["installUpdate"]>(async ({ onProgress }) => {
+      onProgress?.({ event: "started", contentLength: 100 });
+      onProgress?.({ event: "progress", downloadedBytes: 50, totalBytes: 100, percent: 50 });
+      onProgress?.({ event: "finished" });
+    });
+    const relaunch = vi.fn(async () => {});
+
+    renderSettingsWithUpdater({
+      offlineMode: false,
+      updaterBridge: {
+        isSupported: () => true,
+        getVersion: vi.fn(async () => "0.1.0"),
+        checkForUpdate,
+        installUpdate,
+        relaunch,
+      },
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-updates-version")).toHaveTextContent("v0.1.0"),
+    );
+
+    fireEvent.click(screen.getByTestId("settings-updates-check-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-updates-uptodate")).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByTestId("settings-updates-check-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-updates-available")).toHaveTextContent("v0.2.0"),
+    );
+
+    fireEvent.click(screen.getByTestId("settings-updates-install-btn"));
+    await waitFor(() => expect(screen.getByTestId("settings-updates-ready")).toBeInTheDocument());
+    expect(installUpdate).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("settings-updates-relaunch-btn"));
+    await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
+  });
+
+  it("installDesktopUpdateSafely fail-closes offline and hibernates IDE/Agent/daemon before installing", async () => {
+    const events: string[] = [];
+    const client = {
+      call: vi.fn(async (method: string) => {
+        events.push(`rpc:${method}`);
+        return {};
+      }),
+      onEvent: () => () => {},
+    };
+    const update: AvailableAppUpdate = {
+      version: "0.2.0",
+      currentVersion: "0.1.0",
+      date: null,
+      body: null,
+      downloadAndInstall: vi.fn(async (cb) => {
+        events.push("updater:downloadAndInstall");
+        cb?.({ event: "started", contentLength: 200 });
+        cb?.({ event: "progress", downloadedBytes: 100, totalBytes: 200, percent: 50 });
+        cb?.({ event: "finished" });
+      }),
+    };
+
+    await expect(checkForDesktopUpdate({ offlineMode: true })).rejects.toThrow(/offline/i);
+    await expect(installDesktopUpdateSafely({ update, client, offlineMode: true })).rejects.toThrow(
+      /offline/i,
+    );
+    expect(client.call).not.toHaveBeenCalled();
+
+    const progressLog: number[] = [];
+    await installDesktopUpdateSafely({
+      update,
+      client,
+      offlineMode: false,
+      onProgress: (p) => {
+        if (p.event === "progress" && p.percent !== null) {
+          progressLog.push(p.percent);
+        }
+      },
+    });
+
+    expect(events).toEqual([
+      "rpc:ide.hibernate",
+      "rpc:agent.hibernate",
+      "rpc:daemon.shutdown",
+      "updater:downloadAndInstall",
+    ]);
+    expect(progressLog).toEqual([50]);
   });
 });

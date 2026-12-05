@@ -30,13 +30,21 @@ test("tauri.conf.json enforces loopback-only CSP, identifier, icons, and valid f
   }
 });
 
-test("capabilities/default.json enables core and dialog permissions for main window", () => {
+test("capabilities/default.json enables core, dialog, process, and updater permissions for main window", () => {
   const cap = JSON.parse(
     fs.readFileSync(path.join(srcTauriDir, "capabilities", "default.json"), "utf8"),
   );
   assert.deepEqual(cap.windows, ["main"]);
   assert.ok(cap.permissions.includes("core:default"));
   assert.ok(cap.permissions.includes("dialog:default"));
+  assert.ok(cap.permissions.includes("process:default"));
+  assert.ok(cap.permissions.includes("updater:default"));
+
+  const conf = JSON.parse(fs.readFileSync(path.join(srcTauriDir, "tauri.conf.json"), "utf8"));
+  assert.ok(conf.plugins?.updater?.pubkey);
+  assert.deepEqual(conf.plugins?.updater?.endpoints, [
+    "https://github.com/jjho05/gaolda-ide/releases/latest/download/latest.json",
+  ]);
 });
 
 test("desktop package.json depends on @gaolda/app-ui and avoids racing parallel vite build", () => {

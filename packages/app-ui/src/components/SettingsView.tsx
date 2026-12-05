@@ -6,7 +6,7 @@ import type {
   StartupMode,
   ThemeId,
 } from "@gaolda/contracts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type {
   DaemonClient,
@@ -16,6 +16,12 @@ import type {
   Project,
   ResourceProfile,
 } from "../services/daemonClient.js";
+import {
+  type AppUpdateProgress,
+  type AvailableAppUpdate,
+  type DesktopUpdaterBridge,
+  defaultDesktopUpdaterBridge,
+} from "../services/updaterClient.js";
 import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
 import { ModelHubView } from "./ModelHubView.js";
 import { SpecGraphView } from "./SpecGraphView.js";
@@ -65,6 +71,7 @@ export interface SettingsViewProps {
   onSelectProfile: (profile: ResourceProfile) => Promise<void>;
   onRefreshHardware: () => Promise<void>;
   onOpenOnboarding?: () => void;
+  updaterBridge?: DesktopUpdaterBridge;
   messages: Messages;
 }
 
@@ -129,10 +136,110 @@ export function SettingsView({
   onSelectProfile,
   onRefreshHardware,
   onOpenOnboarding,
+  updaterBridge = defaultDesktopUpdaterBridge,
   messages,
 }: SettingsViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [updateState, setUpdateState] = useState<
+    "idle" | "checking" | "upToDate" | "available" | "installing" | "readyRestart" | "error"
+  >("idle");
+  const [availableUpdate, setAvailableUpdate] = useState<AvailableAppUpdate | null>(null);
+  const [updateProgressPercent, setUpdateProgressPercent] = useState<number | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const t = messages.settings;
+  const updaterSupported = updaterBridge.isSupported();
+
+  useEffect(() => {
+    if (!updaterSupported) {
+      setAppVersion(null);
+      return;
+    }
+    let cancelled = false;
+    void updaterBridge
+      .getVersion()
+      .then((version) => {
+        if (!cancelled) {
+          setAppVersion(version);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAppVersion(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [updaterBridge, updaterSupported]);
+
+  async function handleCheckForUpdates() {
+    if (!updaterSupported) return;
+    if (offlineMode) {
+      setUpdateState("error");
+      setUpdateError(t.general.updatesOfflineBlocked);
+      return;
+    }
+    setUpdateState("checking");
+    setUpdateError(null);
+    setUpdateProgressPercent(null);
+    try {
+      const next = await updaterBridge.checkForUpdate({ offlineMode });
+      if (next) {
+        setAvailableUpdate(next);
+        setUpdateState("available");
+      } else {
+        setAvailableUpdate(null);
+        setUpdateState("upToDate");
+      }
+    } catch (err) {
+      setUpdateState("error");
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleInstallUpdate() {
+    if (!updaterSupported || !availableUpdate) return;
+    if (offlineMode) {
+      setUpdateState("error");
+      setUpdateError(t.general.updatesOfflineBlocked);
+      return;
+    }
+    setUpdateState("installing");
+    setUpdateError(null);
+    setUpdateProgressPercent(0);
+    try {
+      await updaterBridge.installUpdate({
+        update: availableUpdate,
+        client,
+        offlineMode,
+        onProgress: (progress: AppUpdateProgress) => {
+          if (progress.event === "progress" && progress.percent !== null) {
+            setUpdateProgressPercent(progress.percent);
+          } else if (progress.event === "finished") {
+            setUpdateProgressPercent(100);
+          }
+        },
+      });
+      setAvailableUpdate(null);
+      setUpdateProgressPercent(100);
+      setUpdateState("readyRestart");
+    } catch (err) {
+      setUpdateState("error");
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRelaunchApp() {
+    if (!updaterSupported) return;
+    setUpdateError(null);
+    try {
+      await updaterBridge.relaunch();
+    } catch (err) {
+      setUpdateState("error");
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const editorCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
     { id: "general", label: t.categories.general },
@@ -259,6 +366,17 @@ export function SettingsView({
     t.general.themeLabel,
   );
   const showStartup = matchesQuery(searchQuery, "gaolda.startupMode", t.general.startupModeLabel);
+  const showUpdates = matchesQuery(
+    searchQuery,
+    "gaolda.updates",
+    "update",
+    "updates",
+    "actualizacion",
+    "actualizaciones",
+    "version",
+    t.general.updatesHeading,
+    t.general.updatesDesc,
+  );
   const showOffline = matchesQuery(
     searchQuery,
     "gaolda.offlineMode",
@@ -447,6 +565,118 @@ export function SettingsView({
                     <option value="ide">{t.general.startupIde}</option>
                     <option value="app">{t.general.startupApp}</option>
                   </select>
+                </div>
+              )}
+
+              {showUpdates && (
+                <div className="gaolda-setting-row" data-testid="settings-updates-row">
+                  <div className="gaolda-setting-meta">
+                    <span className="gaolda-setting-label">
+                      {t.general.updatesHeading}{" "}
+                      <span className="gaolda-setting-key">gaolda.updates</span>
+                    </span>
+                    <p className="gaolda-setting-desc">{t.general.updatesDesc}</p>
+                    <div className="gaolda-actions">
+                      {appVersion && (
+                        <span className="gaolda-badge" data-testid="settings-updates-version">
+                          {t.general.updatesVersionPrefix}: v{appVersion}
+                        </span>
+                      )}
+                      {!updaterSupported && (
+                        <span className="gaolda-badge" data-testid="settings-updates-unsupported">
+                          {t.general.updatesDesktopOnly}
+                        </span>
+                      )}
+                      {updaterSupported && offlineMode && (
+                        <span className="gaolda-badge" data-testid="settings-updates-offline-badge">
+                          {t.general.updatesOfflineBlocked}
+                        </span>
+                      )}
+                      {updateState === "upToDate" && (
+                        <span
+                          className="gaolda-badge gaolda-badge--ok"
+                          data-testid="settings-updates-uptodate"
+                        >
+                          {t.general.updatesUpToDate}
+                        </span>
+                      )}
+                      {updateState === "available" && availableUpdate && (
+                        <span
+                          className="gaolda-badge gaolda-badge--ok"
+                          data-testid="settings-updates-available"
+                        >
+                          {t.general.updatesAvailablePrefix}: v{availableUpdate.version}
+                        </span>
+                      )}
+                      {updateState === "readyRestart" && (
+                        <span
+                          className="gaolda-badge gaolda-badge--ok"
+                          data-testid="settings-updates-ready"
+                        >
+                          {t.general.updatesReadyRestart}
+                        </span>
+                      )}
+                    </div>
+                    {updateState === "error" && updateError && (
+                      <p
+                        className="gaolda-banner-error"
+                        role="alert"
+                        data-testid="settings-updates-error"
+                      >
+                        {updateError}
+                      </p>
+                    )}
+                  </div>
+                  <div className="gaolda-actions">
+                    {updaterSupported && updateState === "readyRestart" ? (
+                      <button
+                        type="button"
+                        className="gaolda-btn gaolda-btn--primary"
+                        data-testid="settings-updates-relaunch-btn"
+                        onClick={() => void handleRelaunchApp()}
+                      >
+                        {t.general.updatesRelaunchBtn}
+                      </button>
+                    ) : updaterSupported ? (
+                      <>
+                        {(updateState === "available" || updateState === "installing") &&
+                          availableUpdate && (
+                            <button
+                              type="button"
+                              className="gaolda-btn gaolda-btn--primary"
+                              data-testid="settings-updates-install-btn"
+                              disabled={offlineMode || updateState === "installing"}
+                              onClick={() => void handleInstallUpdate()}
+                            >
+                              {updateState === "installing"
+                                ? updateProgressPercent !== null
+                                  ? `${t.general.updatesInstallingBtn} (${updateProgressPercent}%)`
+                                  : t.general.updatesInstallingBtn
+                                : t.general.updatesInstallBtn}
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          className={
+                            updateState === "available" || updateState === "installing"
+                              ? "gaolda-btn"
+                              : "gaolda-btn gaolda-btn--primary"
+                          }
+                          data-testid="settings-updates-check-btn"
+                          disabled={
+                            offlineMode ||
+                            updateState === "checking" ||
+                            updateState === "installing"
+                          }
+                          onClick={() => void handleCheckForUpdates()}
+                        >
+                          {updateState === "checking"
+                            ? t.general.updatesCheckingBtn
+                            : t.general.updatesCheckBtn}
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
               )}
 

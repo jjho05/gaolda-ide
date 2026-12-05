@@ -34,5 +34,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZCODYzMUI4QjQxNzE1QkYKUldTL0ZSZTB1REdHYTd6dDRoNmw0Q015L0lUdWZFc0pwWG1YZytTUzZxTERIV2dBM0RPYk10TTYK",
+      "endpoints": ["https://github.com/jjho05/gaolda-ide/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

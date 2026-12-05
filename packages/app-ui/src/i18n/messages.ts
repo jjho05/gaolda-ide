@@ -151,6 +151,19 @@ export interface Messages {
       commonEditorHeading: string;
       commonEditorSubtitle: string;
       keybindingsShortcutLabel: string;
+      updatesHeading: string;
+      updatesDesc: string;
+      updatesVersionPrefix: string;
+      updatesCheckBtn: string;
+      updatesCheckingBtn: string;
+      updatesUpToDate: string;
+      updatesAvailablePrefix: string;
+      updatesInstallBtn: string;
+      updatesInstallingBtn: string;
+      updatesReadyRestart: string;
+      updatesRelaunchBtn: string;
+      updatesOfflineBlocked: string;
+      updatesDesktopOnly: string;
     };
     editor: {
       title: string;
@@ -799,6 +812,21 @@ export const MESSAGES: Record<Locale, Messages> = {
         commonEditorSubtitle:
           "Cada cambio se guarda atómicamente en settings.json preservando tus extensiones.",
         keybindingsShortcutLabel: "Atajos de teclado del editor (keybindings.json)",
+        updatesHeading: "Actualizaciones de Gaolda IDE",
+        updatesDesc:
+          "Busca versiones firmadas en GitHub Releases. Bloqueado automáticamente en Modo Offline.",
+        updatesVersionPrefix: "Versión actual",
+        updatesCheckBtn: "Buscar actualizaciones",
+        updatesCheckingBtn: "Buscando…",
+        updatesUpToDate: "Gaolda IDE ya está actualizado.",
+        updatesAvailablePrefix: "Nueva versión disponible",
+        updatesInstallBtn: "Descargar e instalar",
+        updatesInstallingBtn: "Instalando…",
+        updatesReadyRestart: "Actualización instalada. Reinicia para aplicar la nueva versión.",
+        updatesRelaunchBtn: "Reiniciar Gaolda IDE",
+        updatesOfflineBlocked: "Modo Offline activo: desactívalo para buscar actualizaciones.",
+        updatesDesktopOnly:
+          "Las actualizaciones automáticas solo están disponibles en la app de escritorio.",
       },
       editor: {
         title: "Editor de texto",
@@ -1475,6 +1503,20 @@ export const MESSAGES: Record<Locale, Messages> = {
         commonEditorSubtitle:
           "Every edit atomically updates settings.json while preserving extension settings.",
         keybindingsShortcutLabel: "Editor Keyboard Shortcuts (keybindings.json)",
+        updatesHeading: "Gaolda IDE Updates",
+        updatesDesc:
+          "Check signed releases on GitHub Releases. Automatically blocked when Offline Mode is active.",
+        updatesVersionPrefix: "Current version",
+        updatesCheckBtn: "Check for Updates",
+        updatesCheckingBtn: "Checking…",
+        updatesUpToDate: "Gaolda IDE is up to date.",
+        updatesAvailablePrefix: "Update available",
+        updatesInstallBtn: "Download & Install",
+        updatesInstallingBtn: "Installing…",
+        updatesReadyRestart: "Update installed. Restart Gaolda IDE to apply the new version.",
+        updatesRelaunchBtn: "Restart Gaolda IDE",
+        updatesOfflineBlocked: "Offline Mode active: disable Offline Mode to check for updates.",
+        updatesDesktopOnly: "Automatic updates are only available inside the desktop app.",
       },
       editor: {
         title: "Text Editor",

@@ -12,6 +12,7 @@ export const SUPPORTED_TARGETS = Object.freeze([
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-gnu",
   "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
 ]);
 
 export function detectHostTargetTriple(platform = process.platform, arch = process.arch) {
@@ -19,7 +20,7 @@ export function detectHostTargetTriple(platform = process.platform, arch = proce
     return arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin";
   }
   if (platform === "win32") {
-    return "x86_64-pc-windows-msvc";
+    return arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
   }
   return arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
 }

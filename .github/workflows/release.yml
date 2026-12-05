@@ -1,4 +1,4 @@
-name: Release Gaolda IDE (Milestone 4 Standalone Multi-OS Installers)
+name: Release Gaolda IDE (Standalone Multi-OS Installers & Auto-Update)
 
 on:
   push:
@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (e.g. v0.4.0)"
+        description: "Release tag (e.g. v0.2.0)"
         required: true
         type: string
+      publish_release:
+        description: "Publish release immediately (required for auto-updater latest.json)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -27,7 +32,7 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: node --test scripts/__tests__/audits.test.mjs
+      - run: node --test scripts/__tests__/audits.test.mjs scripts/__tests__/stress-and-packaging.test.mjs
       - run: pnpm audit:telemetry
       - run: pnpm audit:licenses
       - run: pnpm install --frozen-lockfile || pnpm install
@@ -55,9 +60,17 @@ jobs:
             platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             args: "--config src-tauri/tauri.standalone.conf.json"
+          - label: Linux ARM64 (.AppImage / .deb)
+            platform: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            args: "--config src-tauri/tauri.standalone.conf.json"
           - label: Windows x64 (.msi / .exe)
             platform: windows-latest
             target: x86_64-pc-windows-msvc
+            args: "--config src-tauri/tauri.standalone.conf.json"
+          - label: Windows ARM64 (.msi / .exe)
+            platform: windows-11-arm
+            target: aarch64-pc-windows-msvc
             args: "--config src-tauri/tauri.standalone.conf.json"
 
     steps:
@@ -93,7 +106,7 @@ jobs:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install Linux WebKitGTK / Tauri v2 build dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -107,26 +120,42 @@ jobs:
       - name: Stage standalone zero-Node sidecar & manifest
         run: pnpm run release:stage -- --target=${{ matrix.target }}
 
+      - name: Enable signed updater artifacts when signing key secret is configured
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            echo "TAURI_BUILD_ARGS=${{ matrix.args }} --config src-tauri/tauri.updater.conf.json" >> "$GITHUB_ENV"
+          else
+            echo "::notice::TAURI_SIGNING_PRIVATE_KEY secret not set; skipping .sig and latest.json updater artifact generation."
+            echo "TAURI_BUILD_ARGS=${{ matrix.args }}" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Tauri installers & upload to GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
           tagName: ${{ inputs.tag_name || github.ref_name }}
           releaseName: "Gaolda IDE ${{ inputs.tag_name || github.ref_name }}"
           releaseBody: |
-            ## Gaolda IDE — Standalone Multi-OS Release (Milestone 4)
+            ## Gaolda IDE — Standalone Multi-OS Release
 
             - **Dual Spec Graph**: Bidirectional `.gaolda/specs/*.md` Navigator + Executable DAG with cycle detection and Eco/Balanced/Performance worktree dispatch.
             - **Browser Preview On-Demand**: Zero bundled Chromium (0 MB RAM at rest), discovering system Chrome/Edge/Brave/Chromium over loopback CDP with fail-closed Offline Mode protection.
             - **8 GB Eco & 100% Offline Verified**: Passed automated telemetry, license, RAM budget, and offline rehearsal gates.
-            - **Native Desktop Installers**: `.dmg` (Apple Silicon & Intel), `.AppImage` / `.deb` (Linux x64), and `.msi` / `.exe` (Windows x64).
+            - **Native Desktop Installers**: `.dmg` (Apple Silicon & Intel), `.AppImage` / `.deb` (Linux x64 & ARM64), and `.msi` / `.exe` (Windows x64 & ARM64).
+            - **Auto-Updates**: Signed in-app updates via `tauri-plugin-updater` (disabled automatically in Offline Mode).
 
-            ### First-run notes (unsigned community builds)
+            ### First-run notes (unsigned OS binaries)
             - **macOS (`.dmg`)**: If Gatekeeper blocks launch, run `xattr -cr "/Applications/Gaolda IDE.app"` or right-click → **Open**.
             - **Linux (`.AppImage` / `.deb`)**: Run `chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage` or `sudo apt install ./gaolda-ide*.deb`.
             - **Windows (`.msi` / `.exe`)**: On SmartScreen, click **More info → Run anyway**.
-          releaseDraft: true
-          prerelease: true
-          args: ${{ matrix.args }}
+          releaseDraft: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release }}
+          prerelease: ${{ contains(inputs.tag_name || github.ref_name, '-') }}
+          includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          args: ${{ env.TAURI_BUILD_ARGS }}

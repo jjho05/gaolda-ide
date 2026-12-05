@@ -1015,7 +1015,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-ubuntu-vulkan-x64.tar.gz`,
             downloadUrl: `${base}/llama-${ver}-bin-ubuntu-vulkan-x64.tar.gz`,
-            recommended: hostPlatform === "linux" && hw.gpuBackend === "vulkan",
+            recommended:
+              hostPlatform === "linux" && hostArch === "x64" && hw.gpuBackend === "vulkan",
             notes: "Official ggml-org llama.cpp Linux build with Vulkan GPU support.",
           },
           {
@@ -1027,8 +1028,35 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-ubuntu-x64.tar.gz`,
             downloadUrl: `${base}/llama-${ver}-bin-ubuntu-x64.tar.gz`,
-            recommended: hostPlatform === "linux" && hw.gpuBackend !== "vulkan",
+            recommended:
+              hostPlatform === "linux" && hostArch === "x64" && hw.gpuBackend !== "vulkan",
             notes: "Official ggml-org llama.cpp Linux CPU build (zero GPU driver deps).",
+          },
+          {
+            id: "llama-linux-arm64-vulkan",
+            label: "Linux ARM64 (Vulkan GPU)",
+            platform: "linux",
+            arch: "arm64",
+            backend: "vulkan",
+            version: ver,
+            fileName: `llama-${ver}-bin-ubuntu-vulkan-arm64.tar.gz`,
+            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-vulkan-arm64.tar.gz`,
+            recommended:
+              hostPlatform === "linux" && hostArch === "arm64" && hw.gpuBackend === "vulkan",
+            notes: "Official ggml-org llama.cpp Linux ARM64 build with Vulkan GPU support.",
+          },
+          {
+            id: "llama-linux-arm64-cpu",
+            label: "Linux ARM64 (CPU)",
+            platform: "linux",
+            arch: "arm64",
+            backend: "cpu",
+            version: ver,
+            fileName: `llama-${ver}-bin-ubuntu-arm64.tar.gz`,
+            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-arm64.tar.gz`,
+            recommended:
+              hostPlatform === "linux" && hostArch === "arm64" && hw.gpuBackend !== "vulkan",
+            notes: "Official ggml-org llama.cpp Linux ARM64 CPU build.",
           },
           {
             id: "llama-win32-x64-cuda",
@@ -1039,7 +1067,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-win-cuda-12.4-x64.zip`,
             downloadUrl: `${base}/llama-${ver}-bin-win-cuda-12.4-x64.zip`,
-            recommended: hostPlatform === "win32" && hw.gpuBackend === "cuda",
+            recommended: hostPlatform === "win32" && hostArch === "x64" && hw.gpuBackend === "cuda",
             notes: "Official ggml-org llama.cpp Windows build with CUDA 12.4 acceleration.",
           },
           {
@@ -1051,7 +1079,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-win-vulkan-x64.zip`,
             downloadUrl: `${base}/llama-${ver}-bin-win-vulkan-x64.zip`,
-            recommended: hostPlatform === "win32" && hw.gpuBackend === "vulkan",
+            recommended:
+              hostPlatform === "win32" && hostArch === "x64" && hw.gpuBackend === "vulkan",
             notes: "Official ggml-org llama.cpp Windows build with Vulkan GPU acceleration.",
           },
           {
@@ -1064,8 +1093,40 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             fileName: `llama-${ver}-bin-win-cpu-x64.zip`,
             downloadUrl: `${base}/llama-${ver}-bin-win-cpu-x64.zip`,
             recommended:
-              hostPlatform === "win32" && hw.gpuBackend !== "cuda" && hw.gpuBackend !== "vulkan",
+              hostPlatform === "win32" &&
+              hostArch === "x64" &&
+              hw.gpuBackend !== "cuda" &&
+              hw.gpuBackend !== "vulkan",
             notes: "Official ggml-org llama.cpp Windows CPU build.",
+          },
+          {
+            id: "llama-win32-arm64-vulkan",
+            label: "Windows ARM64 (Snapdragon / Vulkan GPU)",
+            platform: "win32",
+            arch: "arm64",
+            backend: "vulkan",
+            version: ver,
+            fileName: `llama-${ver}-bin-win-vulkan-arm64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-win-vulkan-arm64.zip`,
+            recommended:
+              hostPlatform === "win32" && hostArch === "arm64" && hw.gpuBackend === "vulkan",
+            notes: "Official ggml-org llama.cpp Windows ARM64 build with Vulkan acceleration.",
+          },
+          {
+            id: "llama-win32-arm64-cpu",
+            label: "Windows ARM64 (Snapdragon CPU)",
+            platform: "win32",
+            arch: "arm64",
+            backend: "cpu",
+            version: ver,
+            fileName: `llama-${ver}-bin-win-cpu-arm64.zip`,
+            downloadUrl: `${base}/llama-${ver}-bin-win-cpu-arm64.zip`,
+            recommended:
+              hostPlatform === "win32" &&
+              hostArch === "arm64" &&
+              hw.gpuBackend !== "cuda" &&
+              hw.gpuBackend !== "vulkan",
+            notes: "Official ggml-org llama.cpp Windows ARM64 CPU build.",
           },
         ];
 

@@ -15,15 +15,25 @@ describe("Milestone 4 standalone packaging & 8 GB Eco stress scripts", () => {
     assert.equal(detectHostTargetTriple("darwin", "arm64"), "aarch64-apple-darwin");
     assert.equal(detectHostTargetTriple("darwin", "x64"), "x86_64-apple-darwin");
     assert.equal(detectHostTargetTriple("linux", "x64"), "x86_64-unknown-linux-gnu");
+    assert.equal(detectHostTargetTriple("linux", "arm64"), "aarch64-unknown-linux-gnu");
     assert.equal(detectHostTargetTriple("win32", "x64"), "x86_64-pc-windows-msvc");
+    assert.equal(detectHostTargetTriple("win32", "arm64"), "aarch64-pc-windows-msvc");
 
     assert.equal(
       resolveSidecarFilename("aarch64-apple-darwin"),
       "gaolda-node-aarch64-apple-darwin",
     );
     assert.equal(
+      resolveSidecarFilename("aarch64-unknown-linux-gnu"),
+      "gaolda-node-aarch64-unknown-linux-gnu",
+    );
+    assert.equal(
       resolveSidecarFilename("x86_64-pc-windows-msvc"),
       "gaolda-node-x86_64-pc-windows-msvc.exe",
+    );
+    assert.equal(
+      resolveSidecarFilename("aarch64-pc-windows-msvc"),
+      "gaolda-node-aarch64-pc-windows-msvc.exe",
     );
   });
 

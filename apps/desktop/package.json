@@ -12,7 +12,9 @@
     "test:rust": "cd src-tauri && cargo check && cargo test"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.5.0"
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1"
   },
   "devDependencies": {
     "@gaolda/app-ui": "workspace:*",
