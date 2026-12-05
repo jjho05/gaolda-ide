@@ -687,4 +687,71 @@ describe("daemonClient", () => {
       vi.useRealTimers();
     }
   });
+
+  it("coalesces concurrent RPC connection-refresh retries into a single get_daemon_connection invoke", async () => {
+    const staleToken = "d".repeat(64);
+    const freshToken = "e".repeat(64);
+    let invokeCount = 0;
+
+    const invokeImpl = vi.fn(async () => {
+      invokeCount += 1;
+      await Promise.resolve();
+      if (invokeCount === 1) {
+        return { pid: 11, host: "127.0.0.1", port: 49701, token: staleToken };
+      }
+      return { pid: 22, host: "127.0.0.1", port: 49702, token: freshToken };
+    });
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes(":49701")) {
+        throw new Error("ECONNREFUSED stale port");
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+      return jsonRpcOkResponse(body.id, { ok: true, method: body.method });
+    });
+
+    const client = createDaemonClient({ invokeImpl, fetchImpl, enablePolling: false });
+    await expect(client.call("daemon.status")).resolves.toEqual({
+      ok: true,
+      method: "daemon.status",
+    });
+    expect(invokeCount).toBe(2);
+
+    // Next burst fails on stale port? Reset with another stale -> fresh transition under 5 concurrent calls
+    invokeCount = 10;
+    const stale2 = "f".repeat(64);
+    const fresh2 = "0".repeat(64);
+    const invokeImpl2 = vi.fn(async () => {
+      invokeCount += 1;
+      await new Promise((r) => setTimeout(r, 10));
+      if (invokeCount === 11) {
+        return { pid: 33, host: "127.0.0.1", port: 49703, token: stale2 };
+      }
+      return { pid: 44, host: "127.0.0.1", port: 49704, token: fresh2 };
+    });
+    const fetchImpl2 = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes(":49703")) {
+        throw new Error("ECONNREFUSED stale2");
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as { id: number; method: string };
+      return jsonRpcOkResponse(body.id, { ok: true, method: body.method });
+    });
+
+    const client2 = createDaemonClient({
+      invokeImpl: invokeImpl2,
+      fetchImpl: fetchImpl2,
+      enablePolling: false,
+    });
+    const results = await Promise.all([
+      client2.call("daemon.status"),
+      client2.call("hardware.snapshot"),
+      client2.call("projects.list"),
+      client2.call("settings.get"),
+      client2.call("ide.status"),
+    ]);
+    expect(results).toHaveLength(5);
+    // 1 initial invoke + ONLY 1 coalesced refresh invoke (not 5!)
+    expect(invokeImpl2).toHaveBeenCalledTimes(2);
+  });
 });

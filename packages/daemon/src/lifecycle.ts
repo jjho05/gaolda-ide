@@ -11,7 +11,7 @@ import {
   getDefaultRunDir,
 } from "./server.js";
 
-const DEFAULT_ENSURE_TIMEOUT_MS = 3000;
+const DEFAULT_ENSURE_TIMEOUT_MS = 12_000;
 const DEFAULT_POLL_INTERVAL_MS = 40;
 const DEFAULT_STOP_TIMEOUT_MS = 2500;
 
@@ -185,6 +185,12 @@ export async function ensureDaemonRunning(
         );
       }
       await delay(pollIntervalMs);
+    }
+
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // ignore if child already exited
     }
 
     throw new Error(

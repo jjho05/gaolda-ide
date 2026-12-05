@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Gaolda IDE accesses local repositories and files you open inside your Documents folder.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Gaolda IDE accesses local repositories and files you open on your Desktop.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Gaolda IDE accesses local models (.gguf) and packages you import from Downloads.</string>
+</dict>
+</plist>

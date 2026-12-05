@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tauri_plugin_dialog::DialogExt;
 
 const DAEMON_DISCOVERY_FILE: &str = "daemon.json";
-const DAEMON_POLL_TIMEOUT_MS: u64 = 3_000;
+const DAEMON_POLL_TIMEOUT_MS: u64 = 15_000;
 const DAEMON_POLL_INTERVAL_MS: u64 = 50;
 const RPC_CONNECT_TIMEOUT_SECS: u64 = 3;
 const RPC_ENSURE_TIMEOUT_SECS: u64 = 35;
@@ -229,12 +229,15 @@ pub fn is_pid_alive(pid: u32) -> bool {
 
 #[cfg(windows)]
 pub fn is_pid_alive(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if pid == 0 {
         return false;
     }
     let filter = format!("PID eq {pid}");
     match Command::new("tasklist")
         .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -467,6 +470,30 @@ fn reap_child_in_background(maybe_child: Option<std::process::Child>) {
     }
 }
 
+fn terminate_and_reap_child(maybe_child: Option<std::process::Child>) {
+    if let Some(mut child) = maybe_child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn read_daemon_stderr_tail(run_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(run_dir.join("daemon.stderr.log")).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut tail = trimmed.to_string();
+    if tail.len() > 400 {
+        let mut start = tail.len() - 400;
+        while !tail.is_char_boundary(start) {
+            start += 1;
+        }
+        tail = tail[start..].to_string();
+    }
+    Some(tail)
+}
+
 fn daemon_ensure_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -474,6 +501,21 @@ fn daemon_ensure_lock() -> &'static Mutex<()> {
 
 pub fn ensure_daemon_connection_with<F>(
     run_dir: &Path,
+    spawn_fn: F,
+) -> Result<DaemonConnection, String>
+where
+    F: FnOnce(&Path) -> Result<Option<std::process::Child>, String>,
+{
+    ensure_daemon_connection_with_timeout(
+        run_dir,
+        Duration::from_millis(DAEMON_POLL_TIMEOUT_MS),
+        spawn_fn,
+    )
+}
+
+pub fn ensure_daemon_connection_with_timeout<F>(
+    run_dir: &Path,
+    timeout: Duration,
     spawn_fn: F,
 ) -> Result<DaemonConnection, String>
 where
@@ -492,7 +534,7 @@ where
 
     let mut maybe_child = spawn_fn(run_dir)?;
 
-    let deadline = Instant::now() + Duration::from_millis(DAEMON_POLL_TIMEOUT_MS);
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(conn) = read_valid_discovery_in(run_dir) {
             reap_child_in_background(maybe_child.take());
@@ -505,24 +547,35 @@ where
                     if let Some(conn) = read_valid_discovery_in(run_dir) {
                         return Ok(conn);
                     }
+                    let stderr_note = read_daemon_stderr_tail(run_dir)
+                        .map(|s| format!(" — stderr: {s}"))
+                        .unwrap_or_default();
                     return Err(format!(
-                        "gaolda-daemon exited before publishing daemon.json (status: {status})"
+                        "gaolda-daemon exited before publishing daemon.json (status: {status}){stderr_note}"
                     ));
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    reap_child_in_background(maybe_child.take());
+                    terminate_and_reap_child(maybe_child.take());
                     return Err(format!("Failed polling gaolda-daemon process: {err}"));
                 }
             }
         }
 
         if Instant::now() >= deadline {
-            reap_child_in_background(maybe_child.take());
+            if let Some(conn) = read_valid_discovery_in(run_dir) {
+                reap_child_in_background(maybe_child.take());
+                return Ok(conn);
+            }
+            // Terminate stalled/slow startup child before releasing the lock so subsequent retries never accumulate duplicate daemons.
+            terminate_and_reap_child(maybe_child.take());
+            let stderr_note = read_daemon_stderr_tail(run_dir)
+                .map(|s| format!(" (stderr: {s})"))
+                .unwrap_or_default();
             return Err(format!(
-                "Timed out waiting for gaolda-daemon discovery in {} after {}ms",
+                "Timed out waiting for gaolda-daemon discovery in {} after {}ms{stderr_note}",
                 run_dir.display(),
-                DAEMON_POLL_TIMEOUT_MS
+                timeout.as_millis()
             ));
         }
 
@@ -533,11 +586,18 @@ where
 pub fn ensure_daemon_connection_in(run_dir: &Path) -> Result<DaemonConnection, String> {
     ensure_daemon_connection_with(run_dir, |dir| {
         let (program, args) = resolve_daemon_command(dir);
+        let stderr_stdio = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(dir.join("daemon.stderr.log"))
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
         let mut cmd = Command::new(&program);
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(stderr_stdio);
 
         #[cfg(unix)]
         {
@@ -907,6 +967,7 @@ pub async fn hibernate_ide_host() -> Result<serde_json::Value, String> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::sync::Arc;
     use std::thread;
 
     #[test]
@@ -1439,6 +1500,39 @@ mod tests {
             conn.pid
         );
         assert!(discovery_after_exit.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kills_spawned_child_on_timeout_without_leaking_orphan() {
+        let dir = std::env::temp_dir().join(format!("gaolda-tauri-timeout-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp timeout dir");
+
+        let spawned_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let pid_capture = Arc::clone(&spawned_pid);
+
+        let err = ensure_daemon_connection_with_timeout(&dir, Duration::from_millis(200), |_| {
+            let child = Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to spawn sleep helper: {e}"))?;
+            pid_capture.store(child.id(), std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(child))
+        })
+        .expect_err("hanging daemon child must time out");
+
+        assert!(err.contains("Timed out waiting for gaolda-daemon discovery"));
+        let pid = spawned_pid.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(pid > 0);
+        assert!(
+            !is_pid_alive(pid),
+            "Timed-out child PID {pid} must be terminated and reaped, not leaked"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -374,6 +374,8 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   );
 
   let cachedConnPromise: Promise<DaemonConnection> | null = null;
+  let activeConn: DaemonConnection | null = null;
+  let activeRefreshPromise: Promise<DaemonConnection> | null = null;
   let nextId = 1;
   const listeners = new Set<(event: DaemonEvent) => void>();
   let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -392,15 +394,49 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   let latestModelMutationSeq = 0;
 
   async function resolveConnection(forceRefresh = false): Promise<DaemonConnection> {
-    if (forceRefresh || !cachedConnPromise) {
-      cachedConnPromise = invokeImpl("get_daemon_connection").then(validateDaemonConnection);
-    }
-    try {
-      return await cachedConnPromise;
-    } catch (err) {
+    if (forceRefresh) {
+      if (activeRefreshPromise) {
+        return activeRefreshPromise;
+      }
       cachedConnPromise = null;
-      throw err;
     }
+    if (!cachedConnPromise) {
+      const pending = invokeImpl("get_daemon_connection")
+        .then(validateDaemonConnection)
+        .then((conn) => {
+          activeConn = conn;
+          return conn;
+        });
+      cachedConnPromise = pending;
+      if (forceRefresh) {
+        activeRefreshPromise = pending;
+      }
+      try {
+        return await pending;
+      } catch (err) {
+        if (cachedConnPromise === pending) {
+          cachedConnPromise = null;
+        }
+        throw err;
+      } finally {
+        if (activeRefreshPromise === pending) {
+          activeRefreshPromise = null;
+        }
+      }
+    }
+    return cachedConnPromise;
+  }
+
+  async function refreshConnectionAfterFailure(
+    failedConn: DaemonConnection,
+  ): Promise<DaemonConnection> {
+    if (
+      activeConn &&
+      (activeConn.port !== failedConn.port || activeConn.token !== failedConn.token)
+    ) {
+      return activeConn;
+    }
+    return resolveConnection(true);
   }
 
   function emitEvent(event: DaemonEvent): void {
@@ -695,9 +731,8 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     try {
       response = await postRpc(conn, method, params);
     } catch (err) {
-      // Daemon may have restarted on a new ephemeral port; refresh discovery once
-      cachedConnPromise = null;
-      conn = await resolveConnection(true);
+      // Daemon may have restarted on a new ephemeral port; coalesce concurrent refreshes once
+      conn = await refreshConnectionAfterFailure(conn);
       try {
         response = await postRpc(conn, method, params);
       } catch (retryErr) {

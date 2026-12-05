@@ -97,6 +97,29 @@ export function checkSelfContainedNodeBinary(nodeBinaryPath, targetTriple) {
 }
 
 /**
+ * Removes symlinks (.bin shims) and non-runtime build caches (.turbo) from staged dependencies
+ * so Tauri's resource copier and macOS codesign handle the bundle cleanly across all OSes.
+ *
+ * @param {string} rootDir
+ */
+function stripNonRuntimeArtifacts(rootDir) {
+  if (!fs.existsSync(rootDir)) return;
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const fullPath = path.join(rootDir, entry.name);
+    if (entry.name === ".bin" || entry.name === ".turbo") {
+      fs.rmSync(fullPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      continue;
+    }
+    const stat = fs.lstatSync(fullPath);
+    if (stat.isSymbolicLink()) {
+      fs.rmSync(fullPath, { force: true });
+    } else if (stat.isDirectory()) {
+      stripNonRuntimeArtifacts(fullPath);
+    }
+  }
+}
+
+/**
  * Validates and stages the Milestone 4 standalone zero-Node bundle inputs for a target triple.
  *
  * @param {{
@@ -195,15 +218,25 @@ export function prepareStandaloneBundle(options = {}) {
       }
     }
 
-    // Deploy production node_modules alongside bundled daemon when staging a real workspace
+    // Deploy production node_modules alongside bundled daemon when staging a real workspace.
+    // Force hoisted linker so Tauri resource bundler copies real directories instead of .pnpm symlinks.
     if (hasWorkspace) {
       const daemonBundleDir = path.join(resourcesDir, "daemon");
       fs.rmSync(daemonBundleDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       execFileSync(
         process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-        ["--filter", "@gaolda/daemon", "deploy", "--prod", "--legacy", daemonBundleDir],
+        [
+          "--filter",
+          "@gaolda/daemon",
+          "deploy",
+          "--prod",
+          "--legacy",
+          "--config.node-linker=hoisted",
+          daemonBundleDir,
+        ],
         { cwd: repoRoot, stdio: "inherit" },
       );
+      stripNonRuntimeArtifacts(daemonBundleDir);
     }
 
     fs.writeFileSync(manifestDestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
