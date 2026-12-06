@@ -243,40 +243,55 @@ function buildEmbedBootstrapScript(themeId: string): string {
       };
       window.addEventListener("keydown", function(ev) {
         var mod = ev.metaKey || ev.ctrlKey;
-        if (!mod || ev.altKey) return;
+        if (!mod) return;
         var k = (ev.key || "").toLowerCase();
-        if ((!ev.shiftKey && k === ",") || (ev.shiftKey && k === "j")) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendShortcut("toggle-settings");
-        } else if (!ev.shiftKey && k === "o") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendShortcut("open-folder");
-        } else if (!ev.shiftKey && k === "e") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendShortcut("toggle-mode");
-        } else if (!ev.shiftKey && k === "b") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendShortcut("toggle-sidebar");
-        } else if (!ev.shiftKey && k === "l") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendShortcut("toggle-agent-panel");
-        } else if (!ev.shiftKey && k === "k") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendShortcut("cursor-inline");
-        } else if (!ev.shiftKey && k === "i") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendShortcut("cursor-composer");
-        } else if (ev.shiftKey && k === "p") {
+        var code = ev.code || "";
+        if (!ev.altKey && ev.shiftKey && k === "p") {
           ev.preventDefault();
           ev.stopPropagation();
           sendShortcut("command-palette");
+        } else if (!ev.altKey && ((!ev.shiftKey && k === ",") || (ev.shiftKey && k === "j"))) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendShortcut("toggle-settings");
+        } else if (!ev.altKey && !ev.shiftKey && k === "o") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendShortcut("open-folder");
+        } else if (ev.altKey && !ev.shiftKey) {
+          if (k === "1" || code === "Digit1") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("mode-ide");
+          } else if (k === "2" || code === "Digit2") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("mode-ide-only");
+          } else if (k === "3" || code === "Digit3") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("mode-agents");
+          } else if (k === "b" || code === "KeyB") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("toggle-sidebar");
+          } else if (k === "l" || code === "KeyL") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("toggle-agent-panel");
+          } else if (k === "k" || code === "KeyK") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("cursor-inline");
+          } else if (k === "i" || code === "KeyI") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("cursor-composer");
+          } else if (k === "j" || code === "KeyJ") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("terminal-deck");
+          }
         }
       }, true);
     }

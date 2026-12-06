@@ -21,9 +21,25 @@ export type ThemeId = z.infer<typeof ThemeSchema>;
 
 /**
  * Preferred launch surface when opening Gaolda Desktop.
+ * - `"ide"`: IDE + Agents split workbench
+ * - `"ide-only"`: Pure IDE without right Agent Dock
+ * - `"app"`: Full-bleed Agents workspace
+ * - `"remember"`: Restore the last workbench mode used
  */
-export const StartupModeSchema = z.enum(["ide", "app"]);
+export const StartupModeSchema = z.enum(["ide", "ide-only", "app", "remember"]);
 export type StartupMode = z.infer<typeof StartupModeSchema>;
+
+/**
+ * Concrete 3-way workbench layout mode.
+ */
+export const WorkbenchModeSchema = z.enum(["ide", "ide-only", "app"]);
+export type WorkbenchModeId = z.infer<typeof WorkbenchModeSchema>;
+
+/**
+ * Side dock tab identifiers shared between IDE and Agents layouts.
+ */
+export const DockTabSchema = z.enum(["agents", "terminals", "preview", "specs", "worktrees"]);
+export type DockTabId = z.infer<typeof DockTabSchema>;
 
 /**
  * Persisted global UI preferences shared between desktop shell, daemon, and IDE host.
@@ -36,6 +52,11 @@ export const UiPreferencesSchema = z.object({
   onboardingCompleted: z.boolean().default(false),
   lastActiveProjectId: z.string().nullable().optional(),
   workspaceClosed: z.boolean().optional(),
+  lastWorkbenchMode: WorkbenchModeSchema.optional(),
+  agentPanelOpen: z.boolean().optional(),
+  dockTab: DockTabSchema.optional(),
+  dockWidth: z.number().int().min(280).max(680).optional(),
+  sidebarVisible: z.boolean().optional(),
 });
 export type UiPreferences = z.infer<typeof UiPreferencesSchema>;
 

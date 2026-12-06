@@ -4,6 +4,7 @@ export interface Messages {
   topbar: {
     modeTablistLabel: string;
     ideTab: string;
+    ideOnlyTab: string;
     agentsTab: string;
     activeRepositoryLabel: string;
     noRepositoryOption: string;
@@ -11,15 +12,56 @@ export interface Messages {
     closeFolderOption: string;
     toggleSidebar: string;
     toggleAgentPanel: string;
+    commandPalette: string;
+    apiKeysTooltip: string;
+    clearSavedChats: string;
     openSettings: string;
     openSettingsTooltip: string;
   };
   activityBar: {
     navLabel: string;
     ideExplorer: string;
+    ideOnlyExplorer: string;
     agentsChat: string;
     telemetryShield: string;
     settings: string;
+  };
+  commandPalette: {
+    dialogLabel: string;
+    placeholder: string;
+    noResults: string;
+    closeBtn: string;
+    categories: {
+      modes: string;
+      workspace: string;
+      panels: string;
+      ai: string;
+      appearance: string;
+      system: string;
+    };
+    actions: {
+      modeIde: string;
+      modeIdeOnly: string;
+      modeAgents: string;
+      openFolder: string;
+      closeFolder: string;
+      switchProjectPrefix: string;
+      toggleSidebar: string;
+      toggleDock: string;
+      openTerminals: string;
+      openPreview: string;
+      openSpecs: string;
+      openWorktrees: string;
+      openInlineEdit: string;
+      openComposer: string;
+      openModels: string;
+      toggleTheme: string;
+      toggleOffline: string;
+      hibernateIde: string;
+      hibernateAgents: string;
+      openSettings: string;
+      openOnboarding: string;
+    };
   };
   statusBar: {
     regionLabel: string;
@@ -73,6 +115,7 @@ export interface Messages {
     retryBoot: string;
     agentDockLabel: string;
     agentDockTitle: string;
+    terminalsDockTitle: string;
     expandAgents: string;
     closeAgentDock: string;
   };
@@ -118,6 +161,10 @@ export interface Messages {
     searchNoResults: string;
     syncedBadge: string;
     groups: {
+      essentials: string;
+      advanced: string;
+      showAdvanced: string;
+      hideAdvanced: string;
       editorWorkbench: string;
       gaoldaAi: string;
     };
@@ -148,7 +195,9 @@ export interface Messages {
       startupModeLabel: string;
       startupModeDesc: string;
       startupIde: string;
+      startupIdeOnly: string;
       startupApp: string;
+      startupRemember: string;
       commonEditorHeading: string;
       commonEditorSubtitle: string;
       keybindingsShortcutLabel: string;
@@ -229,6 +278,19 @@ export interface Messages {
         discover: string;
         external: string;
         cloud: string;
+      };
+      quickSetup: {
+        title: string;
+        desc: string;
+        recommendedBadge: string;
+        installBtn: string;
+        installingRuntime: string;
+        downloadingModel: string;
+        loadingModel: string;
+        readyNotice: string;
+        cancelBtn: string;
+        cloudBtn: string;
+        offlineHint: string;
       };
       runtime: {
         heading: string;
@@ -580,7 +642,21 @@ export interface Messages {
     lightTheme: string;
     startupModeLabel: string;
     startupIde: string;
+    startupIdeOnly: string;
     startupAgents: string;
+    startupRemember: string;
+    zeroConfigTitle: string;
+    zeroConfigSubtitle: string;
+    zeroConfigRecommendedBadge: string;
+    zeroConfigInstallBtn: string;
+    zeroConfigInstallingRuntime: string;
+    zeroConfigDownloadingModel: string;
+    zeroConfigLoadingModel: string;
+    zeroConfigReadyNotice: string;
+    zeroConfigCancelBtn: string;
+    zeroConfigCloudBtn: string;
+    zeroConfigEditorOnlyBtn: string;
+    zeroConfigOfflineHint: string;
     importTitle: string;
     importSubtitle: string;
     scanningEditors: string;
@@ -671,23 +747,65 @@ export const MESSAGES: Record<Locale, Messages> = {
   es: {
     topbar: {
       modeTablistLabel: "Modo de trabajo",
-      ideTab: "IDE",
+      ideTab: "IDE + Agents",
+      ideOnlyTab: "Solo IDE",
       agentsTab: "Agents",
       activeRepositoryLabel: "Repositorio activo",
       noRepositoryOption: "Sin repositorio",
       closeFolder: "Cerrar carpeta",
       closeFolderOption: "Cerrar carpeta (Inicio)",
       toggleSidebar: "Alternar barra lateral",
-      toggleAgentPanel: "Alternar panel de agentes",
+      toggleAgentPanel: "Alternar panel lateral",
+      commandPalette: "Paleta de comandos",
+      apiKeysTooltip: "Claves API y Modelos",
+      clearSavedChats: "Limpiar chats guardados",
       openSettings: "Abrir ajustes unificados",
       openSettingsTooltip: "Ajustes unificados (⌘,)",
     },
     activityBar: {
       navLabel: "Barra de actividad",
-      ideExplorer: "Explorador IDE (⌘E)",
-      agentsChat: "Modo Agents (⌘E)",
+      ideExplorer: "IDE + Agents (⌘⌥1)",
+      ideOnlyExplorer: "Solo IDE (⌘⌥2)",
+      agentsChat: "Modo Agents (⌘⌥3)",
       telemetryShield: "0 Telemetría y Privacidad",
       settings: "Ajustes unificados (⌘,)",
+    },
+    commandPalette: {
+      dialogLabel: "Paleta de comandos de Gaolda",
+      placeholder: "Escribe un comando o cambia de modo, proyecto o panel…",
+      noResults: "No se encontraron comandos coincidentes.",
+      closeBtn: "Cerrar",
+      categories: {
+        modes: "Modos de trabajo",
+        workspace: "Espacio de trabajo",
+        panels: "Paneles y herramientas",
+        ai: "IA y Modelos",
+        appearance: "Apariencia y privacidad",
+        system: "Sistema",
+      },
+      actions: {
+        modeIde: "Cambiar a IDE + Agents",
+        modeIdeOnly: "Cambiar a Solo IDE (sin panel de IA)",
+        modeAgents: "Cambiar a Modo Agents",
+        openFolder: "Abrir carpeta o repositorio…",
+        closeFolder: "Cerrar carpeta actual",
+        switchProjectPrefix: "Cambiar a proyecto:",
+        toggleSidebar: "Alternar barra lateral / modo enfoque",
+        toggleDock: "Alternar panel lateral (Agents / Herramientas)",
+        openTerminals: "Abrir Terminales y CLIs paralelos",
+        openPreview: "Abrir Vista previa Web",
+        openSpecs: "Abrir Spec Graph (DAG)",
+        openWorktrees: "Abrir Worktrees y flota de agentes",
+        openInlineEdit: "Edición Inline con IA",
+        openComposer: "Composer @context multi-archivo",
+        openModels: "Abrir Model Hub y proveedores",
+        toggleTheme: "Alternar tema Oscuro / Claro",
+        toggleOffline: "Alternar Modo Offline estricto",
+        hibernateIde: "Hibernar editor IDE (liberar RAM)",
+        hibernateAgents: "Hibernar host de Agents (liberar RAM)",
+        openSettings: "Abrir Ajustes unificados",
+        openOnboarding: "Abrir asistente de bienvenida e importación",
+      },
     },
     statusBar: {
       regionLabel: "Barra de estado",
@@ -741,6 +859,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       retryBoot: "Reintentar inicio",
       agentDockLabel: "Panel lateral de Gaolda Agents",
       agentDockTitle: "Agents",
+      terminalsDockTitle: "Terminales / CLIs",
       expandAgents: "Abrir Agents a pantalla completa",
       closeAgentDock: "Ocultar panel de agentes",
     },
@@ -792,6 +911,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       searchNoResults: "Ningún ajuste coincide con la búsqueda actual.",
       syncedBadge: "Sincronizado con settings.json",
       groups: {
+        essentials: "Esenciales",
+        advanced: "Avanzado",
+        showAdvanced: "Mostrar opciones avanzadas",
+        hideAdvanced: "Ocultar opciones avanzadas",
         editorWorkbench: "Editor y Workbench",
         gaoldaAi: "Gaolda IA y Modelos",
       },
@@ -823,8 +946,10 @@ export const MESSAGES: Record<Locale, Messages> = {
         themeLight: "Gaolda Light",
         startupModeLabel: "Modo inicial",
         startupModeDesc: "Superficie predeterminada al iniciar Gaolda IDE.",
-        startupIde: "IDE",
+        startupIde: "IDE + Agents",
+        startupIdeOnly: "Solo IDE (sin IA)",
         startupApp: "Agents",
+        startupRemember: "Recordar última vista",
         commonEditorHeading: "Editor de texto y archivos (settings.json)",
         commonEditorSubtitle:
           "Cada cambio se guarda atómicamente en settings.json preservando tus extensiones.",
@@ -913,6 +1038,19 @@ export const MESSAGES: Record<Locale, Messages> = {
           discover: "Descubrir (Catálogo y HF)",
           external: "Ollama / LM Studio",
           cloud: "APIs Cloud y Caché",
+        },
+        quickSetup: {
+          title: "Configuración 1-Clic de IA Local (sin Ollama)",
+          desc: "Gaolda incluye soporte nativo para llama-server: instala el motor y el modelo recomendado para tu RAM en un solo clic.",
+          recommendedBadge: "Recomendado para tu equipo",
+          installBtn: "Instalar IA local recomendada",
+          installingRuntime: "Instalando motor llama-server verificado…",
+          downloadingModel: "Descargando modelo GGUF verificado…",
+          loadingModel: "Cargando modelo en RAM…",
+          readyNotice: "¡IA local lista y activa!",
+          cancelBtn: "Cancelar",
+          cloudBtn: "Usar API Key (Cloud)",
+          offlineHint: "Modo Offline activo: importa el binario y un .gguf desde USB abajo.",
         },
         runtime: {
           heading: "Runtime local llama-server",
@@ -1284,7 +1422,23 @@ export const MESSAGES: Record<Locale, Messages> = {
       lightTheme: "Gaolda Light",
       startupModeLabel: "Vista al iniciar",
       startupIde: "IDE + Agents",
-      startupAgents: "Agents primero",
+      startupIdeOnly: "Solo IDE",
+      startupAgents: "Agents",
+      startupRemember: "Recordar última",
+      zeroConfigTitle: "¿Sin Ollama ni API Key todavía? Empezar en 1 clic",
+      zeroConfigSubtitle:
+        "No necesitas instalar Ollama ni tocar la terminal. Elige cómo quieres trabajar hoy:",
+      zeroConfigRecommendedBadge: "Recomendado para tu RAM",
+      zeroConfigInstallBtn: "Instalar IA local recomendada",
+      zeroConfigInstallingRuntime: "Paso 1/3 · Instalando motor llama-server verificado…",
+      zeroConfigDownloadingModel: "Paso 2/3 · Descargando modelo GGUF…",
+      zeroConfigLoadingModel: "Paso 3/3 · Cargando modelo en memoria…",
+      zeroConfigReadyNotice: "¡Listo! Tu modelo local ya está instalado y corriendo en 127.0.0.1.",
+      zeroConfigCancelBtn: "Cancelar descarga",
+      zeroConfigCloudBtn: "Pegar API Key (Cloud)",
+      zeroConfigEditorOnlyBtn: "Seguir solo como Editor",
+      zeroConfigOfflineHint:
+        "Modo Offline activo: puedes seguir solo como Editor o importar un .gguf desde USB en Modelos.",
       importTitle: "Importar desde tu editor actual",
       importSubtitle:
         "Trae tus ajustes, atajos, extensiones compatibles, servidores MCP (sin secretos crudos) y skills desde Antigravity, VS Code, Cursor o Windsurf.",
@@ -1379,23 +1533,65 @@ export const MESSAGES: Record<Locale, Messages> = {
   en: {
     topbar: {
       modeTablistLabel: "Workspace mode",
-      ideTab: "IDE",
+      ideTab: "IDE + Agents",
+      ideOnlyTab: "IDE Only",
       agentsTab: "Agents",
       activeRepositoryLabel: "Active repository",
       noRepositoryOption: "No repository",
       closeFolder: "Close Folder",
       closeFolderOption: "Close Folder (Welcome)",
       toggleSidebar: "Toggle Sidebar",
-      toggleAgentPanel: "Toggle Agent Panel",
+      toggleAgentPanel: "Toggle Side Panel",
+      commandPalette: "Command Palette",
+      apiKeysTooltip: "API Keys & Models",
+      clearSavedChats: "Clear saved chats",
       openSettings: "Open Unified Settings",
       openSettingsTooltip: "Unified Settings (⌘,)",
     },
     activityBar: {
       navLabel: "Activity Bar",
-      ideExplorer: "IDE Explorer (⌘E)",
-      agentsChat: "Agents Mode (⌘E)",
+      ideExplorer: "IDE + Agents (⌘⌥1)",
+      ideOnlyExplorer: "IDE Only (⌘⌥2)",
+      agentsChat: "Agents Mode (⌘⌥3)",
       telemetryShield: "0-Telemetry & Privacy",
       settings: "Unified Settings (⌘,)",
+    },
+    commandPalette: {
+      dialogLabel: "Gaolda Command Palette",
+      placeholder: "Type a command or switch mode, project, or panel…",
+      noResults: "No matching commands found.",
+      closeBtn: "Close",
+      categories: {
+        modes: "Workspace Modes",
+        workspace: "Workspace",
+        panels: "Panels & Tools",
+        ai: "AI & Models",
+        appearance: "Appearance & Privacy",
+        system: "System",
+      },
+      actions: {
+        modeIde: "Switch to IDE + Agents",
+        modeIdeOnly: "Switch to IDE Only (no AI dock)",
+        modeAgents: "Switch to Agents Mode",
+        openFolder: "Open Folder or Repository…",
+        closeFolder: "Close Current Folder",
+        switchProjectPrefix: "Switch to project:",
+        toggleSidebar: "Toggle Sidebar / Focus Mode",
+        toggleDock: "Toggle Side Panel (Agents / Tools)",
+        openTerminals: "Open Parallel Terminals & CLIs",
+        openPreview: "Open Browser Preview",
+        openSpecs: "Open Spec Graph (DAG)",
+        openWorktrees: "Open Worktrees & Agent Fleet",
+        openInlineEdit: "AI Inline Edit",
+        openComposer: "Multi-File @context Composer",
+        openModels: "Open Model Hub & Providers",
+        toggleTheme: "Toggle Dark / Light Theme",
+        toggleOffline: "Toggle Strict Offline Mode",
+        hibernateIde: "Hibernate IDE Editor (free RAM)",
+        hibernateAgents: "Hibernate Agents Host (free RAM)",
+        openSettings: "Open Unified Settings",
+        openOnboarding: "Open Welcome Setup & Editor Import",
+      },
     },
     statusBar: {
       regionLabel: "Status Bar",
@@ -1450,6 +1646,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       retryBoot: "Retry Boot",
       agentDockLabel: "Gaolda Agents side panel",
       agentDockTitle: "Agents",
+      terminalsDockTitle: "Terminals / CLIs",
       expandAgents: "Open Agents full screen",
       closeAgentDock: "Hide agent panel",
     },
@@ -1503,6 +1700,10 @@ export const MESSAGES: Record<Locale, Messages> = {
       searchNoResults: "No settings match your search query.",
       syncedBadge: "Synced with settings.json",
       groups: {
+        essentials: "Essentials",
+        advanced: "Advanced",
+        showAdvanced: "Show advanced settings",
+        hideAdvanced: "Hide advanced settings",
         editorWorkbench: "Editor & Workbench",
         gaoldaAi: "Gaolda AI & Models",
       },
@@ -1533,8 +1734,10 @@ export const MESSAGES: Record<Locale, Messages> = {
         themeLight: "Gaolda Light",
         startupModeLabel: "Startup mode",
         startupModeDesc: "Default surface shown when launching Gaolda IDE.",
-        startupIde: "IDE",
+        startupIde: "IDE + Agents",
+        startupIdeOnly: "IDE Only (no AI)",
         startupApp: "Agents",
+        startupRemember: "Remember last view",
         commonEditorHeading: "Text Editor & Files (settings.json)",
         commonEditorSubtitle:
           "Every edit atomically updates settings.json while preserving extension settings.",
@@ -1621,6 +1824,19 @@ export const MESSAGES: Record<Locale, Messages> = {
           discover: "Discover (Catalog & HF)",
           external: "Ollama / LM Studio",
           cloud: "Cloud APIs & Cache",
+        },
+        quickSetup: {
+          title: "1-Click Local AI Setup (No Ollama Needed)",
+          desc: "Gaolda runs llama-server natively: install the verified engine and recommended coding model for your RAM in one click.",
+          recommendedBadge: "Recommended for your hardware",
+          installBtn: "Install Recommended Local AI",
+          installingRuntime: "Installing verified llama-server runtime…",
+          downloadingModel: "Downloading verified GGUF model…",
+          loadingModel: "Loading model into RAM…",
+          readyNotice: "Local AI is installed and ready!",
+          cancelBtn: "Cancel",
+          cloudBtn: "Use Cloud API Key",
+          offlineHint: "Offline Mode active: import the runtime binary and a .gguf from USB below.",
         },
         runtime: {
           heading: "Local llama-server Runtime",
@@ -1990,7 +2206,23 @@ export const MESSAGES: Record<Locale, Messages> = {
       lightTheme: "Gaolda Light",
       startupModeLabel: "Default Startup Surface",
       startupIde: "IDE + Agents",
-      startupAgents: "Agents First",
+      startupIdeOnly: "IDE Only",
+      startupAgents: "Agents",
+      startupRemember: "Remember last",
+      zeroConfigTitle: "No Ollama or API key yet? Get started in 1 click",
+      zeroConfigSubtitle:
+        "No need to install Ollama or run terminal commands. Choose how you want to start today:",
+      zeroConfigRecommendedBadge: "Recommended for your RAM",
+      zeroConfigInstallBtn: "Install Recommended Local AI",
+      zeroConfigInstallingRuntime: "Step 1/3 · Installing verified llama-server engine…",
+      zeroConfigDownloadingModel: "Step 2/3 · Downloading GGUF model…",
+      zeroConfigLoadingModel: "Step 3/3 · Loading model into memory…",
+      zeroConfigReadyNotice: "All set! Your local model is installed and running on 127.0.0.1.",
+      zeroConfigCancelBtn: "Cancel download",
+      zeroConfigCloudBtn: "Paste Cloud API Key",
+      zeroConfigEditorOnlyBtn: "Continue as Editor Only",
+      zeroConfigOfflineHint:
+        "Offline Mode active: continue as Editor Only or import a .gguf from USB in Models.",
       importTitle: "Import from your current editor",
       importSubtitle:
         "Bring your editor settings, keybindings, compatible extensions, MCP servers (secret-free), and skills from Antigravity, VS Code, Cursor, or Windsurf.",

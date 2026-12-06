@@ -68,6 +68,7 @@ const CLOUD_PROVIDER_ENV_SCRUB_LIST = new Set<string>([
 ]);
 
 export interface EnsureAgentHostOptions {
+  projectId?: string;
   locale?: Locale;
   theme?: ThemeId;
   offlineMode?: boolean;
@@ -80,6 +81,7 @@ export interface EnsureAgentHostOptions {
 }
 
 export interface ReconfigureAgentProvidersOptions {
+  projectId?: string;
   locale?: Locale;
   theme?: ThemeId;
   offlineMode?: boolean;
@@ -228,6 +230,7 @@ function computeHostConfigFingerprint(opts: EnsureAgentHostOptions): string {
     .sort()
     .map((key) => [key, mergedSecrets[key]]);
   const normalized = {
+    projectId: opts.projectId ?? null,
     locale: opts.locale ?? null,
     theme: opts.theme ?? null,
     offlineMode: opts.offlineMode ?? false,
@@ -427,9 +430,16 @@ function createDefaultSpawnHost(
     const effectiveCustomSkillDirs = runOpts?.customSkillDirs ?? defaultCustomSkillDirs;
 
     fs.mkdirSync(path.join(dshHomeDir, "skills"), { recursive: true });
-    fs.mkdirSync(path.join(dshHomeDir, "agents-isolated", "skills"), { recursive: true });
+    const rawProjectId = runOpts?.projectId?.trim();
+    const safeProjectId = rawProjectId
+      ? rawProjectId.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 64)
+      : null;
+    const effectiveDshHomeDir = safeProjectId
+      ? path.join(dshHomeDir, "projects", safeProjectId)
+      : dshHomeDir;
+    fs.mkdirSync(path.join(effectiveDshHomeDir, "agents-isolated", "skills"), { recursive: true });
 
-    const patchPath = writeGaoldaDshPatchFile(dshHomeDir, {
+    const patchPath = writeGaoldaDshPatchFile(effectiveDshHomeDir, {
       gaoldaPluginPath,
       offlineMode: effectiveOffline,
       theme: effectiveTheme,
@@ -468,7 +478,7 @@ function createDefaultSpawnHost(
       windowsHide: true,
       env: buildDshChildProcessEnv({
         baseEnv: process.env,
-        dshHomeDir,
+        dshHomeDir: effectiveDshHomeDir,
         embedSecret,
         theme: effectiveTheme,
         locale: effectiveLocale,

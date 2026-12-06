@@ -690,7 +690,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
   }
 
   async function computeAgentProviderConfig(): Promise<ReconfigureAgentProvidersOptions> {
-    const offlineMode = opts.getUiPreferences().offlineMode === true;
+    const prefs = opts.getUiPreferences();
+    const offlineMode = prefs.offlineMode === true;
     const router = buildRouter();
     const { providersYamlEntries, envSecrets } = await router.buildDshProviderRoutes({
       offlineMode,
@@ -721,6 +722,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
     }
 
     return {
+      locale: prefs.locale,
+      theme: prefs.theme,
       offlineMode,
       providerRoutes: providersYamlEntries,
       providerEnvSecrets: envSecrets,

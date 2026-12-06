@@ -57,17 +57,17 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(document.documentElement.dataset.theme).toBe("gaolda-dark");
     expect(document.documentElement.lang).toBe("es");
 
-    // Titlebar tablist has ONLY IDE and Agents — zero Model Hub tab
+    // Titlebar tablist has 3-way workbench modes — zero Model Hub tab
     const tablist = screen.getByRole("tablist");
     const tabs = within(tablist).getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent?.trim())).toEqual(["IDE", "Agents"]);
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual(["IDE + Agents", "Solo IDE", "Agents"]);
     expect(screen.queryByRole("tab", { name: /Model Hub/i })).not.toBeInTheDocument();
 
-    // Empty IDE workbench renders Explorer sidebar + Cámara Abierta canvas + shortcuts
+    // Empty IDE workbench renders Explorer sidebar + Cámara Abierta canvas + conflict-free shortcuts
     expect(screen.getByText(/EXPLORADOR/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i })).toBeInTheDocument();
     expect(screen.getByText("Gaolda IDE")).toBeInTheDocument();
-    expect(screen.getByText("⌘E")).toBeInTheDocument();
+    expect(screen.getByText("⌘⌥3")).toBeInTheDocument();
     expect(screen.getByText("⌘,")).toBeInTheDocument();
     expect(screen.getByText("⌘O")).toBeInTheDocument();
     expect(screen.getByText(/IDE: Hibernado/i)).toBeInTheDocument();
@@ -174,7 +174,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def");
     expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" }),
     );
@@ -237,15 +237,19 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
     expect(screen.queryByText(/PID 6200/i)).not.toBeInTheDocument();
 
-    // Hybrid A+B: Cmd+B collapses the left rail and StatusBar into Codex Pure focus mode
-    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    // Plain Cmd+B stays free for Eclipse Theia and does NOT collapse the outer rail
+    fireEvent.keyDown(window, { key: "b", code: "KeyB", metaKey: true });
+    expect(screen.getByRole("contentinfo", { name: /Barra de estado/i })).toBeInTheDocument();
+
+    // Hybrid A+B: Cmd+Alt+B collapses the left rail and StatusBar into Codex Pure focus mode
+    fireEvent.keyDown(window, { key: "b", code: "KeyB", metaKey: true, altKey: true });
     expect(
       screen.queryByRole("complementary", { name: /Barra de actividad/i }),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("contentinfo", { name: /Barra de estado/i })).not.toBeInTheDocument();
 
-    // Pressing Cmd+B again restores the rail and StatusBar
-    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    // Pressing Cmd+Alt+B again restores the rail and StatusBar
+    fireEvent.keyDown(window, { key: "b", code: "KeyB", metaKey: true, altKey: true });
     expect(screen.getByRole("contentinfo", { name: /Barra de estado/i })).toBeInTheDocument();
 
     // Clicking Agents status in StatusBar opens Settings -> Agentes where Hibernate Agents lives
@@ -391,8 +395,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: /^General$/i })).toBeInTheDocument(),
     );
-    expect(screen.getByText(/⌘,/)).toBeInTheDocument();
-    expect(screen.getByText(/⌘K ⌘S/)).toBeInTheDocument();
+    const settingsRegion = screen.getByRole("region", { name: /Ajustes unificados/i });
+    expect(within(settingsRegion).getByText(/⌘,/)).toBeInTheDocument();
+    expect(within(settingsRegion).getByText(/⌘K ⌘S/)).toBeInTheDocument();
 
     // Live switch ES -> EN
     const localeSelect = screen.getByLabelText(/Idioma \/ Language/i);
@@ -454,7 +459,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     });
   });
 
-  it("supports Cmd/Ctrl+E shortcut to toggle IDE <-> Agents cleanly", async () => {
+  it("supports conflict-free Cmd/Ctrl+Alt+1/2/3 3-way mode switching while leaving Cmd+E free for Theia", async () => {
     const call = vi.fn(async (method: string) => {
       if (method === "hardware.snapshot") return makeEcoHardware();
       if (method === "projects.list") return [];
@@ -467,9 +472,20 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByRole("button", { name: /^Eco · 8 GB$/i })).toBeInTheDocument(),
     );
 
-    expect(screen.getByRole("tab", { name: /^IDE$/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /^IDE \+ Agents$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
 
-    fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+    // Plain Ctrl+E stays free for Theia Quick Open and does NOT switch shell modes
+    fireEvent.keyDown(window, { key: "e", code: "KeyE", ctrlKey: true });
+    expect(screen.getByRole("tab", { name: /^IDE \+ Agents$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Ctrl+Alt+3 switches to Agents
+    fireEvent.keyDown(window, { key: "3", code: "Digit3", ctrlKey: true, altKey: true });
     await waitFor(() =>
       expect(screen.getByRole("tab", { name: /^Agents$/i })).toHaveAttribute(
         "aria-selected",
@@ -478,9 +494,22 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     );
     expect(screen.getByRole("region", { name: /Agents Workspace/i })).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: "e", metaKey: true });
+    // Cmd+Alt+2 switches to IDE Only
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", metaKey: true, altKey: true });
     await waitFor(() =>
-      expect(screen.getByRole("tab", { name: /^IDE$/i })).toHaveAttribute("aria-selected", "true"),
+      expect(screen.getByRole("tab", { name: /^IDE Only$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+
+    // Cmd+Alt+1 switches back to IDE + Agents
+    fireEvent.keyDown(window, { key: "1", code: "Digit1", metaKey: true, altKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: /^IDE \+ Agents$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
     );
   });
 
@@ -721,7 +750,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "1111111111111111" }),
     );
@@ -769,7 +798,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def"),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" }),
     );
@@ -834,7 +863,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() =>
       expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
         "src",
@@ -903,7 +932,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() =>
       expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
         "src",
@@ -987,7 +1016,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() => expect(screen.getByText(/IDE Host Failed to Start/i)).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: /Retry Boot/i }));
@@ -1092,7 +1121,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("1111111111111111"),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() => {
       expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
         "src",
@@ -1138,7 +1167,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def"),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() => expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
@@ -1244,7 +1273,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def"),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /^IDE$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() =>
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" }),
     );
@@ -2460,8 +2489,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       />,
     );
 
-    // 1. Open Settings -> MCP, Skills & Extensions and grant Trust
+    // 1. Open Settings -> expand Advanced -> MCP, Skills & Extensions and grant Trust
     fireEvent.keyDown(window, { key: ",", metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Show advanced settings/i }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /MCP, Skills & Extensions/i })).toBeInTheDocument(),
     );
@@ -2487,8 +2517,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByTestId("active-worktree-pill")).toHaveTextContent("gaolda/feat-ui"),
     );
 
-    // 3. Cmd+K opens Inline Edit modal, generates diff hunk & applies it
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    // 3. Cmd+Alt+K opens Inline Edit modal, generates diff hunk & applies it
+    fireEvent.keyDown(window, { key: "k", code: "KeyK", metaKey: true, altKey: true });
     await waitFor(() => expect(screen.getByRole("dialog")).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText(/Relative file path/i), {
       target: { value: "src/app.ts" },
@@ -2503,8 +2533,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(call).toHaveBeenCalledWith("cursor.applyInlineEdit", expect.anything()),
     );
 
-    // 4. Switch to Composer tab (Cmd+I), run @context plan & apply file
-    fireEvent.keyDown(window, { key: "i", metaKey: true });
+    // 4. Switch to Composer tab (Cmd+Alt+I), run @context plan & apply file
+    fireEvent.keyDown(window, { key: "i", code: "KeyI", metaKey: true, altKey: true });
     fireEvent.change(screen.getByLabelText(/Composer prompt/i), {
       target: { value: "Update @file:src/app.ts" },
     });
@@ -2565,11 +2595,15 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       screen.queryByRole("complementary", { name: /Barra de actividad/i }),
     ).not.toBeInTheDocument();
 
-    // Cmd+L hides and restores the docked right-hand Agents panel
-    fireEvent.keyDown(window, { key: "l", metaKey: true });
+    // Plain Cmd+L stays free for Theia Select Line and does NOT hide the docked panel
+    fireEvent.keyDown(window, { key: "l", code: "KeyL", metaKey: true });
+    expect(screen.getByLabelText(/Panel lateral de Gaolda Agents/i)).toBeInTheDocument();
+
+    // Cmd+Alt+L hides and restores the docked right-hand Agents panel
+    fireEvent.keyDown(window, { key: "l", code: "KeyL", metaKey: true, altKey: true });
     expect(screen.queryByLabelText(/Panel lateral de Gaolda Agents/i)).not.toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: "l", metaKey: true });
+    fireEvent.keyDown(window, { key: "l", code: "KeyL", metaKey: true, altKey: true });
     expect(screen.getByLabelText(/Panel lateral de Gaolda Agents/i)).toBeInTheDocument();
 
     // Close Folder returns cleanly to Welcome screen with Recent Folders list
@@ -2837,6 +2871,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
 
     render(<App client={{ call, onEvent: () => () => {} }} initialLocale="en" />);
     fireEvent.keyDown(window, { key: ",", metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Show advanced settings/i }));
 
     // 1. Spec Graph Dual
     fireEvent.click(screen.getByRole("button", { name: /Spec Graph \(DAG\)/i }));
@@ -3278,5 +3313,243 @@ describe("Desktop Auto-Updater & Settings UI", () => {
         /Could not reach GitHub Releases/i,
       ),
     );
+  });
+
+  it("Sprint 2: preserves live Theia iframe across Settings & 3-way mode switches (Zero-Unmount), supports Solo IDE with 0 agent.ensure calls, Command Palette, real hibernation, and Theia/DSH postMessage bridge", async () => {
+    const call = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware(16384);
+      if (method === "projects.list") {
+        return [{ id: "proj-z", name: "ZeroUnmount", path: "/tmp/zero", lastOpenedAt: null }];
+      }
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "agent.status") {
+        return {
+          state: "hibernated",
+          url: null,
+          workspacePath: null,
+          pid: null,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "ide.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49901",
+          workspacePath: "/tmp/zero",
+          pid: 9901,
+        };
+      }
+      if (method === "agent.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49902",
+          workspacePath: "/tmp/zero",
+          pid: 9902,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "ide.hibernate") {
+        return { state: "hibernated", url: null, workspacePath: null, pid: null };
+      }
+      if (method === "settings.get") {
+        return {
+          locale: "es",
+          theme: "gaolda-dark",
+          startupMode: "ide-only",
+          offlineMode: false,
+          onboardingCompleted: true,
+        };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+
+    // Starts in Solo IDE -> boots IDE once, NEVER calls agent.ensure, hides Agent Dock
+    await waitFor(() =>
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "src",
+        "http://127.0.0.1:49901",
+      ),
+    );
+    expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "proj-z" });
+    expect(call).not.toHaveBeenCalledWith("agent.ensure", expect.anything());
+    expect(screen.queryByLabelText(/Panel lateral de Gaolda Agents/i)).not.toBeInTheDocument();
+
+    const theiaIframeNode = screen.getByTitle(/Gaolda IDE Workspace/i);
+
+    // Open Settings and close Settings -> EXACT same iframe DOM node (Zero-Unmount, 0 extra ide.ensure)
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: /^General$/i })).toBeInTheDocument(),
+    );
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: /^General$/i })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBe(theiaIframeNode);
+    expect(call.mock.calls.filter(([m]) => m === "ide.ensure")).toHaveLength(1);
+
+    // Switch Solo IDE -> IDE + Agents via Command Palette (Cmd+Shift+P) -> preserves Theia iframe & wakes Agents dock
+    fireEvent.keyDown(window, { key: "p", metaKey: true, shiftKey: true });
+    const paletteDialog = await screen.findByRole("dialog", {
+      name: /Paleta de comandos de Gaolda/i,
+    });
+    const paletteInput = within(paletteDialog).getByRole("searchbox");
+    fireEvent.change(paletteInput, { target: { value: "IDE + Agents" } });
+    fireEvent.keyDown(paletteInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /^IDE \+ Agents$/i })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(call).toHaveBeenCalledWith("agent.ensure", { projectId: "proj-z" });
+    });
+    expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBe(theiaIframeNode);
+
+    // Theia origin postMessage shortcut opens Command Palette
+    fireEvent(
+      window,
+      new MessageEvent("message", {
+        origin: "http://127.0.0.1:49901",
+        data: { type: "gaolda:shortcut", action: "command-palette" },
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("dialog", { name: /Paleta de comandos de Gaolda/i }),
+      ).toBeInTheDocument(),
+    );
+    fireEvent.keyDown(
+      within(screen.getByRole("dialog", { name: /Paleta de comandos de Gaolda/i })).getByRole(
+        "searchbox",
+      ),
+      { key: "Escape" },
+    );
+
+    // Real hibernation from Settings -> Performance does NOT auto-wake when closing Settings
+    fireEvent.click(screen.getByRole("button", { name: /IDE: Listo/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Hibernar IDE$/i })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Hibernar IDE$/i }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith("ide.hibernate", {}));
+    fireEvent.click(screen.getByRole("button", { name: /Cerrar ajustes/i }));
+    await waitFor(() => expect(screen.getByText(/Editor IDE hibernado/i)).toBeInTheDocument());
+    expect(call.mock.calls.filter(([m]) => m === "ide.ensure")).toHaveLength(1);
+  });
+
+  it("Sprint 2: renders Zero-Ollama 1-Click Local AI Setup in Onboarding Step 2 and chains runtime -> download -> load", async () => {
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [];
+      if (method === "ide.status") return { state: "hibernated", url: null };
+      if (method === "settings.get") {
+        return {
+          locale: "es",
+          theme: "gaolda-dark",
+          startupMode: "ide",
+          offlineMode: false,
+          onboardingCompleted: false,
+        };
+      }
+      if (method === "settings.set") return { ...params };
+      if (method === "onboarding.discover") return { editors: [] };
+      if (method === "providers.discover") return [];
+      if (method === "clis.discover") return [];
+      if (method === "models.list") return [];
+      if (method === "providers.list") return [];
+      if (method === "models.runtimeStatus") {
+        return {
+          installed: false,
+          binaryPath: null,
+          backend: "metal",
+          version: null,
+          sha256: null,
+        };
+      }
+      if (method === "models.runtimeCatalog") {
+        return [
+          {
+            id: "llama-macos-arm64",
+            label: "macOS Apple Silicon (Metal)",
+            backend: "metal",
+            version: "b13024",
+            fileName: "llama-b13024-bin-macos-arm64.tar.gz",
+            downloadUrl:
+              "https://github.com/ggml-org/llama.cpp/releases/download/b13024/test.tar.gz",
+            sha256: "275b536fe986487c7f69520e4f1e7296069da98a462576ff74ea340c4ab42ad1",
+            recommended: true,
+          },
+        ];
+      }
+      if (method === "models.catalog") {
+        return [
+          {
+            id: "qwen2.5-coder-1.5b",
+            name: "Qwen 2.5 Coder 1.5B",
+            description: "Fast Eco coding model",
+            repoId: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+            fileName: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+            quantization: "Q4_K_M",
+            sizeBytes: 1_100_000_000,
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            parameterLabel: "1.5B",
+            downloadUrl: "https://huggingface.co/test.gguf",
+            minProfile: "eco",
+            defaultCtx: 8192,
+            supportsFim: false,
+          },
+        ];
+      }
+      if (method === "models.installRuntime") {
+        return {
+          installed: true,
+          binaryPath: "/tmp/llama-server",
+          backend: "metal",
+          version: "b13024",
+          sha256: "275b536fe986487c7f69520e4f1e7296069da98a462576ff74ea340c4ab42ad1",
+        };
+      }
+      if (method === "models.download") {
+        return { id: "qwen2.5-coder-1.5b" };
+      }
+      if (method === "models.load") {
+        return { state: "ready", modelId: "qwen2.5-coder-1.5b" };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: /Asistente de bienvenida/i })).toBeInTheDocument(),
+    );
+    // Navigate to Step 3 (System / Hardware)
+    fireEvent.click(screen.getByRole("button", { name: /^Continuar$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Continuar$/i }));
+
+    const zeroConfigCard = await screen.findByTestId("onboarding-zero-config-card");
+    expect(zeroConfigCard).toHaveTextContent(/Qwen 2\.5 Coder 1\.5B/i);
+
+    fireEvent.click(
+      within(zeroConfigCard).getByRole("button", { name: /Instalar IA local recomendada/i }),
+    );
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "models.installRuntime",
+        expect.objectContaining({
+          expectedSha256: "275b536fe986487c7f69520e4f1e7296069da98a462576ff74ea340c4ab42ad1",
+        }),
+      );
+      expect(call).toHaveBeenCalledWith(
+        "models.download",
+        expect.objectContaining({ catalogId: "qwen2.5-coder-1.5b" }),
+      );
+      expect(call).toHaveBeenCalledWith("models.load", { id: "qwen2.5-coder-1.5b" });
+      expect(screen.getByText(/Tu modelo local ya está instalado/i)).toBeInTheDocument();
+    });
   });
 });

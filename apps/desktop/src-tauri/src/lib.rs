@@ -108,40 +108,55 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&PredefinedMenuItem::select_all(app, None)?)
         .build()?;
 
-    let switch_mode_item = MenuItemBuilder::with_id("view.toggle_mode", "Switch IDE / Agents")
-        .accelerator("CmdOrCtrl+E")
+    // Conflict-free shell accelerators: keep Cmd+K, Cmd+B, Cmd+E, Cmd+L, Cmd+Shift+G/M/T/B
+    // free for Eclipse Theia / Monaco standard editor chords.
+    let command_palette_item =
+        MenuItemBuilder::with_id("view.command_palette", "Command Palette…")
+            .accelerator("CmdOrCtrl+Shift+P")
+            .build(app)?;
+    let mode_ide_item = MenuItemBuilder::with_id("view.mode_ide", "IDE + Agents")
+        .accelerator("CmdOrCtrl+Alt+1")
+        .build(app)?;
+    let mode_ide_only_item = MenuItemBuilder::with_id("view.mode_ide_only", "Solo IDE")
+        .accelerator("CmdOrCtrl+Alt+2")
+        .build(app)?;
+    let mode_agents_item = MenuItemBuilder::with_id("view.mode_agents", "Agents")
+        .accelerator("CmdOrCtrl+Alt+3")
         .build(app)?;
     let toggle_sidebar_item = MenuItemBuilder::with_id("view.toggle_sidebar", "Toggle Sidebar")
-        .accelerator("CmdOrCtrl+B")
+        .accelerator("CmdOrCtrl+Alt+B")
         .build(app)?;
     let toggle_agent_panel_item =
         MenuItemBuilder::with_id("view.toggle_agent_panel", "Toggle Side Dock")
-            .accelerator("CmdOrCtrl+L")
+            .accelerator("CmdOrCtrl+Alt+L")
             .build(app)?;
     let browser_preview_item =
         MenuItemBuilder::with_id("view.browser_preview", "Browser Preview")
-            .accelerator("CmdOrCtrl+Shift+B")
+            .accelerator("CmdOrCtrl+Alt+P")
             .build(app)?;
     let spec_graph_item = MenuItemBuilder::with_id("view.spec_graph", "Spec Graph")
-        .accelerator("CmdOrCtrl+Shift+G")
+        .accelerator("CmdOrCtrl+Alt+G")
         .build(app)?;
     let worktrees_item = MenuItemBuilder::with_id("view.worktrees", "Worktrees & CLIs")
-        .accelerator("CmdOrCtrl+Shift+T")
+        .accelerator("CmdOrCtrl+Alt+W")
         .build(app)?;
     let model_hub_item = MenuItemBuilder::with_id("view.model_hub", "Model Hub")
-        .accelerator("CmdOrCtrl+Shift+M")
+        .accelerator("CmdOrCtrl+Alt+M")
         .build(app)?;
-    let cursor_inline_item =
-        MenuItemBuilder::with_id("view.cursor_inline", "Inline Edit")
-            .accelerator("CmdOrCtrl+K")
-            .build(app)?;
+    let cursor_inline_item = MenuItemBuilder::with_id("view.cursor_inline", "Inline Edit")
+        .accelerator("CmdOrCtrl+Alt+K")
+        .build(app)?;
     let cursor_composer_item =
         MenuItemBuilder::with_id("view.cursor_composer", "Composer Multi-File")
-            .accelerator("CmdOrCtrl+I")
+            .accelerator("CmdOrCtrl+Alt+I")
             .build(app)?;
 
     let view_submenu = SubmenuBuilder::new(app, "View")
-        .item(&switch_mode_item)
+        .item(&command_palette_item)
+        .separator()
+        .item(&mode_ide_item)
+        .item(&mode_ide_only_item)
+        .item(&mode_agents_item)
         .separator()
         .item(&toggle_sidebar_item)
         .item(&toggle_agent_panel_item)
@@ -155,6 +170,23 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&cursor_composer_item)
         .separator()
         .item(&PredefinedMenuItem::fullscreen(app, None)?)
+        .build()?;
+
+    let new_terminal_item = MenuItemBuilder::with_id("terminal.new", "New Terminal")
+        .accelerator("Ctrl+`")
+        .build(app)?;
+    let split_terminal_item = MenuItemBuilder::with_id("terminal.split", "Split Terminal")
+        .accelerator("CmdOrCtrl+Alt+T")
+        .build(app)?;
+    let terminal_deck_item = MenuItemBuilder::with_id("terminal.deck", "Multi-Terminal Deck")
+        .accelerator("CmdOrCtrl+Alt+J")
+        .build(app)?;
+
+    let terminal_submenu = SubmenuBuilder::new(app, "Terminal")
+        .item(&new_terminal_item)
+        .item(&split_terminal_item)
+        .separator()
+        .item(&terminal_deck_item)
         .build()?;
 
     let window_submenu = SubmenuBuilder::new(app, "Window")
@@ -176,6 +208,7 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .item(&file_submenu)
         .item(&edit_submenu)
         .item(&view_submenu)
+        .item(&terminal_submenu)
         .item(&window_submenu)
         .item(&help_submenu)
         .build()

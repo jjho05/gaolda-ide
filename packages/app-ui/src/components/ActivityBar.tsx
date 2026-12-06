@@ -20,6 +20,7 @@ export function ActivityBar({
   messages,
 }: ActivityBarProps) {
   const ideActive = !settingsOpen && activeMode === "ide";
+  const ideOnlyActive = !settingsOpen && activeMode === "ide-only";
   const agentsActive = !settingsOpen && activeMode === "app";
   const privacyActive = settingsOpen && settingsSection === "privacidad";
   const settingsActive = settingsOpen && settingsSection !== "privacidad";
@@ -34,6 +35,28 @@ export function ActivityBar({
           aria-pressed={ideActive}
           title={messages.activityBar.ideExplorer}
           onClick={() => onSelectMode("ide")}
+        >
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect
+              x="2.75"
+              y="3.5"
+              width="14.5"
+              height="13"
+              rx="1.75"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+            <line x1="11.5" y1="3.5" x2="11.5" y2="16.5" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          className={`gaolda-activity-btn ${ideOnlyActive ? "gaolda-activity-btn--active" : ""}`}
+          aria-label={messages.activityBar.ideOnlyExplorer}
+          aria-pressed={ideOnlyActive}
+          title={messages.activityBar.ideOnlyExplorer}
+          onClick={() => onSelectMode("ide-only")}
         >
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <path

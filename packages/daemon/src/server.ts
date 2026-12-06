@@ -29,6 +29,7 @@ import {
   type UiPreferences,
   UiPreferencesPatchSchema,
   UiPreferencesSchema,
+  deriveProjectId,
 } from "@gaolda/contracts";
 import type {
   ComposerLlmGenerator,
@@ -1250,6 +1251,11 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     } else if (parsed.data.offlineMode !== undefined) {
       await modelHub.syncAgentProviders();
     }
+    if (parsed.data.theme !== undefined || parsed.data.locale !== undefined) {
+      if (agentController.status().state === "ready") {
+        await modelHub.syncAgentProviders();
+      }
+    }
     return next;
   });
 
@@ -1422,6 +1428,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       }
     }
 
+    let resolvedProjectId: string | undefined = parsed.data.projectId;
     if (parsed.data.projectId !== undefined) {
       const project = requireRegistry().getById(parsed.data.projectId);
       if (!project) {
@@ -1439,7 +1446,14 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
 
     if (!workspacePath) {
       const firstProject = requireRegistry().list()[0];
-      workspacePath = firstProject ? normalizeAgentWorkspacePath(firstProject.path) : os.homedir();
+      if (firstProject) {
+        workspacePath = normalizeAgentWorkspacePath(firstProject.path);
+        resolvedProjectId = firstProject.id;
+      } else {
+        workspacePath = os.homedir();
+      }
+    } else if (!resolvedProjectId) {
+      resolvedProjectId = deriveProjectId(workspacePath);
     }
 
     if (stopping) {
@@ -1453,6 +1467,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new Error("Daemon is shutting down");
     }
     const ensurePromise = agentController.ensureRunning(workspacePath, {
+      ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
       locale: prefs.locale,
       theme: prefs.theme,
       offlineMode: prefs.offlineMode,
@@ -1513,7 +1528,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   handlers.set("agent.clearSessions", async () => {
     await agentController.hibernate();
     const agentHarnessDir = path.join(baseDataDir, "agent-harness");
-    for (const sub of ["sessions", "storages"]) {
+    for (const sub of ["sessions", "storages", "projects"]) {
       const target = path.join(agentHarnessDir, sub);
       if (fs.existsSync(target)) {
         fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

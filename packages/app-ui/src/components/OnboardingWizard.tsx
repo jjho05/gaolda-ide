@@ -1,13 +1,16 @@
 import type {
+  CatalogModelEntry,
   DetectedExternalEditor,
+  DownloadProgressEvent,
   ExternalEditorId,
   Locale,
   OnboardingImportResult,
   ResourceProfile,
+  RuntimeCatalogEntry,
   StartupMode,
   ThemeId,
 } from "@gaolda/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type { DaemonClient, HardwareSnapshot } from "../services/daemonClient.js";
 import { CamaraAbiertaMark } from "./CamaraAbiertaMark.js";
@@ -26,6 +29,7 @@ export interface OnboardingWizardProps {
   onChangeOfflineMode: (offline: boolean) => Promise<void>;
   onSelectProfile: (profile: ResourceProfile) => Promise<void>;
   onRegisterProject: (path: string) => Promise<boolean>;
+  onOpenCloudSetup?: () => Promise<void>;
   onComplete: () => Promise<void>;
   pickFolder?: () => Promise<string | null>;
   messages: Messages;
@@ -37,6 +41,27 @@ interface DetectedEngineChip {
   id: string;
   label: string;
   detail: string;
+}
+
+export function pickRecommendedLocalModel(
+  catalog: readonly CatalogModelEntry[],
+  profile: ResourceProfile,
+): CatalogModelEntry | null {
+  if (catalog.length === 0) return null;
+  const nonFim = catalog.filter((entry) => !entry.supportsFim);
+  const pool = nonFim.length > 0 ? nonFim : catalog;
+  const exact = pool.find((entry) => entry.minProfile === profile);
+  if (exact) return exact;
+  const sorted = [...pool].sort((a, b) => a.sizeBytes - b.sizeBytes);
+  if (profile === "eco") return sorted[0] ?? null;
+  if (profile === "balanced") return sorted[Math.min(1, sorted.length - 1)] ?? sorted[0] ?? null;
+  return sorted[sorted.length - 1] ?? null;
+}
+
+function formatGigabytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  const gb = bytes / (1024 * 1024 * 1024);
+  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
 }
 
 export function OnboardingWizard({
@@ -53,6 +78,7 @@ export function OnboardingWizard({
   onChangeOfflineMode,
   onSelectProfile,
   onRegisterProject,
+  onOpenCloudSetup,
   onComplete,
   pickFolder,
   messages,
@@ -70,7 +96,16 @@ export function OnboardingWizard({
   const [importResult, setImportResult] = useState<OnboardingImportResult | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [engineChips, setEngineChips] = useState<DetectedEngineChip[]>([]);
+  const [hasAiProvider, setHasAiProvider] = useState<boolean>(false);
+  const [catalogModels, setCatalogModels] = useState<CatalogModelEntry[]>([]);
+  const [oneClickPhase, setOneClickPhase] = useState<
+    "idle" | "runtime" | "model" | "loading" | "done"
+  >("idle");
+  const [oneClickPercent, setOneClickPercent] = useState<number | null>(null);
+  const [oneClickDownloadId, setOneClickDownloadId] = useState<string | null>(null);
+  const [oneClickError, setOneClickError] = useState<string | null>(null);
   const [finishing, setFinishing] = useState(false);
+  const activeDownloadIdRef = useRef<string | null>(null);
 
   const t = messages.onboarding;
 
@@ -94,22 +129,60 @@ export function OnboardingWizard({
 
   const scanEngines = useCallback(async () => {
     const chips: DetectedEngineChip[] = [];
-    const [provRes, cliRes] = await Promise.allSettled([
+    let aiDetected = false;
+    const [provRes, cliRes, localModelsRes, cloudRes, catalogRes] = await Promise.allSettled([
       client.call("providers.discover", {}),
       client.call("clis.discover", {}),
+      client.call("models.list", {}),
+      client.call("providers.list", {}),
+      client.call("models.catalog", {}),
     ]);
+    if (localModelsRes.status === "fulfilled" && Array.isArray(localModelsRes.value)) {
+      const locals = localModelsRes.value as Array<{ id?: string; name?: string }>;
+      if (locals.length > 0) {
+        aiDetected = true;
+        chips.push({
+          id: "local-gguf",
+          label: "Local GGUF",
+          detail: `${locals.length} ${locals.length === 1 ? "model" : "models"}`,
+        });
+      }
+    }
     if (provRes.status === "fulfilled" && Array.isArray(provRes.value)) {
       for (const item of provRes.value as Array<{
+        id?: string;
+        kind?: string;
         provider?: string;
         reachable?: boolean;
         models?: unknown[];
       }>) {
-        if (item.reachable && item.provider) {
+        const providerKind = item.kind ?? item.provider;
+        if (item.reachable && providerKind) {
           const count = Array.isArray(item.models) ? item.models.length : 0;
+          if (count > 0) {
+            aiDetected = true;
+          }
           chips.push({
-            id: `prov-${item.provider}`,
-            label: item.provider === "ollama" ? "Ollama" : "LM Studio",
+            id: `prov-${item.id ?? providerKind}`,
+            label: providerKind === "ollama" ? "Ollama" : "LM Studio",
             detail: `${count} models`,
+          });
+        }
+      }
+    }
+    if (cloudRes.status === "fulfilled" && Array.isArray(cloudRes.value)) {
+      for (const item of cloudRes.value as Array<{
+        id?: string;
+        displayName?: string;
+        enabled?: boolean;
+        hasApiKey?: boolean;
+      }>) {
+        if (item.enabled && item.hasApiKey && item.id) {
+          aiDetected = true;
+          chips.push({
+            id: `cloud-${item.id}`,
+            label: item.displayName ?? item.id,
+            detail: "Cloud",
           });
         }
       }
@@ -129,6 +202,10 @@ export function OnboardingWizard({
         }
       }
     }
+    if (catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value)) {
+      setCatalogModels(catalogRes.value as CatalogModelEntry[]);
+    }
+    setHasAiProvider(aiDetected);
     setEngineChips(chips);
   }, [client]);
 
@@ -141,6 +218,11 @@ export function OnboardingWizard({
         setStep(0);
         setImportResult(null);
         setImportError(null);
+        setOneClickPhase("idle");
+        setOneClickPercent(null);
+        setOneClickDownloadId(null);
+        setOneClickError(null);
+        activeDownloadIdRef.current = null;
       }
       return;
     }
@@ -151,8 +233,122 @@ export function OnboardingWizard({
     }
   }, [open, scanEditors, scanEngines]);
 
+  useEffect(() => {
+    if (!open) return;
+    const unsubscribe = client.onEvent((event) => {
+      if (event.method !== "models.downloadProgress") return;
+      const evt = event.params as Partial<DownloadProgressEvent> | null;
+      if (!evt || typeof evt.downloadId !== "string") return;
+      if (evt.downloadId !== activeDownloadIdRef.current) return;
+      if (typeof evt.percent === "number") {
+        setOneClickPercent(Math.max(0, Math.min(100, Math.round(evt.percent))));
+      }
+    });
+    return unsubscribe;
+  }, [client, open]);
+
+  const recommendedModel = useMemo(
+    () => pickRecommendedLocalModel(catalogModels, hardware?.activeProfile ?? "eco"),
+    [catalogModels, hardware?.activeProfile],
+  );
+
   if (!open) {
     return null;
+  }
+
+  async function handleOneClickLocalAi(): Promise<void> {
+    if (
+      offlineMode ||
+      oneClickPhase === "runtime" ||
+      oneClickPhase === "model" ||
+      oneClickPhase === "loading"
+    ) {
+      return;
+    }
+    setOneClickError(null);
+    setOneClickPercent(null);
+    try {
+      const rtStatus = (await client.call("models.runtimeStatus", {})) as {
+        installed?: boolean;
+      };
+      if (!rtStatus?.installed) {
+        setOneClickPhase("runtime");
+        const rtCatalog = (await client.call("models.runtimeCatalog", {})) as RuntimeCatalogEntry[];
+        const recRt =
+          Array.isArray(rtCatalog) && rtCatalog.length > 0
+            ? (rtCatalog.find((e) => e.recommended) ?? rtCatalog[0])
+            : undefined;
+        if (!recRt) {
+          throw new Error("No verified llama-server runtime available for this platform.");
+        }
+        const rtDownloadId = `onb-rt-${Date.now()}`;
+        activeDownloadIdRef.current = rtDownloadId;
+        setOneClickDownloadId(rtDownloadId);
+        await client.call("models.installRuntime", {
+          url: recRt.downloadUrl,
+          expectedSha256: recRt.sha256,
+          backend: recRt.backend,
+          version: recRt.version,
+          fileName: recRt.fileName,
+          downloadId: rtDownloadId,
+        });
+      }
+
+      const targetModel =
+        recommendedModel ??
+        pickRecommendedLocalModel(
+          ((await client.call("models.catalog", {})) as CatalogModelEntry[]) ?? [],
+          hardware?.activeProfile ?? "eco",
+        );
+      if (!targetModel) {
+        throw new Error("No curated local model found in catalog.");
+      }
+
+      setOneClickPhase("model");
+      setOneClickPercent(0);
+      const modelDownloadId = `onb-model-${Date.now()}`;
+      activeDownloadIdRef.current = modelDownloadId;
+      setOneClickDownloadId(modelDownloadId);
+      const downloaded = (await client.call("models.download", {
+        catalogId: targetModel.id,
+        fileName: targetModel.fileName,
+        source: "catalog",
+        downloadId: modelDownloadId,
+      })) as { id?: string };
+
+      setOneClickPhase("loading");
+      activeDownloadIdRef.current = null;
+      setOneClickDownloadId(null);
+      setOneClickPercent(100);
+      await client.call("models.load", {
+        id: downloaded?.id ?? targetModel.id,
+      });
+
+      setOneClickPhase("done");
+      setHasAiProvider(true);
+      await scanEngines();
+    } catch (err) {
+      activeDownloadIdRef.current = null;
+      setOneClickDownloadId(null);
+      setOneClickPhase("idle");
+      setOneClickPercent(null);
+      setOneClickError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleCancelOneClick(): Promise<void> {
+    const dlId = activeDownloadIdRef.current ?? oneClickDownloadId;
+    if (!dlId) return;
+    try {
+      await client.call("models.cancelDownload", { downloadId: dlId });
+    } catch {
+      // Ignore cancel race
+    } finally {
+      activeDownloadIdRef.current = null;
+      setOneClickDownloadId(null);
+      setOneClickPhase("idle");
+      setOneClickPercent(null);
+    }
   }
 
   const selectedEditor = editors.find((e) => e.id === selectedEditorId) ?? null;
@@ -309,10 +505,24 @@ export function OnboardingWizard({
                     </button>
                     <button
                       type="button"
+                      className={`gaolda-btn ${startupMode === "ide-only" ? "gaolda-btn--primary" : ""}`}
+                      onClick={() => void onChangeStartupMode("ide-only")}
+                    >
+                      {t.startupIdeOnly}
+                    </button>
+                    <button
+                      type="button"
                       className={`gaolda-btn ${startupMode === "app" ? "gaolda-btn--primary" : ""}`}
                       onClick={() => void onChangeStartupMode("app")}
                     >
                       {t.startupAgents}
+                    </button>
+                    <button
+                      type="button"
+                      className={`gaolda-btn ${startupMode === "remember" ? "gaolda-btn--primary" : ""}`}
+                      onClick={() => void onChangeStartupMode("remember")}
+                    >
+                      {t.startupRemember}
                     </button>
                   </div>
                 </div>
@@ -501,6 +711,102 @@ export function OnboardingWizard({
                   <p className="gaolda-setting-desc">{t.noEnginesDetected}</p>
                 )}
               </div>
+
+              {!hasAiProvider && (
+                <div
+                  className="gaolda-onboarding-group gaolda-zero-config-card"
+                  data-testid="onboarding-zero-config-card"
+                >
+                  <div className="gaolda-zero-config-head">
+                    <strong>{t.zeroConfigTitle}</strong>
+                    {recommendedModel && (
+                      <span className="gaolda-badge gaolda-badge--ok">
+                        {t.zeroConfigRecommendedBadge}: {recommendedModel.name} (
+                        {formatGigabytes(recommendedModel.sizeBytes)})
+                      </span>
+                    )}
+                  </div>
+                  <p className="gaolda-setting-desc">
+                    {offlineMode ? t.zeroConfigOfflineHint : t.zeroConfigSubtitle}
+                  </p>
+
+                  {oneClickPhase !== "idle" && oneClickPhase !== "done" && (
+                    <output className="gaolda-zero-config-progress">
+                      <span>
+                        {oneClickPhase === "runtime"
+                          ? t.zeroConfigInstallingRuntime
+                          : oneClickPhase === "model"
+                            ? t.zeroConfigDownloadingModel
+                            : t.zeroConfigLoadingModel}
+                        {oneClickPercent !== null ? ` (${oneClickPercent}%)` : ""}
+                      </span>
+                      <div className="gaolda-progress-track">
+                        <div
+                          className="gaolda-progress-fill"
+                          style={{ width: `${oneClickPercent ?? 15}%` }}
+                        />
+                      </div>
+                    </output>
+                  )}
+
+                  {oneClickError && (
+                    <div className="gaolda-banner-error" role="alert">
+                      {oneClickError}
+                    </div>
+                  )}
+
+                  <div className="gaolda-actions">
+                    {oneClickPhase === "runtime" ||
+                    oneClickPhase === "model" ||
+                    oneClickPhase === "loading" ? (
+                      oneClickDownloadId && (
+                        <button
+                          type="button"
+                          className="gaolda-btn gaolda-btn--danger"
+                          onClick={() => void handleCancelOneClick()}
+                        >
+                          {t.zeroConfigCancelBtn}
+                        </button>
+                      )
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="gaolda-btn gaolda-btn--primary"
+                          disabled={offlineMode}
+                          onClick={() => void handleOneClickLocalAi()}
+                        >
+                          {t.zeroConfigInstallBtn}
+                        </button>
+                        {onOpenCloudSetup && (
+                          <button
+                            type="button"
+                            className="gaolda-btn"
+                            disabled={finishing}
+                            onClick={() => void onOpenCloudSetup()}
+                          >
+                            {t.zeroConfigCloudBtn}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="gaolda-btn-ghost"
+                          onClick={() => {
+                            void onChangeStartupMode("ide-only");
+                            setStep(3);
+                          }}
+                        >
+                          {t.zeroConfigEditorOnlyBtn}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {oneClickPhase === "done" && (
+                <output className="gaolda-onboarding-result">{t.zeroConfigReadyNotice}</output>
+              )}
             </div>
           )}
 

@@ -21,6 +21,7 @@ import {
   type TurnTokenEstimate,
   createModelHubRpc,
 } from "../services/daemonClient.js";
+import { pickRecommendedLocalModel } from "./OnboardingWizard.js";
 
 export type ModelHubTab = "local" | "discover" | "external" | "cloud";
 
@@ -29,6 +30,7 @@ export interface ModelHubViewProps {
   hardware: HardwareSnapshot | null;
   offlineMode: boolean;
   busy: boolean;
+  initialTab?: ModelHubTab;
   onRefreshHardware: () => Promise<void>;
   onOpenPerformance: () => void;
   pickFile?: (opts?: PickNativeFileOptions) => Promise<string | null>;
@@ -341,6 +343,7 @@ export function ModelHubView({
   hardware,
   offlineMode,
   busy,
+  initialTab,
   onRefreshHardware,
   onOpenPerformance,
   pickFile,
@@ -349,7 +352,11 @@ export function ModelHubView({
   const t = messages.settings.modelos;
   const rpc = useMemo(() => createModelHubRpc(client), [client]);
 
-  const [activeTab, setActiveTab] = useState<ModelHubTab>("local");
+  const [activeTab, setActiveTab] = useState<ModelHubTab>(initialTab ?? "local");
+  const [quickSetupPhase, setQuickSetupPhase] = useState<
+    "idle" | "runtime" | "model" | "loading" | "done"
+  >("idle");
+  const [quickSetupDownloadId, setQuickSetupDownloadId] = useState<string | null>(null);
   const [hubBusy, setHubBusy] = useState(false);
   const [hubError, setHubError] = useState<string | null>(null);
   const [hubNotice, setHubNotice] = useState<string | null>(null);
@@ -597,18 +604,37 @@ export function ModelHubView({
   }, [computeAndCacheEstimates, refreshTokenBudgetPreview, rpc]);
 
   useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  useEffect(() => {
     hasLoadedHubRef.current = false;
     routerDirtyRef.current = false;
     let cancelled = false;
-    void refreshHubState().finally(() => {
-      if (!cancelled) {
-        hasLoadedHubRef.current = true;
-      }
-    });
+    void refreshHubState()
+      .then(() => {
+        if (cancelled) return;
+        // Auto-discover local Ollama / LM Studio silently on mount without blocking Local tab
+        void rpc
+          .discoverProviders({ lanHosts: routingRef.current.lanHosts })
+          .then((res) => {
+            if (!cancelled && mountedRef.current && Array.isArray(res)) {
+              setDiscoveredProviders(res.filter(isExternalProviderDiscovery));
+            }
+          })
+          .catch(() => undefined);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          hasLoadedHubRef.current = true;
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [refreshHubState]);
+  }, [refreshHubState, rpc]);
 
   useEffect(() => {
     if (!hasLoadedHubRef.current) {
@@ -1213,6 +1239,75 @@ export function ModelHubView({
     }
   }
 
+  const recommendedLocalModel = useMemo(
+    () => pickRecommendedLocalModel(catalog, hardware?.activeProfile ?? "eco"),
+    [catalog, hardware?.activeProfile],
+  );
+
+  async function handleOneClickQuickSetup(): Promise<void> {
+    if (offlineMode || hubBusy) return;
+    setHubBusy(true);
+    setHubError(null);
+    setHubNotice(null);
+    try {
+      if (!runtimeStatus.installed) {
+        setQuickSetupPhase("runtime");
+        const recRt = runtimeCatalog.find((e) => e.recommended) ?? runtimeCatalog[0];
+        if (!recRt) {
+          throw new Error("No verified llama-server runtime available for this platform.");
+        }
+        const rtDlId = `mh-rt-${Date.now()}`;
+        setQuickSetupDownloadId(rtDlId);
+        const rtStatus = await rpc.installRuntime({
+          url: recRt.downloadUrl,
+          expectedSha256: recRt.sha256,
+          backend: recRt.backend,
+          version: recRt.version,
+          fileName: recRt.fileName,
+          downloadId: rtDlId,
+        });
+        if (isLlamaRuntimeStatus(rtStatus)) {
+          setRuntimeStatus(rtStatus);
+        }
+      }
+
+      if (localModels.length === 0) {
+        if (!recommendedLocalModel) {
+          throw new Error("No curated coding model available in catalog.");
+        }
+        setQuickSetupPhase("model");
+        const modelDlId = `mh-model-${Date.now()}`;
+        setQuickSetupDownloadId(modelDlId);
+        const downloaded = await rpc.downloadModel({
+          catalogId: recommendedLocalModel.id,
+          fileName: recommendedLocalModel.fileName,
+          source: "catalog",
+          downloadId: modelDlId,
+        });
+        setQuickSetupDownloadId(null);
+        setQuickSetupPhase("loading");
+        await rpc.loadModel({ id: downloaded.id });
+      } else if (activeModel.state === "unloaded" && localModels[0]) {
+        setQuickSetupPhase("loading");
+        await rpc.loadModel({ id: localModels[0].id });
+      }
+
+      setQuickSetupPhase("done");
+      setHubNotice(t.quickSetup.readyNotice);
+      await refreshHubState();
+    } catch (err) {
+      if (isDownloadCancelledError(err)) {
+        setHubNotice(t.discover.downloadStates.cancelled);
+      } else {
+        setHubError(extractErrorMessage(err));
+      }
+      setQuickSetupPhase("idle");
+    } finally {
+      setQuickSetupDownloadId(null);
+      setHubBusy(false);
+    }
+  }
+
   const activeDownloads = Object.values(downloadsById);
   const existingEditingProvider = cloudProviders.find((p) => p.id === cloudId.trim());
 
@@ -1379,6 +1474,64 @@ export function ModelHubView({
       {/* Sub-Tab 1: Local GGUF & Runtime + USB Import */}
       {activeTab === "local" && (
         <div className="gaolda-mh-tab-panel">
+          {(!runtimeStatus.installed || localModels.length === 0) && (
+            <div
+              className="gaolda-mh-card gaolda-zero-config-card"
+              data-testid="model-hub-quick-setup"
+            >
+              <div className="gaolda-mh-card-head">
+                <div>
+                  <h2 className="gaolda-section-heading">{t.quickSetup.title}</h2>
+                  <p className="gaolda-setting-desc">
+                    {offlineMode ? t.quickSetup.offlineHint : t.quickSetup.desc}
+                  </p>
+                </div>
+                {recommendedLocalModel && (
+                  <span className="gaolda-badge gaolda-badge--ok">
+                    {t.quickSetup.recommendedBadge}: {recommendedLocalModel.name} (
+                    {formatBytes(recommendedLocalModel.sizeBytes)})
+                  </span>
+                )}
+              </div>
+              {quickSetupPhase !== "idle" && quickSetupPhase !== "done" && (
+                <output className="gaolda-setting-desc">
+                  {quickSetupPhase === "runtime"
+                    ? t.quickSetup.installingRuntime
+                    : quickSetupPhase === "model"
+                      ? t.quickSetup.downloadingModel
+                      : t.quickSetup.loadingModel}
+                </output>
+              )}
+              <div className="gaolda-actions">
+                <button
+                  type="button"
+                  className="gaolda-btn gaolda-btn--primary"
+                  disabled={offlineMode || hubBusy}
+                  onClick={() => void handleOneClickQuickSetup()}
+                >
+                  {t.quickSetup.installBtn}
+                </button>
+                {quickSetupDownloadId && (
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--danger"
+                    onClick={() => void handleCancelDownload(quickSetupDownloadId)}
+                  >
+                    {t.quickSetup.cancelBtn}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="gaolda-btn"
+                  disabled={hubBusy}
+                  onClick={() => setActiveTab("cloud")}
+                >
+                  {t.quickSetup.cloudBtn}
+                </button>
+              </div>
+            </div>
+          )}
+
           {pendingRedConfirm && (
             <div
               className="gaolda-confirm-dialog"

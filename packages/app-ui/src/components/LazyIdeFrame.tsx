@@ -1,4 +1,4 @@
-import type { AgentHostStatus, ThemeId } from "@gaolda/contracts";
+import type { AgentHostStatus, DockTabId, ThemeId } from "@gaolda/contracts";
 import {
   type FormEvent,
   type PointerEvent as ReactPointerEvent,
@@ -15,7 +15,7 @@ import type { SettingsSection } from "./SettingsView.js";
 import { SpecGraphView } from "./SpecGraphView.js";
 import { WorktreeFleetPanel } from "./WorktreeFleetPanel.js";
 
-export type IdeDockTab = "agents" | "preview" | "specs" | "worktrees";
+export type IdeDockTab = DockTabId;
 
 const DOCK_WIDTH_STORAGE_KEY = "gaolda.ideDockWidth";
 const DEFAULT_DOCK_WIDTH = 380;
@@ -92,6 +92,10 @@ function normalizeComparablePath(rawPath: string): string {
 export interface LazyIdeFrameProps {
   client?: DaemonClient;
   offlineMode?: boolean;
+  isActive?: boolean;
+  allowAgentDock?: boolean;
+  ideHibernatedByUser?: boolean;
+  agentHibernatedByUser?: boolean;
   activeProject: Project | null;
   projects?: Project[];
   onSelectProject?: (projectId: string) => void;
@@ -102,6 +106,8 @@ export interface LazyIdeFrameProps {
   onOpenAgentPanel?: () => void;
   dockTab?: IdeDockTab;
   onSelectDockTab?: (tab: IdeDockTab) => void;
+  dockWidth?: number;
+  onChangeDockWidth?: (width: number) => void;
   onPromotedWorktreeToIde?: (ideStatus: IdeHostStatus) => void;
   onEnsureAgent?: (projectId?: string) => Promise<void>;
   onClearAgentSessions?: () => Promise<void>;
@@ -121,6 +127,10 @@ export interface LazyIdeFrameProps {
 export function LazyIdeFrame({
   client,
   offlineMode = false,
+  isActive = true,
+  allowAgentDock = true,
+  ideHibernatedByUser = false,
+  agentHibernatedByUser = false,
   activeProject,
   projects = [],
   onSelectProject,
@@ -131,6 +141,8 @@ export function LazyIdeFrame({
   onOpenAgentPanel,
   dockTab: controlledDockTab,
   onSelectDockTab,
+  dockWidth: controlledDockWidth,
+  onChangeDockWidth,
   onPromotedWorktreeToIde,
   onEnsureAgent,
   onClearAgentSessions,
@@ -166,8 +178,18 @@ export function LazyIdeFrame({
   const [agentDockEnsuring, setAgentDockEnsuring] = useState(false);
   const [agentDockError, setAgentDockError] = useState<string | null>(null);
   const [internalDockTab, setInternalDockTab] = useState<IdeDockTab>("agents");
-  const [dockWidth, setDockWidth] = useState<number>(readInitialDockWidth);
+  const [internalDockWidth, setInternalDockWidth] = useState<number>(readInitialDockWidth);
   const [resizingDock, setResizingDock] = useState(false);
+  const dockWidth = controlledDockWidth ?? internalDockWidth;
+  const setDockWidth = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      const resolved = typeof next === "function" ? next(dockWidth) : next;
+      const clamped = Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, Math.round(resolved)));
+      setInternalDockWidth(clamped);
+      onChangeDockWidth?.(clamped);
+    },
+    [dockWidth, onChangeDockWidth],
+  );
 
   const activeDockTab = controlledDockTab ?? internalDockTab;
   const setActiveDockTab = useCallback(
@@ -211,7 +233,7 @@ export function LazyIdeFrame({
       window.addEventListener("pointermove", handleMove);
       window.addEventListener("pointerup", handleUp);
     },
-    [dockWidth],
+    [dockWidth, setDockWidth],
   );
 
   const lastRequestedProjectIdRef = useRef<string | null>(null);
@@ -252,7 +274,8 @@ export function LazyIdeFrame({
     }
   }, [ideStatus.state]);
 
-  const hibernatedManually = activeProjectId !== null && hibernatedForProjectId === activeProjectId;
+  const hibernatedManually =
+    ideHibernatedByUser || (activeProjectId !== null && hibernatedForProjectId === activeProjectId);
   const bootError =
     activeProjectId !== null && bootErrorState?.projectId === activeProjectId
       ? bootErrorState.message
@@ -327,7 +350,7 @@ export function LazyIdeFrame({
   );
 
   useEffect(() => {
-    if (!activeProject || hibernatedManually || hibernating) {
+    if (!isActive || !activeProject || hibernatedManually || hibernating) {
       return;
     }
 
@@ -345,6 +368,7 @@ export function LazyIdeFrame({
 
     startEnsure(activeProject.id);
   }, [
+    isActive,
     activeProject,
     hibernatedManually,
     hibernating,
@@ -358,9 +382,13 @@ export function LazyIdeFrame({
 
   useEffect(() => {
     if (
+      !isActive ||
+      !allowAgentDock ||
+      agentHibernatedByUser ||
       !activeProject ||
       !isReadyForActiveProject ||
       !agentPanelOpen ||
+      activeDockTab !== "agents" ||
       !onEnsureAgent ||
       !agentStatus
     ) {
@@ -394,7 +422,17 @@ export function LazyIdeFrame({
           setAgentDockEnsuring(false);
         }
       });
-  }, [activeProject, agentPanelOpen, agentStatus, isReadyForActiveProject, onEnsureAgent]);
+  }, [
+    isActive,
+    allowAgentDock,
+    agentHibernatedByUser,
+    activeProject,
+    activeDockTab,
+    agentPanelOpen,
+    agentStatus,
+    isReadyForActiveProject,
+    onEnsureAgent,
+  ]);
 
   async function handleHibernateClick(): Promise<void> {
     if (isBusy) return;
@@ -592,7 +630,7 @@ export function LazyIdeFrame({
             <div className="gaolda-shortcut-list">
               <button type="button" className="gaolda-shortcut-row" onClick={onGoToAgents}>
                 <span>{t.shortcutAgents}</span>
-                <kbd className="gaolda-kbd">⌘E</kbd>
+                <kbd className="gaolda-kbd">⌘⌥3</kbd>
               </button>
               <button
                 type="button"
@@ -651,12 +689,19 @@ export function LazyIdeFrame({
   }
 
   if (isReadyForActiveProject && ideStatus.url) {
-    const showAgentDock = agentPanelOpen && agentStatus !== undefined;
+    const showAgentDock = allowAgentDock && agentPanelOpen && agentStatus !== undefined;
     const dockAgentReady =
-      agentStatus?.state === "ready" && agentStatus.url !== null && !agentDockEnsuring;
+      !agentHibernatedByUser &&
+      agentStatus?.state === "ready" &&
+      agentStatus.url !== null &&
+      !agentDockEnsuring;
 
     const dockMeta: Record<IdeDockTab, { label: string; shortTitle: string }> = {
       agents: { label: messages.topbar.agentsTab, shortTitle: messages.topbar.agentsTab },
+      terminals: {
+        label: messages.ide.terminalsDockTitle,
+        shortTitle: messages.ide.terminalsDockTitle,
+      },
       preview: {
         label: messages.settings.categories.browserPreview,
         shortTitle: messages.settings.categories.browserPreview,
@@ -729,7 +774,7 @@ export function LazyIdeFrame({
                       <button
                         type="button"
                         className="gaolda-icon-btn"
-                        aria-label="API Keys"
+                        aria-label={messages.topbar.apiKeysTooltip}
                         title={messages.settings.categories.modelos}
                         onClick={() => onOpenSettings("modelos")}
                       >
@@ -759,8 +804,8 @@ export function LazyIdeFrame({
                         <button
                           type="button"
                           className="gaolda-icon-btn"
-                          aria-label="Clear saved chats"
-                          title="Clear saved chats"
+                          aria-label={messages.topbar.clearSavedChats}
+                          title={messages.topbar.clearSavedChats}
                           disabled={busy || agentDockEnsuring}
                           onClick={() => {
                             lastRequestedAgentProjectIdRef.current = null;
@@ -793,7 +838,7 @@ export function LazyIdeFrame({
                           type="button"
                           className="gaolda-icon-btn"
                           aria-label={messages.topbar.toggleAgentPanel}
-                          title={`${messages.topbar.toggleAgentPanel} (⌘L)`}
+                          title={`${messages.topbar.toggleAgentPanel} (⌘⌥L)`}
                           onClick={onToggleAgentPanel}
                         >
                           <svg
@@ -857,9 +902,13 @@ export function LazyIdeFrame({
                       </div>
                     ) : (
                       <div className="gaolda-ide-dock-state">
-                        <p className="gaolda-setting-desc">{messages.agents.bootingTitle}</p>
+                        <p className="gaolda-setting-desc">
+                          {agentHibernatedByUser
+                            ? messages.agents.hibernatedTitle
+                            : messages.agents.bootingTitle}
+                        </p>
                         {!agentDockEnsuring &&
-                          agentStatus.state === "hibernated" &&
+                          (agentHibernatedByUser || agentStatus.state === "hibernated") &&
                           onEnsureAgent && (
                             <button
                               type="button"
@@ -925,7 +974,7 @@ export function LazyIdeFrame({
               </aside>
             </>
           )}
-          {client && agentStatus !== undefined && (
+          {allowAgentDock && client && agentStatus !== undefined && (
             <nav
               className="gaolda-right-rail"
               role="tablist"
@@ -937,7 +986,7 @@ export function LazyIdeFrame({
                 role="tab"
                 aria-selected={agentPanelOpen && activeDockTab === "agents"}
                 aria-label={dockMeta.agents.label}
-                title={`${dockMeta.agents.label} (⌘L)`}
+                title={`${dockMeta.agents.label} (⌘⌥L)`}
                 className={`gaolda-right-rail-btn ${agentPanelOpen && activeDockTab === "agents" ? "gaolda-right-rail-btn--active" : ""}`}
                 onClick={() => handleRailTabClick("agents")}
               >
@@ -951,6 +1000,34 @@ export function LazyIdeFrame({
                   <circle cx="7.5" cy="8" r="0.9" fill="currentColor" />
                   <circle cx="10" cy="8" r="0.9" fill="currentColor" />
                   <circle cx="12.5" cy="8" r="0.9" fill="currentColor" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={agentPanelOpen && activeDockTab === "terminals"}
+                aria-label={dockMeta.terminals.label}
+                title={`${dockMeta.terminals.label} (⌘⌥J)`}
+                className={`gaolda-right-rail-btn ${agentPanelOpen && activeDockTab === "terminals" ? "gaolda-right-rail-btn--active" : ""}`}
+                onClick={() => handleRailTabClick("terminals")}
+              >
+                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <rect
+                    x="2.75"
+                    y="3.75"
+                    width="14.5"
+                    height="12.5"
+                    rx="1.75"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                  <path
+                    d="m6.25 8 2.5 2-2.5 2M10.25 12h3.5"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
                 </svg>
               </button>
               <button

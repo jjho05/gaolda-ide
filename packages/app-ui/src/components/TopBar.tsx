@@ -1,9 +1,9 @@
-import type { ThemeId } from "@gaolda/contracts";
+import type { ThemeId, WorkbenchModeId } from "@gaolda/contracts";
 import type { Messages } from "../i18n/messages.js";
 import type { Project } from "../services/daemonClient.js";
 import { CamaraAbiertaMark } from "./CamaraAbiertaMark.js";
 
-export type WorkbenchMode = "ide" | "app";
+export type WorkbenchMode = WorkbenchModeId;
 
 export interface TopBarProps {
   activeMode: WorkbenchMode;
@@ -22,6 +22,9 @@ export interface TopBarProps {
   onToggleAgentPanel?: () => void;
   canHibernateIde?: boolean;
   onHibernateIde?: () => void;
+  canHibernateAgents?: boolean;
+  onHibernateAgents?: () => void;
+  onOpenCommandPalette?: () => void;
   onToggleSettings: () => void;
   activeWorktreeBranch?: string | null;
   onReturnToMainRepo?: () => void;
@@ -50,6 +53,9 @@ export function TopBar({
   onToggleAgentPanel,
   canHibernateIde = false,
   onHibernateIde,
+  canHibernateAgents = false,
+  onHibernateAgents,
+  onOpenCommandPalette,
   onToggleSettings,
   activeWorktreeBranch,
   onReturnToMainRepo,
@@ -60,9 +66,10 @@ export function TopBar({
   theme,
   messages,
 }: TopBarProps) {
-  const modeTabs: ReadonlyArray<{ mode: WorkbenchMode; label: string }> = [
-    { mode: "ide", label: messages.topbar.ideTab },
-    { mode: "app", label: messages.topbar.agentsTab },
+  const modeTabs: ReadonlyArray<{ mode: WorkbenchMode; label: string; shortcut: string }> = [
+    { mode: "ide", label: messages.topbar.ideTab, shortcut: "⌘⌥1" },
+    { mode: "ide-only", label: messages.topbar.ideOnlyTab, shortcut: "⌘⌥2" },
+    { mode: "app", label: messages.topbar.agentsTab, shortcut: "⌘⌥3" },
   ];
   const activeProject =
     activeProjectId !== null ? (projects.find((p) => p.id === activeProjectId) ?? null) : null;
@@ -80,7 +87,7 @@ export function TopBar({
             className={`gaolda-icon-btn ${sidebarVisible && !settingsOpen ? "gaolda-icon-btn--active" : ""}`}
             aria-label={messages.topbar.toggleSidebar}
             aria-pressed={sidebarVisible}
-            title={`${messages.topbar.toggleSidebar} (⌘B)`}
+            title={`${messages.topbar.toggleSidebar} (⌘⌥B)`}
             onClick={onToggleSidebar}
           >
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -110,7 +117,7 @@ export function TopBar({
           role="tablist"
           aria-label={messages.topbar.modeTablistLabel}
         >
-          {modeTabs.map(({ mode, label }) => {
+          {modeTabs.map(({ mode, label, shortcut }) => {
             const selected = !settingsOpen && activeMode === mode;
             return (
               <button
@@ -118,6 +125,7 @@ export function TopBar({
                 type="button"
                 role="tab"
                 aria-selected={selected}
+                title={`${label} (${shortcut})`}
                 className="gaolda-tab"
                 onClick={() => onSelectMode(mode)}
               >
@@ -215,6 +223,27 @@ export function TopBar({
           </div>
         )}
 
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            className="gaolda-topbar-kbd-btn"
+            aria-label={messages.topbar.commandPalette}
+            title={`${messages.topbar.commandPalette} (⌘⇧P)`}
+            onClick={onOpenCommandPalette}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.35" />
+              <path
+                d="M10.5 10.5 14 14"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+              />
+            </svg>
+            <kbd>⌘⇧P</kbd>
+          </button>
+        )}
+
         {onOpenCursorOverlay && activeProject && (
           <button
             type="button"
@@ -232,7 +261,7 @@ export function TopBar({
                 strokeLinejoin="round"
               />
             </svg>
-            <kbd>⌘K</kbd>
+            <kbd>⌘⌥K</kbd>
           </button>
         )}
 
@@ -260,7 +289,7 @@ export function TopBar({
           <button
             type="button"
             className="gaolda-icon-btn"
-            aria-label="API Keys"
+            aria-label={messages.topbar.apiKeysTooltip}
             title={messages.settings.categories.modelos}
             onClick={onOpenModels}
             disabled={busy}
@@ -281,8 +310,8 @@ export function TopBar({
           <button
             type="button"
             className="gaolda-icon-btn"
-            aria-label="Clear saved chats"
-            title="Clear saved chats"
+            aria-label={messages.topbar.clearSavedChats}
+            title={messages.topbar.clearSavedChats}
             onClick={onClearAgentSessions}
             disabled={busy}
           >
@@ -298,39 +327,62 @@ export function TopBar({
           </button>
         )}
 
-        {!settingsOpen && activeMode === "ide" && activeProject && onToggleAgentPanel && (
+        {!settingsOpen && activeMode === "app" && canHibernateAgents && onHibernateAgents && (
           <button
             type="button"
-            className={`gaolda-icon-btn ${agentPanelOpen ? "gaolda-icon-btn--active" : ""}`}
-            aria-label={messages.topbar.toggleAgentPanel}
-            aria-pressed={agentPanelOpen}
-            title={`${messages.topbar.toggleAgentPanel} (⌘L)`}
-            onClick={onToggleAgentPanel}
+            className="gaolda-icon-btn"
+            aria-label={messages.agents.hibernateAgents}
+            title={messages.agents.hibernateAgents}
+            onClick={onHibernateAgents}
+            disabled={busy}
           >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect
-                x="1.5"
-                y="2.5"
-                width="13"
-                height="11"
-                rx="1.5"
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M8 2.25v4.5M5.2 4.15a4.75 4.75 0 1 0 5.6 0"
                 stroke="currentColor"
-                strokeWidth="1.25"
-              />
-              <line
-                x1="10.25"
-                y1="2.5"
-                x2="10.25"
-                y2="13.5"
-                stroke="currentColor"
-                strokeWidth="1.25"
+                strokeWidth="1.35"
+                strokeLinecap="round"
               />
             </svg>
           </button>
         )}
 
         {!settingsOpen &&
-          activeMode === "ide" &&
+          (activeMode === "ide" || activeMode === "app") &&
+          activeProject &&
+          onToggleAgentPanel && (
+            <button
+              type="button"
+              className={`gaolda-icon-btn ${agentPanelOpen ? "gaolda-icon-btn--active" : ""}`}
+              aria-label={messages.topbar.toggleAgentPanel}
+              aria-pressed={agentPanelOpen}
+              title={`${messages.topbar.toggleAgentPanel} (⌘⌥L)`}
+              onClick={onToggleAgentPanel}
+            >
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect
+                  x="1.5"
+                  y="2.5"
+                  width="13"
+                  height="11"
+                  rx="1.5"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                />
+                <line
+                  x1="10.25"
+                  y1="2.5"
+                  x2="10.25"
+                  y2="13.5"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                />
+              </svg>
+            </button>
+          )}
+
+        {!settingsOpen &&
+          (activeMode === "ide" || activeMode === "ide-only") &&
           activeProject &&
           canHibernateIde &&
           onHibernateIde && (

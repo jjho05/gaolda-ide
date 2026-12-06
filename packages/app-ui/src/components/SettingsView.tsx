@@ -24,7 +24,7 @@ import {
   defaultDesktopUpdaterBridge,
 } from "../services/updaterClient.js";
 import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
-import { ModelHubView } from "./ModelHubView.js";
+import { type ModelHubTab, ModelHubView } from "./ModelHubView.js";
 import { SpecGraphView } from "./SpecGraphView.js";
 import { TrustMcpSkillsView } from "./TrustMcpSkillsView.js";
 import { WorktreeFleetPanel } from "./WorktreeFleetPanel.js";
@@ -73,6 +73,7 @@ export interface SettingsViewProps {
   onSelectProfile: (profile: ResourceProfile) => Promise<void>;
   onRefreshHardware: () => Promise<void>;
   onOpenOnboarding?: () => void;
+  initialModelHubTab?: ModelHubTab;
   updaterBridge?: DesktopUpdaterBridge;
   autoCheckUpdates?: boolean;
   onAutoCheckUpdatesHandled?: () => void;
@@ -140,12 +141,14 @@ export function SettingsView({
   onSelectProfile,
   onRefreshHardware,
   onOpenOnboarding,
+  initialModelHubTab,
   updaterBridge = defaultDesktopUpdaterBridge,
   autoCheckUpdates = false,
   onAutoCheckUpdatesHandled,
   messages,
 }: SettingsViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<
     | "idle"
@@ -285,25 +288,25 @@ export function SettingsView({
     }
   }
 
-  const editorCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
+  const essentialCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
     { id: "general", label: t.categories.general },
-    { id: "editor", label: t.categories.editor },
-    { id: "files", label: t.categories.files },
-  ];
-
-  const gaoldaCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
     { id: "modelos", label: t.categories.modelos },
     { id: "agentes", label: t.categories.agentes },
-    { id: "extensiones", label: t.categories.extensiones },
-    { id: "rendimiento", label: t.categories.rendimiento },
     { id: "privacidad", label: t.categories.privacidad },
   ];
 
-  const toolCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
+  const advancedCategories: ReadonlyArray<{ id: SettingsSection; label: string }> = [
+    { id: "editor", label: t.categories.editor },
+    { id: "files", label: t.categories.files },
+    { id: "extensiones", label: t.categories.extensiones },
     { id: "spec-graph", label: t.categories.specGraph },
     { id: "browser-preview", label: t.categories.browserPreview },
+    { id: "rendimiento", label: t.categories.rendimiento },
     { id: "about", label: t.categories.about },
   ];
+
+  const activeIsAdvanced = advancedCategories.some((c) => c.id === activeSection);
+  const showAdvancedList = advancedOpen || activeIsAdvanced || searchQuery.trim().length > 0;
 
   function getProfileTarget(profile: ResourceProfile): string {
     if (profile === "eco") return t.rendimiento.ecoTarget;
@@ -463,8 +466,8 @@ export function SettingsView({
         </div>
 
         <nav className="gaolda-settings-nav" aria-label={t.regionLabel}>
-          <div className="gaolda-settings-group-label">{t.groups.editorWorkbench}</div>
-          {editorCategories.map((cat) => {
+          <div className="gaolda-settings-group-label">{t.groups.essentials}</div>
+          {essentialCategories.map((cat) => {
             const active = !isSearching && activeSection === cat.id;
             return (
               <button
@@ -482,45 +485,35 @@ export function SettingsView({
             );
           })}
 
-          <div className="gaolda-settings-group-label">{t.groups.gaoldaAi}</div>
-          {gaoldaCategories.map((cat) => {
-            const active = !isSearching && activeSection === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                className={`gaolda-settings-nav-item ${active ? "gaolda-settings-nav-item--active" : ""}`}
-                aria-current={active ? "page" : undefined}
-                onClick={() => {
-                  setSearchQuery("");
-                  onSelectSection(cat.id);
-                }}
-              >
-                {cat.label}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            className="gaolda-settings-group-toggle"
+            aria-expanded={showAdvancedList}
+            aria-label={showAdvancedList ? t.groups.hideAdvanced : t.groups.showAdvanced}
+            onClick={() => setAdvancedOpen((prev) => !(prev || activeIsAdvanced))}
+          >
+            <span>{t.groups.advanced}</span>
+            <span aria-hidden="true">{showAdvancedList ? "▾" : "▸"}</span>
+          </button>
 
-          <div className="gaolda-settings-group-label">
-            {locale === "es" ? "Herramientas" : "Tools"}
-          </div>
-          {toolCategories.map((cat) => {
-            const active = !isSearching && activeSection === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                className={`gaolda-settings-nav-item ${active ? "gaolda-settings-nav-item--active" : ""}`}
-                aria-current={active ? "page" : undefined}
-                onClick={() => {
-                  setSearchQuery("");
-                  onSelectSection(cat.id);
-                }}
-              >
-                {cat.label}
-              </button>
-            );
-          })}
+          {showAdvancedList &&
+            advancedCategories.map((cat) => {
+              const active = !isSearching && activeSection === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`gaolda-settings-nav-item ${active ? "gaolda-settings-nav-item--active" : ""}`}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => {
+                    setSearchQuery("");
+                    onSelectSection(cat.id);
+                  }}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
         </nav>
       </aside>
 
@@ -616,12 +609,16 @@ export function SettingsView({
                     className="gaolda-select"
                     value={startupMode}
                     onChange={(e) => {
-                      const next = e.target.value === "app" ? "app" : "ide";
+                      const raw = e.target.value;
+                      const next: StartupMode =
+                        raw === "app" || raw === "ide-only" || raw === "remember" ? raw : "ide";
                       void onChangeStartupMode(next);
                     }}
                   >
                     <option value="ide">{t.general.startupIde}</option>
+                    <option value="ide-only">{t.general.startupIdeOnly}</option>
                     <option value="app">{t.general.startupApp}</option>
+                    <option value="remember">{t.general.startupRemember}</option>
                   </select>
                 </div>
               )}
@@ -1285,6 +1282,7 @@ export function SettingsView({
             hardware={hardware}
             offlineMode={offlineMode}
             busy={busy}
+            {...(initialModelHubTab !== undefined ? { initialTab: initialModelHubTab } : {})}
             onRefreshHardware={onRefreshHardware}
             onOpenPerformance={() => onSelectSection("rendimiento")}
             {...(pickFile !== undefined ? { pickFile } : {})}

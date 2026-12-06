@@ -1,17 +1,21 @@
 import type {
   AgentHostStatus,
+  DockTabId,
   EditorSettings,
   EditorSettingsPatch,
   Locale,
   StartupMode,
   ThemeId,
   UiPreferencesPatch,
+  WorkbenchModeId,
 } from "@gaolda/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityBar } from "./components/ActivityBar.js";
+import { CommandPalette, type CommandPaletteAction } from "./components/CommandPalette.js";
 import { CursorOverlay, type CursorOverlayTab } from "./components/CursorOverlay.js";
 import { type IdeDockTab, LazyIdeFrame } from "./components/LazyIdeFrame.js";
 import { ModeAppView } from "./components/ModeAppView.js";
+import type { ModelHubTab } from "./components/ModelHubView.js";
 import { OnboardingWizard } from "./components/OnboardingWizard.js";
 import { type SettingsSection, SettingsView } from "./components/SettingsView.js";
 import { StatusBar } from "./components/StatusBar.js";
@@ -217,6 +221,20 @@ function isProjectList(raw: unknown): raw is Project[] {
   return Array.isArray(raw) && raw.every(isProject);
 }
 
+function isWorkbenchMode(value: unknown): value is WorkbenchModeId {
+  return value === "ide" || value === "ide-only" || value === "app";
+}
+
+function isDockTab(value: unknown): value is DockTabId {
+  return (
+    value === "agents" ||
+    value === "terminals" ||
+    value === "preview" ||
+    value === "specs" ||
+    value === "worktrees"
+  );
+}
+
 function parsePartialUiPreferences(raw: unknown): UiPreferencesPatch {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return {};
@@ -229,7 +247,12 @@ function parsePartialUiPreferences(raw: unknown): UiPreferencesPatch {
   if (obj.theme === "gaolda-dark" || obj.theme === "gaolda-light") {
     patch.theme = obj.theme;
   }
-  if (obj.startupMode === "ide" || obj.startupMode === "app") {
+  if (
+    obj.startupMode === "ide" ||
+    obj.startupMode === "ide-only" ||
+    obj.startupMode === "app" ||
+    obj.startupMode === "remember"
+  ) {
     patch.startupMode = obj.startupMode;
   }
   if (typeof obj.offlineMode === "boolean") {
@@ -243,6 +266,26 @@ function parsePartialUiPreferences(raw: unknown): UiPreferencesPatch {
   }
   if (typeof obj.workspaceClosed === "boolean") {
     patch.workspaceClosed = obj.workspaceClosed;
+  }
+  if (isWorkbenchMode(obj.lastWorkbenchMode)) {
+    patch.lastWorkbenchMode = obj.lastWorkbenchMode;
+  }
+  if (typeof obj.agentPanelOpen === "boolean") {
+    patch.agentPanelOpen = obj.agentPanelOpen;
+  }
+  if (isDockTab(obj.dockTab)) {
+    patch.dockTab = obj.dockTab;
+  }
+  if (
+    typeof obj.dockWidth === "number" &&
+    Number.isInteger(obj.dockWidth) &&
+    obj.dockWidth >= 280 &&
+    obj.dockWidth <= 680
+  ) {
+    patch.dockWidth = obj.dockWidth;
+  }
+  if (typeof obj.sidebarVisible === "boolean") {
+    patch.sidebarVisible = obj.sidebarVisible;
   }
   return patch;
 }
@@ -279,19 +322,27 @@ export function App({
   const [editorSettings, setEditorSettings] = useState<EditorSettings>(DEFAULT_EDITOR_SETTINGS);
 
   const [mode, setMode] = useState<WorkbenchMode>(initialMode ?? "ide");
+  const [ideMounted, setIdeMounted] = useState<boolean>((initialMode ?? "ide") !== "app");
+  const [agentsMounted, setAgentsMounted] = useState<boolean>((initialMode ?? "ide") === "app");
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
   const [onboardingOpen, setOnboardingOpen] = useState<boolean>(false);
   const [cursorOverlayOpen, setCursorOverlayOpen] = useState<boolean>(false);
   const [cursorOverlayTab, setCursorOverlayTab] = useState<CursorOverlayTab>("inline");
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [modelHubInitialTab, setModelHubInitialTab] = useState<ModelHubTab | undefined>(undefined);
   const [autoCheckUpdatesPending, setAutoCheckUpdatesPending] = useState<boolean>(false);
   const handleAutoCheckUpdatesHandled = useCallback(() => {
     setAutoCheckUpdatesPending(false);
   }, []);
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
   const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(true);
+  const [agentsDockOpen, setAgentsDockOpen] = useState<boolean>(false);
   const [dockTab, setDockTab] = useState<IdeDockTab>("agents");
+  const [dockWidth, setDockWidth] = useState<number>(380);
   const [showAddRepoForm, setShowAddRepoForm] = useState<boolean>(false);
+  const [ideHibernatedByUser, setIdeHibernatedByUser] = useState<boolean>(false);
+  const [agentHibernatedByUser, setAgentHibernatedByUser] = useState<boolean>(false);
 
   const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -316,7 +367,22 @@ export function App({
     startupMode: false,
     offlineMode: false,
     mode: false,
+    agentPanelOpen: false,
+    dockTab: false,
+    dockWidth: false,
+    sidebarVisible: false,
   });
+
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  useEffect(() => {
+    if (mode === "app") {
+      setAgentsMounted(true);
+    } else {
+      setIdeMounted(true);
+    }
+  }, [mode]);
 
   const pinnedPropsRef = useRef({
     hasInitialLocale: initialLocale !== undefined,
@@ -377,9 +443,30 @@ export function App({
           if (!pinnedPropsRef.current.hasInitialMode) {
             setStartupMode(prefs.startupMode);
             if (!userModifiedPrefsRef.current.mode) {
-              setMode(prefs.startupMode);
+              const resolvedMode: WorkbenchMode =
+                prefs.startupMode === "remember"
+                  ? (prefs.lastWorkbenchMode ?? "ide")
+                  : prefs.startupMode;
+              setMode(resolvedMode);
+              if (resolvedMode === "app") {
+                setAgentsMounted(true);
+              } else {
+                setIdeMounted(true);
+              }
             }
           }
+        }
+        if (prefs.agentPanelOpen !== undefined && !userModifiedPrefsRef.current.agentPanelOpen) {
+          setAgentPanelOpen(prefs.agentPanelOpen);
+        }
+        if (prefs.dockTab !== undefined && !userModifiedPrefsRef.current.dockTab) {
+          setDockTab(prefs.dockTab);
+        }
+        if (prefs.dockWidth !== undefined && !userModifiedPrefsRef.current.dockWidth) {
+          setDockWidth(prefs.dockWidth);
+        }
+        if (prefs.sidebarVisible !== undefined && !userModifiedPrefsRef.current.sidebarVisible) {
+          setSidebarVisible(prefs.sidebarVisible);
         }
         if (prefs.offlineMode !== undefined && !userModifiedPrefsRef.current.offlineMode) {
           setOfflineMode(prefs.offlineMode);
@@ -439,9 +526,17 @@ export function App({
 
     const unsubscribe = client.onEvent((event) => {
       if (event.method === "ide.status") {
-        setIdeStatus(normalizeIdeStatus(event.params));
+        const nextIde = normalizeIdeStatus(event.params);
+        setIdeStatus(nextIde);
+        if (nextIde.state !== "hibernated") {
+          setIdeHibernatedByUser(false);
+        }
       } else if (event.method === "agent.status") {
-        setAgentStatus(normalizeAgentStatus(event.params));
+        const nextAgent = normalizeAgentStatus(event.params);
+        setAgentStatus(nextAgent);
+        if (nextAgent.state !== "hibernated") {
+          setAgentHibernatedByUser(false);
+        }
       }
     });
 
@@ -451,55 +546,181 @@ export function App({
     };
   }, [client]);
 
+  const persistLayoutPatch = useCallback(
+    (patch: UiPreferencesPatch) => {
+      void client.call("settings.set", patch).catch(() => undefined);
+    },
+    [client],
+  );
+
+  const handleSelectMode = useCallback(
+    (nextMode: WorkbenchMode) => {
+      userModifiedPrefsRef.current.mode = true;
+      setSettingsOpen(false);
+      setMode(nextMode);
+      if (nextMode === "app") {
+        setAgentsMounted(true);
+      } else {
+        setIdeMounted(true);
+      }
+      persistLayoutPatch({ lastWorkbenchMode: nextMode });
+    },
+    [persistLayoutPatch],
+  );
+
+  const handleToggleSidebar = useCallback(() => {
+    userModifiedPrefsRef.current.sidebarVisible = true;
+    setSidebarVisible((prev) => {
+      const next = !prev;
+      persistLayoutPatch({ sidebarVisible: next });
+      return next;
+    });
+  }, [persistLayoutPatch]);
+
+  const handleToggleAgentPanel = useCallback(() => {
+    if (modeRef.current === "app") {
+      setAgentsDockOpen((prev) => !prev);
+      return;
+    }
+    if (modeRef.current === "ide-only") {
+      userModifiedPrefsRef.current.mode = true;
+      userModifiedPrefsRef.current.agentPanelOpen = true;
+      setSettingsOpen(false);
+      setMode("ide");
+      setIdeMounted(true);
+      setAgentPanelOpen(true);
+      persistLayoutPatch({ lastWorkbenchMode: "ide", agentPanelOpen: true });
+      return;
+    }
+    userModifiedPrefsRef.current.agentPanelOpen = true;
+    setAgentPanelOpen((prev) => {
+      const next = !prev;
+      persistLayoutPatch({ agentPanelOpen: next });
+      return next;
+    });
+  }, [persistLayoutPatch]);
+
+  const handleSelectDockTab = useCallback(
+    (nextTab: IdeDockTab) => {
+      userModifiedPrefsRef.current.dockTab = true;
+      setDockTab(nextTab);
+      persistLayoutPatch({ dockTab: nextTab });
+    },
+    [persistLayoutPatch],
+  );
+
+  const handleChangeDockWidth = useCallback(
+    (nextWidth: number) => {
+      const clamped = Math.max(280, Math.min(680, Math.round(nextWidth)));
+      userModifiedPrefsRef.current.dockWidth = true;
+      setDockWidth(clamped);
+      persistLayoutPatch({ dockWidth: clamped });
+    },
+    [persistLayoutPatch],
+  );
+
+  const handleOpenDockPanel = useCallback(
+    (tab: IdeDockTab) => {
+      setSettingsOpen(false);
+      handleSelectDockTab(tab);
+      if (modeRef.current === "app") {
+        setAgentsDockOpen(true);
+      } else {
+        if (modeRef.current === "ide-only") {
+          handleSelectMode("ide");
+        }
+        userModifiedPrefsRef.current.agentPanelOpen = true;
+        setAgentPanelOpen(true);
+        persistLayoutPatch({ agentPanelOpen: true });
+      }
+    },
+    [handleSelectDockTab, handleSelectMode, persistLayoutPatch],
+  );
+
+  const dispatchShellShortcutAction = useCallback(
+    (action: string) => {
+      if (action === "command-palette") {
+        setCommandPaletteOpen((prev) => !prev);
+      } else if (action === "toggle-settings") {
+        setSettingsOpen((prev) => !prev);
+      } else if (action === "open-folder") {
+        openFolderRef.current();
+      } else if (action === "mode-ide") {
+        handleSelectMode("ide");
+      } else if (action === "mode-ide-only") {
+        handleSelectMode("ide-only");
+      } else if (action === "mode-agents") {
+        handleSelectMode("app");
+      } else if (action === "toggle-mode") {
+        handleSelectMode(modeRef.current === "app" ? "ide" : "app");
+      } else if (action === "toggle-sidebar") {
+        handleToggleSidebar();
+      } else if (action === "toggle-agent-panel") {
+        handleToggleAgentPanel();
+      } else if (action === "cursor-inline") {
+        setCursorOverlayTab("inline");
+        setCursorOverlayOpen(true);
+      } else if (action === "cursor-composer") {
+        setCursorOverlayTab("composer");
+        setCursorOverlayOpen(true);
+      } else if (action === "terminal-deck") {
+        handleOpenDockPanel("terminals");
+      }
+    },
+    [handleOpenDockPanel, handleSelectMode, handleToggleAgentPanel, handleToggleSidebar],
+  );
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
       if (event.defaultPrevented) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (!(event.metaKey || event.ctrlKey)) return;
 
       const key = event.key.toLowerCase();
-      if (!event.shiftKey && key === "e") {
-        event.preventDefault();
-        userModifiedPrefsRef.current.mode = true;
-        setSettingsOpen(false);
-        setMode((prev) => (prev === "ide" ? "app" : "ide"));
+      const code = event.code;
+
+      if (!event.altKey) {
+        if (event.shiftKey && key === "p") {
+          event.preventDefault();
+          dispatchShellShortcutAction("command-palette");
+          return;
+        }
+        if ((!event.shiftKey && key === ",") || (event.shiftKey && key === "j")) {
+          event.preventDefault();
+          dispatchShellShortcutAction("toggle-settings");
+          return;
+        }
+        if (!event.shiftKey && key === "o") {
+          event.preventDefault();
+          dispatchShellShortcutAction("open-folder");
+        }
         return;
       }
 
-      if (!event.shiftKey && key === "b") {
+      if (event.shiftKey) return;
+      if (key === "1" || code === "Digit1") {
         event.preventDefault();
-        setSidebarVisible((prev) => !prev);
-        return;
-      }
-
-      if ((!event.shiftKey && key === ",") || (event.shiftKey && key === "j")) {
+        dispatchShellShortcutAction("mode-ide");
+      } else if (key === "2" || code === "Digit2") {
         event.preventDefault();
-        setSettingsOpen((prev) => !prev);
-        return;
-      }
-
-      if (!event.shiftKey && key === "k") {
+        dispatchShellShortcutAction("mode-ide-only");
+      } else if (key === "3" || code === "Digit3") {
         event.preventDefault();
-        setCursorOverlayTab("inline");
-        setCursorOverlayOpen(true);
-        return;
-      }
-
-      if (!event.shiftKey && key === "i") {
+        dispatchShellShortcutAction("mode-agents");
+      } else if (key === "b" || code === "KeyB") {
         event.preventDefault();
-        setCursorOverlayTab("composer");
-        setCursorOverlayOpen(true);
-        return;
-      }
-
-      if (!event.shiftKey && key === "l") {
+        dispatchShellShortcutAction("toggle-sidebar");
+      } else if (key === "l" || code === "KeyL") {
         event.preventDefault();
-        setAgentPanelOpen((prev) => !prev);
-        return;
-      }
-
-      if (!event.shiftKey && key === "o") {
+        dispatchShellShortcutAction("toggle-agent-panel");
+      } else if (key === "k" || code === "KeyK") {
         event.preventDefault();
-        openFolderRef.current();
+        dispatchShellShortcutAction("cursor-inline");
+      } else if (key === "i" || code === "KeyI") {
+        event.preventDefault();
+        dispatchShellShortcutAction("cursor-composer");
+      } else if (key === "j" || code === "KeyJ") {
+        event.preventDefault();
+        dispatchShellShortcutAction("terminal-deck");
       }
     }
 
@@ -507,48 +728,39 @@ export function App({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, []);
+  }, [dispatchShellShortcutAction]);
 
   useEffect(() => {
-    const agentUrl = agentStatus.url;
-    if (!agentUrl) return;
-    let allowedOrigin: string;
-    try {
-      allowedOrigin = new URL(agentUrl).origin;
-    } catch {
-      return;
+    const allowedOrigins = new Set<string>();
+    for (const rawUrl of [agentStatus.url, ideStatus.url]) {
+      if (!rawUrl) continue;
+      try {
+        allowedOrigins.add(new URL(rawUrl).origin);
+      } catch {
+        // Ignore invalid URL
+      }
     }
+    if (allowedOrigins.size === 0) return;
 
     function handleIframeShortcut(event: MessageEvent): void {
-      if (event.origin !== allowedOrigin) return;
+      if (!allowedOrigins.has(event.origin)) return;
       const data = event.data as { type?: unknown; action?: unknown } | null;
-      if (!data || typeof data !== "object" || data.type !== "gaolda:shortcut") {
+      if (
+        !data ||
+        typeof data !== "object" ||
+        data.type !== "gaolda:shortcut" ||
+        typeof data.action !== "string"
+      ) {
         return;
       }
-      if (data.action === "toggle-settings") {
-        setSettingsOpen((prev) => !prev);
-      } else if (data.action === "toggle-mode") {
-        setSettingsOpen(false);
-        userModifiedPrefsRef.current.mode = true;
-        setMode((prev) => (prev === "ide" ? "app" : "ide"));
-      } else if (data.action === "toggle-sidebar") {
-        setSidebarVisible((prev) => !prev);
-      } else if (data.action === "toggle-agent-panel") {
-        handleToggleAgentPanel();
-      } else if (data.action === "cursor-inline") {
-        setCursorOverlayTab("inline");
-        setCursorOverlayOpen(true);
-      } else if (data.action === "cursor-composer") {
-        setCursorOverlayTab("composer");
-        setCursorOverlayOpen(true);
-      }
+      dispatchShellShortcutAction(data.action);
     }
 
     window.addEventListener("message", handleIframeShortcut);
     return () => {
       window.removeEventListener("message", handleIframeShortcut);
     };
-  }, [agentStatus.url]);
+  }, [agentStatus.url, ideStatus.url, dispatchShellShortcutAction]);
 
   const activeProject = useMemo(
     () =>
@@ -640,7 +852,11 @@ export function App({
           return [...prev, registered];
         });
         setWorkspaceClosed(false);
+        setIdeHibernatedByUser(false);
         setActiveProjectId(registered.id);
+        void client
+          .call("settings.set", { lastActiveProjectId: registered.id, workspaceClosed: false })
+          .catch(() => undefined);
         return true;
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -713,6 +929,7 @@ export function App({
   const handleEnsureIde = useCallback(
     async (projectId: string) => {
       const seq = ++ideMutationSeqRef.current;
+      setIdeHibernatedByUser(false);
       setErrorMessage(null);
       const targetProject = projectsRef.current.find((p) => p.id === projectId);
       setIdeStatus({
@@ -752,6 +969,7 @@ export function App({
     try {
       const nextStatus = await client.call("ide.hibernate", {});
       if (ideMutationSeqRef.current === seq) {
+        setIdeHibernatedByUser(true);
         setIdeStatus(normalizeIdeStatus(nextStatus));
       }
     } catch (err) {
@@ -765,6 +983,7 @@ export function App({
   const handleEnsureAgent = useCallback(
     async (projectId?: string) => {
       const seq = ++agentMutationSeqRef.current;
+      setAgentHibernatedByUser(false);
       setErrorMessage(null);
       const targetProject = projectId
         ? projectsRef.current.find((p) => p.id === projectId)
@@ -808,6 +1027,7 @@ export function App({
     try {
       const nextStatus = await client.call("agent.hibernate", {});
       if (agentMutationSeqRef.current === seq) {
+        setAgentHibernatedByUser(true);
         setAgentStatus(normalizeAgentStatus(nextStatus));
       }
     } catch (err) {
@@ -839,15 +1059,10 @@ export function App({
     }
   }, [client]);
 
-  const handleSelectMode = useCallback((nextMode: WorkbenchMode) => {
-    userModifiedPrefsRef.current.mode = true;
-    setSettingsOpen(false);
-    setMode(nextMode);
-  }, []);
-
   const handleSelectProject = useCallback(
     (projectId: string) => {
       setWorkspaceClosed(false);
+      setIdeHibernatedByUser(false);
       setActiveProjectId(projectId);
       void client
         .call("settings.set", { lastActiveProjectId: projectId, workspaceClosed: false })
@@ -865,31 +1080,34 @@ export function App({
     void handleHibernateIde().catch(() => undefined);
   }, [client, handleHibernateIde]);
 
-  const handleOpenInIde = useCallback((projectId: string) => {
-    userModifiedPrefsRef.current.mode = true;
-    setWorkspaceClosed(false);
-    setActiveProjectId(projectId);
-    setSettingsOpen(false);
-    setMode("ide");
-  }, []);
+  const handleOpenInIde = useCallback(
+    (projectId: string) => {
+      userModifiedPrefsRef.current.mode = true;
+      setWorkspaceClosed(false);
+      setIdeHibernatedByUser(false);
+      setActiveProjectId(projectId);
+      setSettingsOpen(false);
+      setMode("ide");
+      setIdeMounted(true);
+      persistLayoutPatch({
+        lastActiveProjectId: projectId,
+        workspaceClosed: false,
+        lastWorkbenchMode: "ide",
+      });
+    },
+    [persistLayoutPatch],
+  );
 
-  const handleOpenSettings = useCallback((section?: SettingsSection) => {
+  const handleOpenSettings = useCallback((section?: SettingsSection, modelTab?: ModelHubTab) => {
     if (section !== undefined) {
       setSettingsSection(section);
     }
+    setModelHubInitialTab(modelTab);
     setSettingsOpen(true);
   }, []);
 
   const handleToggleSettings = useCallback(() => {
     setSettingsOpen((prev) => !prev);
-  }, []);
-
-  const handleToggleSidebar = useCallback(() => {
-    setSidebarVisible((prev) => !prev);
-  }, []);
-
-  const handleToggleAgentPanel = useCallback(() => {
-    setAgentPanelOpen((prev) => !prev);
   }, []);
 
   const handleTopBarAddProject = useCallback(() => {
@@ -940,10 +1158,16 @@ export function App({
           } else if (action === "file.onboarding") {
             setSettingsOpen(false);
             setOnboardingOpen(true);
+          } else if (action === "view.command_palette") {
+            setCommandPaletteOpen((prev) => !prev);
+          } else if (action === "view.mode_ide") {
+            handleSelectMode("ide");
+          } else if (action === "view.mode_ide_only") {
+            handleSelectMode("ide-only");
+          } else if (action === "view.mode_agents") {
+            handleSelectMode("app");
           } else if (action === "view.toggle_mode") {
-            userModifiedPrefsRef.current.mode = true;
-            setSettingsOpen(false);
-            setMode((prev) => (prev === "ide" ? "app" : "ide"));
+            handleSelectMode(modeRef.current === "app" ? "ide" : "app");
           } else if (action === "view.toggle_sidebar") {
             handleToggleSidebar();
           } else if (action === "view.toggle_agent_panel") {
@@ -954,36 +1178,36 @@ export function App({
           } else if (action === "view.cursor_composer") {
             setCursorOverlayTab("composer");
             setCursorOverlayOpen(true);
-          } else if (action === "view.browser_preview") {
-            if (mode === "ide" && activeProject) {
-              setSettingsOpen(false);
-              setAgentPanelOpen(true);
-              setDockTab("preview");
+          } else if (
+            action === "terminal.new" ||
+            action === "terminal.split" ||
+            action === "terminal.deck"
+          ) {
+            if (activeProject) {
+              handleOpenDockPanel("terminals");
             } else {
-              setSettingsSection("browser-preview");
-              setSettingsOpen(true);
+              handleOpenSettings("agentes");
+            }
+          } else if (action === "view.browser_preview") {
+            if (activeProject) {
+              handleOpenDockPanel("preview");
+            } else {
+              handleOpenSettings("browser-preview");
             }
           } else if (action === "view.spec_graph") {
-            if (mode === "ide" && activeProject) {
-              setSettingsOpen(false);
-              setAgentPanelOpen(true);
-              setDockTab("specs");
+            if (activeProject) {
+              handleOpenDockPanel("specs");
             } else {
-              setSettingsSection("spec-graph");
-              setSettingsOpen(true);
+              handleOpenSettings("spec-graph");
             }
           } else if (action === "view.worktrees") {
-            if (mode === "ide" && activeProject) {
-              setSettingsOpen(false);
-              setAgentPanelOpen(true);
-              setDockTab("worktrees");
+            if (activeProject) {
+              handleOpenDockPanel("worktrees");
             } else {
-              setSettingsSection("agentes");
-              setSettingsOpen(true);
+              handleOpenSettings("agentes");
             }
           } else if (action === "view.model_hub") {
-            setSettingsSection("modelos");
-            setSettingsOpen(true);
+            handleOpenSettings("modelos");
           }
         }),
       )
@@ -1004,18 +1228,229 @@ export function App({
     activeProject,
     handleCloseFolder,
     handleHibernateIde,
+    handleOpenDockPanel,
+    handleOpenSettings,
+    handleSelectMode,
     handleToggleAgentPanel,
     handleToggleSidebar,
     handleTopBarAddProject,
-    mode,
   ]);
 
-  // Hybrid A+B: collapsing the rail (`⌘B`) in Agents mode enters focus mode;
+  const paletteActions = useMemo<CommandPaletteAction[]>(() => {
+    const c = messages.commandPalette.categories;
+    const a = messages.commandPalette.actions;
+    const list: CommandPaletteAction[] = [
+      {
+        id: "mode-ide",
+        label: a.modeIde,
+        category: c.modes,
+        shortcut: "⌘⌥1",
+        keywords: ["ide", "agents", "split", "dual", "editor"],
+        run: () => handleSelectMode("ide"),
+      },
+      {
+        id: "mode-ide-only",
+        label: a.modeIdeOnly,
+        category: c.modes,
+        shortcut: "⌘⌥2",
+        keywords: ["solo ide", "ide only", "pure", "editor", "sin ia"],
+        run: () => handleSelectMode("ide-only"),
+      },
+      {
+        id: "mode-agents",
+        label: a.modeAgents,
+        category: c.modes,
+        shortcut: "⌘⌥3",
+        keywords: ["agents", "chat", "ai", "dsh"],
+        run: () => handleSelectMode("app"),
+      },
+      {
+        id: "open-folder",
+        label: a.openFolder,
+        category: c.workspace,
+        shortcut: "⌘O",
+        keywords: ["folder", "carpeta", "repo", "project"],
+        run: () => handleTopBarAddProject(),
+      },
+      {
+        id: "close-folder",
+        label: a.closeFolder,
+        category: c.workspace,
+        disabled: !activeProject,
+        keywords: ["close", "cerrar", "welcome"],
+        run: () => handleCloseFolder(),
+      },
+      ...projects.map((project) => ({
+        id: `project-${project.id}`,
+        label: `${a.switchProjectPrefix} ${project.name}`,
+        subtitle: project.path,
+        category: c.workspace,
+        keywords: ["project", "repo", project.name, project.path],
+        run: () => handleSelectProject(project.id),
+      })),
+      {
+        id: "toggle-sidebar",
+        label: a.toggleSidebar,
+        category: c.panels,
+        shortcut: "⌘⌥B",
+        keywords: ["sidebar", "focus", "rail"],
+        run: () => handleToggleSidebar(),
+      },
+      {
+        id: "toggle-dock",
+        label: a.toggleDock,
+        category: c.panels,
+        shortcut: "⌘⌥L",
+        keywords: ["dock", "panel", "agents"],
+        run: () => handleToggleAgentPanel(),
+      },
+      {
+        id: "open-terminals",
+        label: a.openTerminals,
+        category: c.panels,
+        shortcut: "⌘⌥J",
+        keywords: ["terminal", "pty", "cli", "opencode", "claude", "codex", "agy"],
+        run: () =>
+          activeProject ? handleOpenDockPanel("terminals") : handleOpenSettings("agentes"),
+      },
+      {
+        id: "open-preview",
+        label: a.openPreview,
+        category: c.panels,
+        shortcut: "⌘⌥P",
+        keywords: ["browser", "preview", "cdp", "web"],
+        run: () =>
+          activeProject ? handleOpenDockPanel("preview") : handleOpenSettings("browser-preview"),
+      },
+      {
+        id: "open-specs",
+        label: a.openSpecs,
+        category: c.panels,
+        shortcut: "⌘⌥G",
+        keywords: ["spec", "dag", "graph"],
+        run: () =>
+          activeProject ? handleOpenDockPanel("specs") : handleOpenSettings("spec-graph"),
+      },
+      {
+        id: "open-worktrees",
+        label: a.openWorktrees,
+        category: c.panels,
+        shortcut: "⌘⌥W",
+        keywords: ["worktree", "git", "branch", "fleet"],
+        run: () =>
+          activeProject ? handleOpenDockPanel("worktrees") : handleOpenSettings("agentes"),
+      },
+      {
+        id: "cursor-inline",
+        label: a.openInlineEdit,
+        category: c.ai,
+        shortcut: "⌘⌥K",
+        keywords: ["inline", "edit", "diff", "ai"],
+        run: () => {
+          setCursorOverlayTab("inline");
+          setCursorOverlayOpen(true);
+        },
+      },
+      {
+        id: "cursor-composer",
+        label: a.openComposer,
+        category: c.ai,
+        shortcut: "⌘⌥I",
+        keywords: ["composer", "context", "multi-file", "ai"],
+        run: () => {
+          setCursorOverlayTab("composer");
+          setCursorOverlayOpen(true);
+        },
+      },
+      {
+        id: "open-models",
+        label: a.openModels,
+        category: c.ai,
+        shortcut: "⌘⌥M",
+        keywords: ["model", "hub", "gguf", "ollama", "api key", "cloud"],
+        run: () => handleOpenSettings("modelos"),
+      },
+      {
+        id: "toggle-theme",
+        label: a.toggleTheme,
+        category: c.appearance,
+        keywords: ["theme", "dark", "light", "oscuro", "claro"],
+        run: () =>
+          void persistPreferences({
+            theme: theme === "gaolda-dark" ? "gaolda-light" : "gaolda-dark",
+          }),
+      },
+      {
+        id: "toggle-offline",
+        label: a.toggleOffline,
+        category: c.appearance,
+        keywords: ["offline", "privacy", "local"],
+        run: () => void persistPreferences({ offlineMode: !offlineMode }),
+      },
+      {
+        id: "hibernate-ide",
+        label: a.hibernateIde,
+        category: c.system,
+        disabled: ideStatus.state === "hibernated",
+        keywords: ["hibernate", "ram", "ide", "memory"],
+        run: () => void handleHibernateIde().catch(() => undefined),
+      },
+      {
+        id: "hibernate-agents",
+        label: a.hibernateAgents,
+        category: c.system,
+        disabled: agentStatus.state === "hibernated",
+        keywords: ["hibernate", "ram", "agents", "memory"],
+        run: () => void handleHibernateAgent().catch(() => undefined),
+      },
+      {
+        id: "open-settings",
+        label: a.openSettings,
+        category: c.system,
+        shortcut: "⌘,",
+        keywords: ["settings", "ajustes", "preferences"],
+        run: () => handleOpenSettings("general"),
+      },
+      {
+        id: "open-onboarding",
+        label: a.openOnboarding,
+        category: c.system,
+        keywords: ["onboarding", "wizard", "import", "asistente"],
+        run: () => {
+          setSettingsOpen(false);
+          setOnboardingOpen(true);
+        },
+      },
+    ];
+    return list;
+  }, [
+    activeProject,
+    agentStatus.state,
+    handleCloseFolder,
+    handleHibernateAgent,
+    handleHibernateIde,
+    handleOpenDockPanel,
+    handleOpenSettings,
+    handleSelectMode,
+    handleSelectProject,
+    handleToggleAgentPanel,
+    handleToggleSidebar,
+    handleTopBarAddProject,
+    ideStatus.state,
+    messages.commandPalette,
+    offlineMode,
+    persistPreferences,
+    projects,
+    theme,
+  ]);
+
+  // Hybrid A+B: collapsing the rail (`⌘⌥B`) in Agents mode enters focus mode;
   // in active IDE mode, the embedded IDE already provides the primary Activity Bar,
   // so hiding the duplicate outer rail keeps a single unified workbench chrome.
   const agentsFocusMode = mode === "app" && !settingsOpen && !sidebarVisible;
+  const ideModeActive = mode === "ide" || mode === "ide-only";
   const ideUnifiedChrome =
-    mode === "ide" && !settingsOpen && activeProject !== null && ideStatus.state === "ready";
+    ideModeActive && !settingsOpen && activeProject !== null && ideStatus.state === "ready";
   const hideOuterRail = agentsFocusMode || ideUnifiedChrome;
 
   return (
@@ -1033,14 +1468,19 @@ export function App({
         sidebarVisible={sidebarVisible}
         hideSidebarToggle={ideUnifiedChrome}
         onToggleSidebar={handleToggleSidebar}
-        agentPanelOpen={agentPanelOpen}
+        agentPanelOpen={mode === "app" ? agentsDockOpen : agentPanelOpen}
         onToggleAgentPanel={handleToggleAgentPanel}
         canHibernateIde={
-          !settingsOpen && mode === "ide" && activeProject !== null && ideStatus.state === "ready"
+          !settingsOpen && ideModeActive && activeProject !== null && ideStatus.state === "ready"
         }
         onHibernateIde={() => {
           void handleHibernateIde().catch(() => undefined);
         }}
+        canHibernateAgents={!settingsOpen && mode === "app" && agentStatus.state === "ready"}
+        onHibernateAgents={() => {
+          void handleHibernateAgent().catch(() => undefined);
+        }}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onToggleSettings={handleToggleSettings}
         onOpenModels={() => handleOpenSettings("modelos")}
         onClearAgentSessions={() => {
@@ -1078,12 +1518,15 @@ export function App({
         )}
 
         <main className="gaolda-main">
-          {settingsOpen ? (
+          {settingsOpen && (
             <SettingsView
               client={client}
               pickFile={effectivePickFile}
               activeSection={settingsSection}
-              onSelectSection={setSettingsSection}
+              onSelectSection={(sec) => {
+                setModelHubInitialTab(undefined);
+                setSettingsSection(sec);
+              }}
               onClose={() => setSettingsOpen(false)}
               locale={locale}
               theme={theme}
@@ -1096,9 +1539,10 @@ export function App({
               activeProjectId={activeProject?.id ?? null}
               onPromotedWorktreeToIde={(nextIdeStatus) => {
                 setWorkspaceClosed(false);
+                setIdeHibernatedByUser(false);
                 setIdeStatus(normalizeIdeStatus(nextIdeStatus));
                 setSettingsOpen(false);
-                setMode("ide");
+                handleSelectMode("ide");
               }}
               onChangeLocale={(nextLocale) => persistPreferences({ locale: nextLocale })}
               onChangeTheme={(nextTheme) => persistPreferences({ theme: nextTheme })}
@@ -1122,59 +1566,107 @@ export function App({
                 setSettingsOpen(false);
                 setOnboardingOpen(true);
               }}
+              {...(modelHubInitialTab !== undefined
+                ? { initialModelHubTab: modelHubInitialTab }
+                : {})}
               autoCheckUpdates={autoCheckUpdatesPending}
               onAutoCheckUpdatesHandled={handleAutoCheckUpdatesHandled}
               messages={messages}
             />
-          ) : mode === "app" ? (
-            <ModeAppView
-              projects={projects}
-              activeProjectId={activeProject?.id ?? null}
-              agentStatus={agentStatus}
-              showAddRepoForm={showAddRepoForm}
-              busy={busy}
-              errorMessage={errorMessage}
-              onCloseAddRepoForm={() => setShowAddRepoForm(false)}
-              onOpenInIde={handleOpenInIde}
-              onRegisterProject={handleRegisterProject}
-              onEnsureAgent={handleEnsureAgent}
-              onHibernateAgent={handleHibernateAgent}
-              messages={messages}
-            />
-          ) : (
-            <LazyIdeFrame
-              client={client}
-              offlineMode={offlineMode}
-              activeProject={activeProject}
-              projects={projects}
-              onSelectProject={handleSelectProject}
-              ideStatus={ideStatus}
-              agentStatus={agentStatus}
-              agentPanelOpen={agentPanelOpen}
-              onToggleAgentPanel={handleToggleAgentPanel}
-              onOpenAgentPanel={() => setAgentPanelOpen(true)}
-              dockTab={dockTab}
-              onSelectDockTab={setDockTab}
-              onPromotedWorktreeToIde={(nextIdeStatus) => {
-                setWorkspaceClosed(false);
-                setIdeStatus(normalizeIdeStatus(nextIdeStatus));
-                setSettingsOpen(false);
-                setMode("ide");
-              }}
-              onEnsureAgent={handleEnsureAgent}
-              onClearAgentSessions={handleClearAgentSessions}
-              theme={theme}
-              sidebarVisible={sidebarVisible}
-              busy={busy}
-              errorMessage={errorMessage}
-              onEnsureIde={handleEnsureIde}
-              onHibernateIde={handleHibernateIde}
-              onRegisterProject={handleRegisterProject}
-              onGoToAgents={() => handleSelectMode("app")}
-              onOpenSettings={handleOpenSettings}
-              pickFolder={effectivePickFolder}
-              messages={messages}
-            />
+          )}
+
+          {agentsMounted && (
+            <div
+              className={`gaolda-pane-slot ${!settingsOpen && mode === "app" ? "" : "gaolda-pane--hidden"}`}
+              aria-hidden={settingsOpen || mode !== "app"}
+              style={settingsOpen || mode !== "app" ? { display: "none" } : undefined}
+            >
+              <ModeAppView
+                client={client}
+                offlineMode={offlineMode}
+                isActive={!settingsOpen && mode === "app"}
+                renderAgentIframe={mode === "app"}
+                agentHibernatedByUser={agentHibernatedByUser}
+                projects={projects}
+                activeProjectId={activeProject?.id ?? null}
+                agentStatus={agentStatus}
+                showAddRepoForm={showAddRepoForm}
+                dockOpen={agentsDockOpen}
+                onToggleDock={() => setAgentsDockOpen((prev) => !prev)}
+                onOpenDock={() => setAgentsDockOpen(true)}
+                dockTab={dockTab}
+                onSelectDockTab={handleSelectDockTab}
+                dockWidth={dockWidth}
+                onPromotedWorktreeToIde={(nextIdeStatus) => {
+                  setWorkspaceClosed(false);
+                  setIdeHibernatedByUser(false);
+                  setIdeStatus(normalizeIdeStatus(nextIdeStatus));
+                  setSettingsOpen(false);
+                  handleSelectMode("ide");
+                }}
+                busy={busy}
+                errorMessage={errorMessage}
+                onCloseAddRepoForm={() => setShowAddRepoForm(false)}
+                onOpenInIde={handleOpenInIde}
+                onRegisterProject={handleRegisterProject}
+                onEnsureAgent={handleEnsureAgent}
+                onHibernateAgent={handleHibernateAgent}
+                messages={messages}
+              />
+            </div>
+          )}
+
+          {ideMounted && (
+            <div
+              className={`gaolda-pane-slot ${!settingsOpen && ideModeActive ? "" : "gaolda-pane--hidden"}`}
+              aria-hidden={settingsOpen || !ideModeActive}
+              style={settingsOpen || !ideModeActive ? { display: "none" } : undefined}
+            >
+              <LazyIdeFrame
+                client={client}
+                offlineMode={offlineMode}
+                isActive={!settingsOpen && ideModeActive}
+                allowAgentDock={mode === "ide"}
+                ideHibernatedByUser={ideHibernatedByUser}
+                agentHibernatedByUser={agentHibernatedByUser}
+                activeProject={activeProject}
+                projects={projects}
+                onSelectProject={handleSelectProject}
+                ideStatus={ideStatus}
+                agentStatus={agentStatus}
+                agentPanelOpen={agentPanelOpen}
+                onToggleAgentPanel={handleToggleAgentPanel}
+                onOpenAgentPanel={() => {
+                  userModifiedPrefsRef.current.agentPanelOpen = true;
+                  setAgentPanelOpen(true);
+                  persistLayoutPatch({ agentPanelOpen: true });
+                }}
+                dockTab={dockTab}
+                onSelectDockTab={handleSelectDockTab}
+                dockWidth={dockWidth}
+                onChangeDockWidth={handleChangeDockWidth}
+                onPromotedWorktreeToIde={(nextIdeStatus) => {
+                  setWorkspaceClosed(false);
+                  setIdeHibernatedByUser(false);
+                  setIdeStatus(normalizeIdeStatus(nextIdeStatus));
+                  setSettingsOpen(false);
+                  handleSelectMode("ide");
+                }}
+                onEnsureAgent={handleEnsureAgent}
+                onClearAgentSessions={handleClearAgentSessions}
+                theme={theme}
+                sidebarVisible={sidebarVisible}
+                busy={busy}
+                errorMessage={errorMessage}
+                onEnsureIde={handleEnsureIde}
+                onHibernateIde={handleHibernateIde}
+                onRegisterProject={handleRegisterProject}
+                onGoToAgents={() => handleSelectMode("app")}
+                onOpenSettings={handleOpenSettings}
+                pickFolder={effectivePickFolder}
+                messages={messages}
+              />
+            </div>
           )}
         </main>
       </div>
@@ -1189,6 +1681,13 @@ export function App({
           messages={messages}
         />
       )}
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        actions={paletteActions}
+        onClose={() => setCommandPaletteOpen(false)}
+        messages={messages}
+      />
 
       <CursorOverlay
         open={cursorOverlayOpen}
@@ -1215,8 +1714,16 @@ export function App({
         onChangeOfflineMode={(nextOffline) => persistPreferences({ offlineMode: nextOffline })}
         onSelectProfile={handleSetProfile}
         onRegisterProject={handleRegisterProject}
+        onOpenCloudSetup={async () => {
+          setOnboardingOpen(false);
+          await persistPreferences({ onboardingCompleted: true });
+          handleOpenSettings("modelos", "cloud");
+        }}
         onComplete={async () => {
           setOnboardingOpen(false);
+          if (startupMode !== "remember") {
+            handleSelectMode(startupMode);
+          }
           await persistPreferences({ onboardingCompleted: true });
         }}
         {...(effectivePickFolder ? { pickFolder: effectivePickFolder } : {})}

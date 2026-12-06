@@ -708,4 +708,63 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
 
     expect(resolveDefaultDshEntrypoint(wsPkgRoot)).toBe(wsDshBin);
   });
+
+  it("isolates DSH_HOME per projectId so agent chat history never leaks across repositories", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-dsh-proj-iso-"));
+    closeables.push(async () => {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+
+    const dshHome = path.join(tmp, "dsh-home");
+    const fakeDsh = path.join(tmp, "fake-dsh.mjs");
+    const fakePlugin = path.join(tmp, "fake-plugin.js");
+    const wsA = path.join(tmp, "repo-a");
+    const wsB = path.join(tmp, "repo-b");
+    fs.mkdirSync(wsA, { recursive: true });
+    fs.mkdirSync(wsB, { recursive: true });
+    fs.writeFileSync(fakePlugin, "export function apply() {}\n", "utf8");
+    fs.writeFileSync(
+      fakeDsh,
+      `import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+const args = process.argv.slice(2);
+const port = Number(args[args.indexOf("--port") + 1]);
+fs.writeFileSync(path.join(process.env.DSH_HOME, "seen.txt"), process.env.DSH_HOME, "utf8");
+const server = http.createServer((req, res) => {
+  if (req.url?.startsWith("/auth")) {
+    res.writeHead(200, { "set-cookie": "dsh-auth-iso=v1.fake.sig; HttpOnly" });
+    res.end("ok");
+    return;
+  }
+  res.writeHead(200);
+  res.end("ok");
+});
+server.listen(port, "127.0.0.1", () => {
+  console.log(\`http://127.0.0.1:\${port}/auth?token=iso\`);
+});
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+`,
+      "utf8",
+    );
+
+    const ctrl = new LazyAgentHostController({
+      dshBinPath: fakeDsh,
+      dshHomeDir: dshHome,
+      gaoldaPluginPath: fakePlugin,
+      bootTimeoutMs: 5_000,
+    });
+    closeables.push(() => ctrl.hibernate());
+
+    await ctrl.ensureRunning(wsA, { projectId: "proj-alpha" });
+    const homeA = path.join(dshHome, "projects", "proj-alpha");
+    expect(fs.existsSync(path.join(homeA, "seen.txt"))).toBe(true);
+    expect(fs.readFileSync(path.join(homeA, "seen.txt"), "utf8")).toBe(homeA);
+
+    await ctrl.ensureRunning(wsB, { projectId: "proj-beta" });
+    const homeB = path.join(dshHome, "projects", "proj-beta");
+    expect(fs.existsSync(path.join(homeB, "seen.txt"))).toBe(true);
+    expect(fs.readFileSync(path.join(homeB, "seen.txt"), "utf8")).toBe(homeB);
+    expect(homeA).not.toBe(homeB);
+  });
 });
