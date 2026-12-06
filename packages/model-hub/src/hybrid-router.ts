@@ -173,6 +173,97 @@ function toOpenAiCompatibleBaseUrl(rawBaseUrl: string): string {
   return clean.endsWith("/v1") ? clean : `${clean}/v1`;
 }
 
+/**
+ * Curated popular model IDs exposed alongside `defaultModel` per cloud provider in DSH.
+ */
+export const CURATED_CLOUD_MODELS: Readonly<Record<CloudProviderKind, readonly string[]>> = {
+  anthropic: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+  openai: ["gpt-4.1", "gpt-4.1-mini", "o4-mini", "gpt-4o-mini"],
+  deepseek: ["deepseek-chat", "deepseek-reasoner"],
+  gemini: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"],
+  openrouter: [
+    "anthropic/claude-sonnet-4",
+    "openai/gpt-4.1-mini",
+    "deepseek/deepseek-chat-v3-0324",
+    "google/gemini-2.5-flash",
+  ],
+  custom: [],
+};
+
+/**
+ * Computes a safe proportional `maxTokens` output limit for local models so DSH never
+ * defaults to 128K output tokens on 4K-32K local contexts.
+ */
+export function computeLocalDefaultMaxTokens(contextWindow: number): number {
+  const safeCtx = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 8192;
+  return Math.min(4096, Math.max(1024, Math.floor(safeCtx * 0.25)));
+}
+
+/**
+ * Normalizes a cloud provider base URL to match `@earendil-works/pi-ai` wire expectations
+ * without ever duplicating version segments (e.g. `/v1beta/v1beta` or `/v1/v1`).
+ */
+export function normalizeProviderBaseUrl(kind: CloudProviderKind, rawBaseUrl: string): string {
+  const parsed = validateProviderBaseUrl(rawBaseUrl);
+  const clean = normalizeValidatedBaseUrl(parsed);
+  switch (kind) {
+    case "gemini": {
+      if (/\/v1(?:beta|alpha)?$/i.test(clean)) {
+        return clean;
+      }
+      return `${clean}/v1beta`;
+    }
+    case "anthropic": {
+      return clean.replace(/\/v1$/i, "");
+    }
+    case "openai":
+    case "deepseek":
+    case "openrouter":
+    case "custom":
+      return clean;
+  }
+}
+
+/**
+ * Builds the provider connectivity-probe `/models` URL cleanly without doubling
+ * `/v1` or `/v1beta` path segments regardless of whether the user included them.
+ */
+export function buildProviderTestModelsUrl(kind: CloudProviderKind, rawBaseUrl: string): string {
+  const parsed = validateProviderBaseUrl(rawBaseUrl);
+  const clean = normalizeValidatedBaseUrl(parsed);
+  switch (kind) {
+    case "anthropic": {
+      const root = clean.replace(/\/v1$/i, "");
+      return `${root}/v1/models`;
+    }
+    case "gemini": {
+      if (/\/v1(?:beta|alpha)?$/i.test(clean)) {
+        return `${clean}/models`;
+      }
+      return `${clean}/v1beta/models`;
+    }
+    case "openai":
+    case "deepseek":
+    case "openrouter":
+    case "custom": {
+      const v1Base = clean.endsWith("/v1") ? clean : `${clean}/v1`;
+      return `${v1Base}/models`;
+    }
+  }
+}
+
+function buildCloudProviderModelsList(provider: CloudProviderConfig): DshProviderModelEntry[] {
+  const ids: string[] = [provider.defaultModel];
+  const seen = new Set<string>([provider.defaultModel]);
+  for (const curated of CURATED_CLOUD_MODELS[provider.provider] ?? []) {
+    if (!seen.has(curated)) {
+      seen.add(curated);
+      ids.push(curated);
+    }
+  }
+  return ids.map((id) => ({ id, name: id }));
+}
+
 const KNOWN_CLOUD_PROVIDER_KINDS = new Set<string>([
   "anthropic",
   "openai",
@@ -347,6 +438,7 @@ export class HybridModelRouter {
     if (localStatus.state === "ready" && localStatus.baseUrl && localStatus.modelId) {
       const baseUrl = toOpenAiCompatibleBaseUrl(localStatus.baseUrl);
       const ctx = localStatus.ctxSize ?? routingConfig.contextTokenBudget;
+      const maxTokens = computeLocalDefaultMaxTokens(ctx);
       usedRouteIds.add("gaolda-local");
       providersYamlEntries.push({
         id: "gaolda-local",
@@ -355,12 +447,14 @@ export class HybridModelRouter {
         baseUrl,
         cacheRetention: "long",
         defaultContextWindow: ctx,
+        defaultMaxTokens: maxTokens,
         headers: { Authorization: "Bearer gaolda-local" },
         models: [
           {
             id: localStatus.modelId,
             name: localStatus.modelName ?? localStatus.modelId,
             contextWindow: ctx,
+            maxTokens,
           },
         ],
       });
@@ -375,6 +469,8 @@ export class HybridModelRouter {
         continue;
       }
 
+      const extCtx = routingConfig.contextTokenBudget;
+      const extMaxTokens = computeLocalDefaultMaxTokens(extCtx);
       usedRouteIds.add(ext.id);
       providersYamlEntries.push({
         id: ext.id,
@@ -382,12 +478,14 @@ export class HybridModelRouter {
         api: "openai-completions",
         baseUrl: toOpenAiCompatibleBaseUrl(ext.baseUrl),
         cacheRetention: "short",
-        defaultContextWindow: routingConfig.contextTokenBudget,
+        defaultContextWindow: extCtx,
+        defaultMaxTokens: extMaxTokens,
         headers: { Authorization: "Bearer gaolda-local" },
         models: ext.models.map((modelId) => ({
           id: modelId,
           name: modelId,
-          contextWindow: routingConfig.contextTokenBudget,
+          contextWindow: extCtx,
+          maxTokens: extMaxTokens,
         })),
       });
     }
@@ -397,8 +495,7 @@ export class HybridModelRouter {
         if (!provider.enabled) continue;
         if (usedRouteIds.has(provider.id)) continue;
 
-        const validUrl = validateProviderBaseUrl(provider.baseUrl);
-        const normalizedBase = normalizeValidatedBaseUrl(validUrl);
+        const normalizedBase = normalizeProviderBaseUrl(provider.provider, provider.baseUrl);
         const secret = this.opts.secretStore
           ? await this.opts.secretStore.getSecret(provider.id)
           : null;
@@ -420,12 +517,7 @@ export class HybridModelRouter {
           baseUrl: normalizedBase,
           apiKeyEnv,
           cacheRetention: provider.promptCacheEnabled ? "long" : "none",
-          models: [
-            {
-              id: provider.defaultModel,
-              name: provider.defaultModel,
-            },
-          ],
+          models: buildCloudProviderModelsList(provider),
         });
       }
     }
@@ -576,7 +668,7 @@ export class HybridModelRouter {
     routingConfig: ModelRoutingConfig,
     allProviders: readonly CloudProviderConfig[],
   ): ResolvedModelRoute {
-    const validUrl = validateProviderBaseUrl(provider.baseUrl);
+    const normalizedBase = normalizeProviderBaseUrl(provider.provider, provider.baseUrl);
     const usedEnvNames = new Set<string>();
     let envName = toSafeApiKeyEnvName(provider.id);
     for (const candidate of allProviders) {
@@ -595,7 +687,7 @@ export class HybridModelRouter {
       providerKind: provider.provider,
       displayName: provider.displayName,
       model,
-      baseUrl: normalizeValidatedBaseUrl(validUrl),
+      baseUrl: normalizedBase,
       api: mapCloudKindToWireApi(provider.provider),
       isLocal: false,
       cacheRetention: provider.promptCacheEnabled ? "long" : "none",

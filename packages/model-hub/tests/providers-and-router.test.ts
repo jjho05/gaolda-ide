@@ -15,9 +15,12 @@ import {
   KeychainSecretStore,
   KeychainUnavailableError,
   OfflineModeError,
+  buildProviderTestModelsUrl,
   discoverExternalProviders,
   isLoopbackUrl,
   maskApiKey,
+  normalizeProviderBaseUrl,
+  resolveDefaultOllamaBaseUrl,
   validateProviderBaseUrl,
 } from "../src/index.js";
 
@@ -201,6 +204,42 @@ describe("discoverExternalProviders (Ollama & LM Studio + SSRF + Offline Mode)",
     expect(loopbackLan?.reachable).toBe(true);
     expect(loopbackLan?.scope).toBe("local");
     expect(loopbackLan?.models).toEqual(["local-lms"]);
+  });
+
+  it("honors OLLAMA_HOST environment variable and normalizes Gemini/Anthropic provider URLs without path duplication", () => {
+    expect(resolveDefaultOllamaBaseUrl({})).toBe("http://127.0.0.1:11434");
+    expect(resolveDefaultOllamaBaseUrl({ OLLAMA_HOST: "0.0.0.0:11435" })).toBe(
+      "http://127.0.0.1:11435",
+    );
+    expect(resolveDefaultOllamaBaseUrl({ OLLAMA_HOST: "127.0.0.1:11436" })).toBe(
+      "http://127.0.0.1:11436",
+    );
+    expect(resolveDefaultOllamaBaseUrl({ OLLAMA_HOST: "http://192.168.1.50:11434/" })).toBe(
+      "http://192.168.1.50:11434",
+    );
+
+    expect(normalizeProviderBaseUrl("gemini", "https://generativelanguage.googleapis.com")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta",
+    );
+    expect(
+      normalizeProviderBaseUrl("gemini", "https://generativelanguage.googleapis.com/v1beta/"),
+    ).toBe("https://generativelanguage.googleapis.com/v1beta");
+    expect(normalizeProviderBaseUrl("anthropic", "https://api.anthropic.com/v1")).toBe(
+      "https://api.anthropic.com",
+    );
+
+    expect(
+      buildProviderTestModelsUrl("gemini", "https://generativelanguage.googleapis.com/v1beta"),
+    ).toBe("https://generativelanguage.googleapis.com/v1beta/models");
+    expect(buildProviderTestModelsUrl("gemini", "https://generativelanguage.googleapis.com")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models",
+    );
+    expect(buildProviderTestModelsUrl("anthropic", "https://api.anthropic.com/v1")).toBe(
+      "https://api.anthropic.com/v1/models",
+    );
+    expect(buildProviderTestModelsUrl("anthropic", "https://api.anthropic.com")).toBe(
+      "https://api.anthropic.com/v1/models",
+    );
   });
 });
 

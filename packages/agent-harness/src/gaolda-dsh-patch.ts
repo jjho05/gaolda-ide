@@ -11,11 +11,18 @@ export const GAOLDA_DISABLED_DSH_PLUGINS = [
   "session-telemetry-otel",
   "desktop-product-telemetry",
   "product-analytics",
+  "session-log-deepseek",
+  "plugin-package-inventory-deepseek",
   "deepseek-account",
+  "llm-deepseek",
   "llm-deepseek-account",
   "ui-settings-account",
   "ui-account-notifications",
   "ui-brand-official",
+  "ui-plugin-manager",
+  "ui-schedule",
+  "ui-goal",
+  "ui-settings-web-search",
   "message-feedback",
   "ui-message-feedback",
   "command-feedback",
@@ -25,7 +32,7 @@ export const GAOLDA_DISABLED_DSH_PLUGINS = [
   "skill-office",
   "tool-office",
   "client-hmr",
-  // First-turn token trim & zero unsolicited new-chat suggestions
+  // First-turn token trim & zero unsolicited new-chat bloat
   "session-title-llm",
   "tool-plugin-manager",
   "cordis-inspect-providers",
@@ -37,9 +44,6 @@ export const GAOLDA_DISABLED_DSH_PLUGINS = [
   "cordis-host-runner",
   "cordis-client-runner",
   "harness-dev-context",
-  "creation-recommendations",
-  "ui-creation-recommendations",
-  "personalized-recommendations",
 ] as const;
 
 export const DSH_WELCOME_NOTICE_VERSION = "2026-09-28.1";
@@ -88,6 +92,40 @@ export interface DshDefaultAgentModel {
   model: string;
 }
 
+export interface CompactionPolicySizing {
+  headroomTokens: number;
+  maxTokens: number;
+  thresholdRatio: number;
+  retainRatio: number;
+}
+
+/**
+ * Computes safe proportional `compaction-basic` thresholds for any context window size
+ * (from 4K/8K/16K local GGUFs up to 200K+ cloud models) so DSH never throws
+ * `TargetPressureConfigError` / `MODEL_SWITCH_COMPACTION_FAILED`.
+ */
+export function computeCompactionPolicyForContext(contextWindow: number): CompactionPolicySizing {
+  const safeCtx =
+    Number.isFinite(contextWindow) && contextWindow > 0 ? Math.trunc(contextWindow) : 16384;
+  if (safeCtx >= 65_536) {
+    const headroomTokens = Math.min(8192, Math.floor(safeCtx * 0.12));
+    return {
+      headroomTokens,
+      maxTokens: Math.min(4096, headroomTokens),
+      thresholdRatio: 0.78,
+      retainRatio: 0.16,
+    };
+  }
+  const headroomTokens = Math.max(512, Math.min(3072, Math.floor(safeCtx * 0.2)));
+  const maxTokens = Math.max(512, Math.min(2048, headroomTokens));
+  return {
+    headroomTokens,
+    maxTokens,
+    thresholdRatio: 0.75,
+    retainRatio: 0.18,
+  };
+}
+
 export interface GaoldaDshPatchOptions {
   /** Absolute path to the compiled `@gaolda/agent-harness` bridge plugin (`dist/gaolda-plugin.js`). */
   gaoldaPluginPath: string;
@@ -103,6 +141,8 @@ export interface GaoldaDshPatchOptions {
   providerRoutes?: readonly DshProviderRoute[];
   /** Optional default provider/model selection applied to `agent-default-model`. */
   defaultAgentModel?: DshDefaultAgentModel;
+  /** Optional trusted directories containing portable `SKILL.md` folders to expose inside DSH. */
+  customSkillDirs?: readonly string[];
 }
 
 function isLoopbackUrlString(rawUrl: string): boolean {
@@ -252,12 +292,194 @@ function appendProviderRoutesYaml(lines: string[], routes: readonly DshProviderR
   lines.push("");
 }
 
+function appendPresetStandardYaml(
+  lines: string[],
+  opts: {
+    targetPlatform: NodeJS.Platform;
+    offlineMode: boolean;
+    effectiveRoutes: readonly DshProviderRoute[];
+    minContextWindow: number;
+    customSkillDirs: readonly string[];
+  },
+): void {
+  const defaultPolicy = computeCompactionPolicyForContext(opts.minContextWindow);
+  const prunerThresholdChars = opts.minContextWindow <= 16_384 ? 4096 : 8192;
+  const prunerHeadChars = opts.minContextWindow <= 16_384 ? 2048 : 4096;
+  const prunerTailChars = opts.minContextWindow <= 16_384 ? 512 : 1024;
+  const isWin = opts.targetPlatform === "win32";
+
+  lines.push(
+    "# Override DSH preset-standard cleanly so nested agent plugins respect Gaolda persona,",
+    "# isolated skills, proportional local/cloud compaction, and strict Offline Mode.",
+    "- id: preset-standard",
+    "  config:",
+    "    id: standard",
+    "    order: 1",
+    "    plugins:",
+    "      - id: persona",
+    "        name: '@deepseek-ai/dsh-persona'",
+    "        config:",
+    "          prefix: >-",
+    "            You are Gaolda Agent, a fast, concise local-first software engineering assistant powered by the {{model}} model.",
+    "      - id: agent-instructions",
+    "        name: '@deepseek-ai/dsh-agent-instructions'",
+    "        config:",
+    "          maxBytes: 32768",
+    "      - id: time-context",
+    "        name: '@deepseek-ai/dsh-time-context'",
+    "      - id: tool-bash",
+    "        name: '@deepseek-ai/dsh-tool-bash'",
+    `        disabled: ${isWin ? "true" : "false"}`,
+    "      - id: tool-pwsh",
+    "        name: '@deepseek-ai/dsh-tool-pwsh'",
+    `        disabled: ${isWin ? "false" : "true"}`,
+    "      - id: tool-fs",
+    "        name: '@deepseek-ai/dsh-tool-fs'",
+    "        config:",
+    "          applyPatch: false",
+    "      - id: tool-fs-search",
+    "        name: '@deepseek-ai/dsh-tool-fs-search'",
+    "        config:",
+    "          sampleOverCapGlobResults: false",
+    "      - id: tool-jobs",
+    "        name: '@deepseek-ai/dsh-tool-jobs'",
+    "      - id: skill-filesystem",
+    "        name: '@deepseek-ai/dsh-skill-filesystem'",
+    "        config:",
+    "          includeDefaultRoots: false",
+  );
+  if (opts.customSkillDirs.length === 0) {
+    lines.push("          customSkillDirs: []");
+  } else {
+    lines.push("          customSkillDirs:");
+    for (const dir of opts.customSkillDirs) {
+      lines.push(`            - ${JSON.stringify(assertSafeScalar(dir, "customSkillDir"))}`);
+    }
+  }
+  lines.push(
+    "      - id: tool-skill",
+    "        name: '@deepseek-ai/dsh-tool-skill'",
+    "      - id: planning",
+    "        name: cordis:group",
+    "        group: true",
+    "        isolate:",
+    "          planMode: true",
+    "        config:",
+    "          - id: plan-mode",
+    "            name: '@deepseek-ai/dsh-plan-mode'",
+    "      - id: compaction",
+    "        name: cordis:group",
+    "        group: true",
+    "        isolate:",
+    "          compaction: true",
+    "          toolResultPruner: true",
+    "        config:",
+    "          - id: compaction-basic",
+    "            name: '@deepseek-ai/dsh-compaction-basic'",
+    "            config:",
+    "              auto: true",
+    `              thresholdRatio: ${defaultPolicy.thresholdRatio}`,
+    `              headroomTokens: ${defaultPolicy.headroomTokens}`,
+    `              maxTokens: ${defaultPolicy.maxTokens}`,
+    `              retainRatio: ${defaultPolicy.retainRatio}`,
+  );
+
+  const modelPolicies: Array<{
+    provider: string;
+    model: string;
+    sizing: CompactionPolicySizing;
+  }> = [];
+  for (const route of opts.effectiveRoutes) {
+    for (const model of route.models) {
+      const ctx =
+        model.contextWindow ?? route.defaultContextWindow ?? (route.apiKeyEnv ? 128_000 : 16_384);
+      modelPolicies.push({
+        provider: route.id,
+        model: model.id,
+        sizing: computeCompactionPolicyForContext(ctx),
+      });
+    }
+  }
+
+  if (modelPolicies.length > 0) {
+    lines.push("              modelPolicies:");
+    for (const mp of modelPolicies) {
+      lines.push(
+        `                - provider: ${JSON.stringify(mp.provider)}`,
+        `                  model: ${JSON.stringify(mp.model)}`,
+        `                  thresholdRatio: ${mp.sizing.thresholdRatio}`,
+        `                  headroomTokens: ${mp.sizing.headroomTokens}`,
+        `                  maxTokens: ${mp.sizing.maxTokens}`,
+        `                  retainRatio: ${mp.sizing.retainRatio}`,
+      );
+    }
+  }
+
+  lines.push(
+    "          - id: command-compact",
+    "            name: '@deepseek-ai/dsh-command-compact'",
+    "          - id: tool-result-pruner",
+    "            name: '@deepseek-ai/dsh-compaction-tool-result-pruner'",
+    "            config:",
+    `              thresholdChars: ${prunerThresholdChars}`,
+    `              headChars: ${prunerHeadChars}`,
+    `              tailChars: ${prunerTailChars}`,
+    "      - id: delegation",
+    "        name: cordis:group",
+    "        group: true",
+    "        isolate:",
+    "          workflowEngine: true",
+    "        config:",
+    "          - id: tool-subagent-control",
+    "            name: '@deepseek-ai/dsh-tool-subagent-control'",
+    "            config:",
+    "              interrupt: false",
+    "          - id: tool-subagent",
+    "            name: '@deepseek-ai/dsh-tool-subagent'",
+    "            config:",
+    "              provider: spawn",
+    "              toolName: subagent",
+    "              modelSelection: true",
+    "              modelDiscovery: true",
+    "          - id: tool-subagent-fork",
+    "            name: '@deepseek-ai/dsh-tool-subagent'",
+    "            config:",
+    "              provider: fork",
+    "              toolName: subagent_fork",
+    "          - id: workflow-ptc",
+    "            name: '@deepseek-ai/dsh-workflow-ptc'",
+    "            config:",
+    "              provider: spawn",
+    "          - id: tool-workflow",
+    "            name: '@deepseek-ai/dsh-tool-workflow'",
+    "      - id: tool-ask-user",
+    "        name: '@deepseek-ai/dsh-tool-ask-user'",
+    "      - id: tool-todo",
+    "        name: '@deepseek-ai/dsh-tool-todo'",
+    "        config:",
+    "          allowParallelInProgress: true",
+  );
+
+  if (!opts.offlineMode) {
+    lines.push(
+      "      - id: tool-web",
+      "        name: '@deepseek-ai/dsh-tool-web'",
+      "        config:",
+      "          fetch: true",
+      "          searchTimeoutMs: 60000",
+    );
+  }
+
+  lines.push("      - id: present", "        name: '@deepseek-ai/dsh-tool-present'", "");
+}
+
 /**
  * Builds the Cordis patch YAML overlay passed to `dsh --profile web --patch <file>`.
- * Disables every telemetry/analytics/account/official-brand/office/recommendation plugin,
- * trims unused shell/meta tool schemas to prevent first-turn token bloat, locks DSH's
- * theme/locale/onboarding to Gaolda's native shell, mounts secret-free `@deepseek-ai/dsh-llm-pi-ai`
- * provider routes (`apiKeyEnv` only), and inserts Gaolda's P2 bridge plugin.
+ * Disables every telemetry/analytics/account/official-brand/office plugin, overrides
+ * `preset-standard` cleanly (eliminating shadowed top-level patches), sets proportional
+ * `compaction-basic` and `spill-policy` budgets for 8K/16K/32K local & cloud models,
+ * locks DSH's theme/locale/onboarding to Gaolda's native shell, mounts secret-free
+ * `@deepseek-ai/dsh-llm-pi-ai` provider routes (`apiKeyEnv` only), and inserts Gaolda's bridge plugin.
  */
 export function buildGaoldaDshPatchYaml(opts: GaoldaDshPatchOptions): string {
   const disabledIds: string[] = [...GAOLDA_DISABLED_DSH_PLUGINS];
@@ -269,11 +491,24 @@ export function buildGaoldaDshPatchYaml(opts: GaoldaDshPatchOptions): string {
   }
   if (opts.offlineMode) {
     disabledIds.push("web-fetch-http");
+    disabledIds.push("tool-web");
   }
 
   const dshThemePref = opts.theme === "gaolda-light" ? "light" : "dark";
   const dshLocalePref = opts.locale === "en" ? "en" : "es";
   const effectiveRoutes = filterDshProviderRoutes(opts.providerRoutes, opts.offlineMode === true);
+
+  const detectedWindows: number[] = [];
+  for (const route of effectiveRoutes) {
+    for (const model of route.models) {
+      const ctx = model.contextWindow ?? route.defaultContextWindow;
+      if (typeof ctx === "number" && ctx > 0) {
+        detectedWindows.push(ctx);
+      }
+    }
+  }
+  const minContextWindow = detectedWindows.length > 0 ? Math.min(...detectedWindows) : 16_384;
+  const maxInlineSpillTokens = Math.max(1024, Math.min(4000, Math.floor(minContextWindow * 0.25)));
 
   const lines: string[] = [
     "# Auto-generated by @gaolda/agent-harness — Gaolda zero-telemetry overlay",
@@ -287,6 +522,11 @@ export function buildGaoldaDshPatchYaml(opts: GaoldaDshPatchOptions): string {
     "  config:",
     "    includeDefaultRoots: false",
     "    customSkillDirs: []",
+    "",
+    "# Bound inline tool outputs proportionally to the smallest active context window",
+    "- id: spill-policy",
+    "  config:",
+    `    maxInlineTokens: ${maxInlineSpillTokens}`,
     "",
     "- id: ui-theme",
     "  config:",
@@ -305,6 +545,14 @@ export function buildGaoldaDshPatchYaml(opts: GaoldaDshPatchOptions): string {
     "    credentialOnboarding: false",
     "",
   ];
+
+  appendPresetStandardYaml(lines, {
+    targetPlatform,
+    offlineMode: opts.offlineMode === true,
+    effectiveRoutes,
+    minContextWindow,
+    customSkillDirs: opts.customSkillDirs ?? [],
+  });
 
   appendProviderRoutesYaml(lines, effectiveRoutes);
 

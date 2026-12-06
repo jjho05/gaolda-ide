@@ -75,8 +75,28 @@ async function runCliDaemon(): Promise<void> {
     });
   };
 
+  const handleFatal = (kind: string, err: unknown) => {
+    console.error(
+      `[gaolda-daemon] ${kind}:`,
+      err instanceof Error ? (err.stack ?? err.message) : err,
+    );
+    if (stoppingBySignal) {
+      return;
+    }
+    stoppingBySignal = true;
+    void server
+      .stop()
+      .catch(() => undefined)
+      .finally(() => {
+        process.exit(1);
+      });
+  };
+
   process.once("SIGINT", handleSignal);
   process.once("SIGTERM", handleSignal);
+  process.once("SIGHUP", handleSignal);
+  process.once("uncaughtException", (err) => handleFatal("uncaughtException", err));
+  process.once("unhandledRejection", (reason) => handleFatal("unhandledRejection", reason));
 
   try {
     await server.start();

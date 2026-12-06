@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,11 +9,18 @@ use std::time::{Duration, Instant};
 use tauri_plugin_dialog::DialogExt;
 
 const DAEMON_DISCOVERY_FILE: &str = "daemon.json";
+const DAEMON_STDERR_LOG_FILE: &str = "daemon.stderr.log";
+const DAEMON_STDERR_LOG_ROTATED_FILE: &str = "daemon.stderr.log.1";
+const MAX_DAEMON_STDERR_LOG_BYTES: u64 = 2 * 1024 * 1024;
 const DAEMON_POLL_TIMEOUT_MS: u64 = 30_000;
 const DAEMON_POLL_INTERVAL_MS: u64 = 50;
+const DAEMON_TCP_PROBE_TIMEOUT_MS: u64 = 200;
 const RPC_CONNECT_TIMEOUT_SECS: u64 = 3;
-const RPC_ENSURE_TIMEOUT_SECS: u64 = 35;
-const RPC_DEFAULT_TIMEOUT_SECS: u64 = 5;
+const DAEMON_SHUTDOWN_RPC_TIMEOUT_MS: u64 = 2_500;
+const DAEMON_SHUTDOWN_GRACEFUL_WAIT_MS: u64 = 3_000;
+const DAEMON_SHUTDOWN_TERM_WAIT_MS: u64 = 1_000;
+const DAEMON_SHUTDOWN_KILL_WAIT_MS: u64 = 500;
+const DAEMON_SHUTDOWN_POLL_INTERVAL_MS: u64 = 40;
 
 pub const ADAPTIVE_MIN_WIDTH: f64 = 720.0;
 pub const ADAPTIVE_MIN_HEIGHT: f64 = 520.0;
@@ -251,26 +258,87 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-pub fn read_valid_discovery_in(run_dir: &Path) -> Option<DaemonConnection> {
+pub fn is_tcp_endpoint_reachable(host: &str, port: u16, timeout: Duration) -> bool {
+    if port == 0 || validate_loopback_host(host).is_err() {
+        return false;
+    }
+    let Ok(addrs) = (host.trim(), port).to_socket_addrs() else {
+        return false;
+    };
+    let deadline = Instant::now() + timeout;
+    for addr in addrs {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if TcpStream::connect_timeout(&addr, remaining).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn read_valid_discovery_with<F>(run_dir: &Path, tcp_probe: F) -> Option<DaemonConnection>
+where
+    F: Fn(&str, u16) -> bool,
+{
     let discovery_path = run_dir.join(DAEMON_DISCOVERY_FILE);
     let raw = fs::read_to_string(discovery_path).ok()?;
     let conn = parse_discovery_json(&raw).ok()?;
-    if is_pid_alive(conn.pid) {
+    if is_pid_alive(conn.pid) && tcp_probe(&conn.host, conn.port) {
         Some(conn)
     } else {
         None
     }
 }
 
-pub fn resolve_node_executable_with<F>(
+pub fn read_valid_discovery_in(run_dir: &Path) -> Option<DaemonConnection> {
+    read_valid_discovery_with(run_dir, |host, port| {
+        is_tcp_endpoint_reachable(host, port, Duration::from_millis(DAEMON_TCP_PROBE_TIMEOUT_MS))
+    })
+}
+
+fn parse_nvm_version_key(version_dir_name: &str) -> (u64, u64, u64, String) {
+    let stripped = version_dir_name.trim().trim_start_matches(['v', 'V']);
+    let mut parts = stripped.split('.');
+    let parse_part = |part: Option<&str>| -> u64 {
+        part.map(|s| {
+            let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u64>().unwrap_or(0)
+        })
+        .unwrap_or(0)
+    };
+    let major = parse_part(parts.next());
+    let minor = parse_part(parts.next());
+    let patch = parse_part(parts.next());
+    (major, minor, patch, version_dir_name.to_string())
+}
+
+fn collect_nvm_node_candidates<L>(home_dir: &Path, list_dir_names: &L) -> Vec<PathBuf>
+where
+    L: Fn(&Path) -> Vec<String>,
+{
+    let versions_root = home_dir.join(".nvm").join("versions").join("node");
+    let mut version_names = list_dir_names(&versions_root);
+    version_names.sort_by(|a, b| parse_nvm_version_key(b).cmp(&parse_nvm_version_key(a)));
+    version_names
+        .into_iter()
+        .map(|ver| versions_root.join(ver).join("bin").join("node"))
+        .collect()
+}
+
+pub fn resolve_node_executable_with_home<F, L>(
     env_override: Option<&str>,
     path_env: Option<&str>,
     exe_dir: Option<&Path>,
+    home_dir: Option<&Path>,
     is_windows: bool,
     file_exists: F,
+    list_dir_names: L,
 ) -> String
 where
     F: Fn(&Path) -> bool,
+    L: Fn(&Path) -> Vec<String>,
 {
     if let Some(explicit) = non_empty_trimmed(env_override) {
         return explicit.to_string();
@@ -332,7 +400,56 @@ where
         }
     }
 
+    if !is_windows {
+        if let Some(home) = home_dir {
+            let mut user_manager_candidates = vec![
+                home.join(".volta").join("bin").join("node"),
+                home.join(".local")
+                    .join("share")
+                    .join("mise")
+                    .join("shims")
+                    .join("node"),
+                home.join(".asdf").join("shims").join("node"),
+            ];
+            user_manager_candidates.extend(collect_nvm_node_candidates(home, &list_dir_names));
+            user_manager_candidates.push(
+                home.join(".fnm")
+                    .join("aliases")
+                    .join("default")
+                    .join("bin")
+                    .join("node"),
+            );
+
+            for candidate in user_manager_candidates {
+                if file_exists(&candidate) {
+                    return candidate.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
+
     "node".to_string()
+}
+
+pub fn resolve_node_executable_with<F>(
+    env_override: Option<&str>,
+    path_env: Option<&str>,
+    exe_dir: Option<&Path>,
+    is_windows: bool,
+    file_exists: F,
+) -> String
+where
+    F: Fn(&Path) -> bool,
+{
+    resolve_node_executable_with_home(
+        env_override,
+        path_env,
+        exe_dir,
+        None,
+        is_windows,
+        file_exists,
+        |_| Vec::new(),
+    )
 }
 
 fn resolve_node_executable() -> String {
@@ -341,13 +458,36 @@ fn resolve_node_executable() -> String {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let userprofile = std::env::var("USERPROFILE").ok();
+    let homedrive = std::env::var("HOMEDRIVE").ok();
+    let homepath = std::env::var("HOMEPATH").ok();
+    let home = std::env::var("HOME").ok();
+    let home_dir = resolve_home_dir_from_env(
+        cfg!(windows),
+        userprofile.as_deref(),
+        homedrive.as_deref(),
+        homepath.as_deref(),
+        home.as_deref(),
+    );
 
-    resolve_node_executable_with(
+    resolve_node_executable_with_home(
         env_override.as_deref(),
         path_env.as_deref(),
         exe_dir.as_deref(),
+        home_dir.as_deref(),
         cfg!(windows),
         |path| path.is_file(),
+        |dir| {
+            fs::read_dir(dir)
+                .ok()
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect()
+                })
+                .unwrap_or_default()
+        },
     )
 }
 
@@ -425,6 +565,7 @@ fn find_workspace_daemon_entrypoint() -> Option<PathBuf> {
     if let Some(ref dir) = exe_dir {
         candidates.push(dir.clone());
     }
+    #[cfg(debug_assertions)]
     if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
         candidates.push(PathBuf::from(manifest_dir));
     }
@@ -497,8 +638,100 @@ fn terminate_and_reap_child(maybe_child: Option<std::process::Child>) {
     }
 }
 
+pub fn prepare_secure_run_dir(run_dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(run_dir)
+            .map_err(|err| format!("Failed to prepare run dir {}: {err}", run_dir.display()))?;
+        fs::set_permissions(run_dir, fs::Permissions::from_mode(0o700)).map_err(|err| {
+            format!(
+                "Failed to set 0700 permissions on run dir {}: {err}",
+                run_dir.display()
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(run_dir)
+            .map_err(|err| format!("Failed to prepare run dir {}: {err}", run_dir.display()))?;
+    }
+    Ok(())
+}
+
+pub fn open_daemon_stderr_log_with_limit(
+    run_dir: &Path,
+    max_bytes: u64,
+) -> Result<fs::File, std::io::Error> {
+    let log_path = run_dir.join(DAEMON_STDERR_LOG_FILE);
+    let mut truncate_in_place = false;
+
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() > max_bytes {
+            let rotated_path = run_dir.join(DAEMON_STDERR_LOG_ROTATED_FILE);
+            let _ = fs::remove_file(&rotated_path);
+            if fs::rename(&log_path, &rotated_path).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&rotated_path, fs::Permissions::from_mode(0o600));
+                }
+            } else {
+                truncate_in_place = true;
+            }
+        }
+    }
+
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true);
+    if truncate_in_place {
+        opts.write(true).truncate(true);
+    } else {
+        opts.append(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let file = opts.open(&log_path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&log_path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
+}
+
+pub fn open_daemon_stderr_log(run_dir: &Path) -> Result<fs::File, std::io::Error> {
+    open_daemon_stderr_log_with_limit(run_dir, MAX_DAEMON_STDERR_LOG_BYTES)
+}
+
 fn read_daemon_stderr_tail(run_dir: &Path) -> Option<String> {
-    let raw = fs::read_to_string(run_dir.join("daemon.stderr.log")).ok()?;
+    const READ_WINDOW_BYTES: u64 = 4096;
+    let mut file = fs::File::open(run_dir.join(DAEMON_STDERR_LOG_FILE)).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    if len > READ_WINDOW_BYTES {
+        file.seek(SeekFrom::Start(len - READ_WINDOW_BYTES)).ok()?;
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let mut slice = buf.as_slice();
+    while let Some(&first) = slice.first() {
+        if (first & 0b1100_0000) == 0b1000_0000 {
+            slice = &slice[1..];
+        } else {
+            break;
+        }
+    }
+    let raw = String::from_utf8_lossy(slice);
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -549,8 +782,7 @@ where
         return Ok(existing);
     }
 
-    fs::create_dir_all(run_dir)
-        .map_err(|err| format!("Failed to prepare run dir {}: {err}", run_dir.display()))?;
+    prepare_secure_run_dir(run_dir)?;
 
     let mut maybe_child = spawn_fn(run_dir)?;
 
@@ -606,11 +838,7 @@ where
 pub fn ensure_daemon_connection_in(run_dir: &Path) -> Result<DaemonConnection, String> {
     ensure_daemon_connection_with(run_dir, |dir| {
         let (program, args) = resolve_daemon_command(dir);
-        let stderr_stdio = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(dir.join("daemon.stderr.log"))
+        let stderr_stdio = open_daemon_stderr_log(dir)
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
         let mut cmd = Command::new(&program);
@@ -836,31 +1064,172 @@ pub async fn get_daemon_connection() -> Result<DaemonConnection, String> {
     .map_err(|err| format!("Daemon connection task panicked: {err}"))?
 }
 
+fn wait_for_pid_exit(pid: u32, max_wait: Duration) -> bool {
+    let deadline = Instant::now() + max_wait;
+    while Instant::now() < deadline {
+        if !is_pid_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(DAEMON_SHUTDOWN_POLL_INTERVAL_MS));
+    }
+    !is_pid_alive(pid)
+}
+
+#[cfg(unix)]
+fn process_group_id(pid: u32) -> Option<u32> {
+    let out = Command::new("ps")
+        .args(["-o", "pgid=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u32>()
+        .ok()
+}
+
+#[cfg(unix)]
+fn send_unix_signal_to_daemon(pid: u32, signal: &str) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let own_pgid = process_group_id(std::process::id());
+    let target_pgid = process_group_id(pid);
+    if target_pgid == Some(pid) && own_pgid != Some(pid) {
+        let group_target = format!("-{pid}");
+        let group_ok = Command::new("kill")
+            .args(["-s", signal, "--", &group_target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if group_ok {
+            return;
+        }
+    }
+    let _ = Command::new("kill")
+        .args(["-s", signal, "--", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(unix)]
+fn terminate_process_gracefully(pid: u32) {
+    send_unix_signal_to_daemon(pid, "TERM");
+}
+
+#[cfg(unix)]
+fn force_kill_process(pid: u32) {
+    send_unix_signal_to_daemon(pid, "KILL");
+}
+
+#[cfg(windows)]
+fn terminate_process_gracefully(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(windows)]
+fn force_kill_process(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn remove_discovery_file_if_matches(run_dir: &Path, expected_token: &str) {
+    let discovery_path = run_dir.join(DAEMON_DISCOVERY_FILE);
+    let Ok(raw) = fs::read_to_string(&discovery_path) else {
+        return;
+    };
+    match parse_discovery_json(&raw) {
+        Ok(current) if current.token != expected_token => {}
+        _ => {
+            let _ = fs::remove_file(&discovery_path);
+        }
+    }
+}
+
+pub fn shutdown_daemon_in_with_timeouts(
+    run_dir: &Path,
+    rpc_timeout: Duration,
+    graceful_wait: Duration,
+    term_wait: Duration,
+) {
+    let Some(conn) = read_valid_discovery_in(run_dir) else {
+        let discovery_path = run_dir.join(DAEMON_DISCOVERY_FILE);
+        if discovery_path.is_file() {
+            let _ = fs::remove_file(&discovery_path);
+        }
+        return;
+    };
+
+    let rpc_ok = call_daemon_rpc_with_timeout(
+        &conn,
+        "daemon.shutdown",
+        serde_json::json!({}),
+        rpc_timeout,
+    )
+    .is_ok();
+
+    if rpc_ok {
+        wait_for_pid_exit(conn.pid, graceful_wait);
+    }
+
+    if is_pid_alive(conn.pid) {
+        terminate_process_gracefully(conn.pid);
+        wait_for_pid_exit(conn.pid, term_wait);
+    }
+
+    if is_pid_alive(conn.pid) {
+        force_kill_process(conn.pid);
+        wait_for_pid_exit(conn.pid, Duration::from_millis(DAEMON_SHUTDOWN_KILL_WAIT_MS));
+    }
+
+    remove_discovery_file_if_matches(run_dir, &conn.token);
+}
+
 /// Sends an authenticated `daemon.shutdown` RPC when `gaolda-daemon` is alive so
 /// quitting the desktop app (`Cmd+Q` / Dock Quit / last window close on Windows/Linux)
 /// cleanly tears down the daemon, IDE host, Agent host, Browser Preview, and local models.
+/// Falls back to SIGTERM -> SIGKILL (or taskkill /T /F on Windows) and cleans stale `daemon.json`.
 pub fn shutdown_daemon_if_running() {
     let Ok(run_dir) = resolve_run_dir() else {
         return;
     };
-    let Some(conn) = read_valid_discovery_in(&run_dir) else {
-        return;
-    };
-
-    let _ = call_daemon_rpc_with_timeout(
-        &conn,
-        "daemon.shutdown",
-        serde_json::json!({}),
-        Duration::from_millis(2_500),
+    shutdown_daemon_in_with_timeouts(
+        &run_dir,
+        Duration::from_millis(DAEMON_SHUTDOWN_RPC_TIMEOUT_MS),
+        Duration::from_millis(DAEMON_SHUTDOWN_GRACEFUL_WAIT_MS),
+        Duration::from_millis(DAEMON_SHUTDOWN_TERM_WAIT_MS),
     );
-
-    let deadline = Instant::now() + Duration::from_millis(800);
-    while Instant::now() < deadline {
-        if !is_pid_alive(conn.pid) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
 }
 
 #[tauri::command]
@@ -923,64 +1292,6 @@ pub async fn pick_file_dialog(
     })
     .await
     .map_err(|err| format!("File dialog task panicked: {err}"))?
-}
-
-#[tauri::command]
-pub async fn ensure_ide_host(
-    project_id: Option<String>,
-    workspace_path: Option<String>,
-) -> Result<serde_json::Value, String> {
-    let mut params = serde_json::Map::new();
-    if let Some(pid) = project_id {
-        let trimmed = pid.trim();
-        if !trimmed.is_empty() {
-            params.insert(
-                "projectId".to_string(),
-                serde_json::Value::String(trimmed.to_string()),
-            );
-        }
-    }
-    if let Some(path) = workspace_path {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            params.insert(
-                "workspacePath".to_string(),
-                serde_json::Value::String(trimmed.to_string()),
-            );
-        }
-    }
-    if params.is_empty() {
-        return Err("ensure_ide_host requires either project_id or workspace_path".to_string());
-    }
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let run_dir = resolve_run_dir()?;
-        let conn = ensure_daemon_connection_in(&run_dir)?;
-        call_daemon_rpc_with_timeout(
-            &conn,
-            "ide.ensure",
-            serde_json::Value::Object(params),
-            Duration::from_secs(RPC_ENSURE_TIMEOUT_SECS),
-        )
-    })
-    .await
-    .map_err(|err| format!("ensure_ide_host task panicked: {err}"))?
-}
-
-#[tauri::command]
-pub async fn hibernate_ide_host() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let run_dir = resolve_run_dir()?;
-        let conn = ensure_daemon_connection_in(&run_dir)?;
-        call_daemon_rpc_with_timeout(
-            &conn,
-            "ide.hibernate",
-            serde_json::json!({}),
-            Duration::from_secs(RPC_DEFAULT_TIMEOUT_SECS),
-        )
-    })
-    .await
-    .map_err(|err| format!("hibernate_ide_host task panicked: {err}"))?
 }
 
 #[cfg(test)]
@@ -1155,17 +1466,20 @@ mod tests {
     }
 
     #[test]
-    fn reads_valid_discovery_from_run_dir_only_when_pid_is_alive_and_schema_valid() {
+    fn reads_valid_discovery_from_run_dir_only_when_pid_is_alive_tcp_reachable_and_schema_valid() {
         let dir = std::env::temp_dir().join(format!("gaolda-tauri-disc-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp run dir");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback listener");
+        let port = listener.local_addr().expect("local addr").port();
 
         let token = "d".repeat(64);
         let live_json = format!(
             r#"{{
                 "pid": {},
                 "host": "127.0.0.1",
-                "port": 49444,
+                "port": {port},
                 "token": "{token}",
                 "startedAt": "2026-11-27T00:00:00.000Z",
                 "protocolVersion": "1.0"
@@ -1173,14 +1487,21 @@ mod tests {
             std::process::id()
         );
         fs::write(dir.join("daemon.json"), live_json).expect("write live daemon.json");
-        let live = read_valid_discovery_in(&dir).expect("current PID discovery should load");
-        assert_eq!(live.port, 49444);
+        let live = read_valid_discovery_in(&dir).expect("current PID + bound TCP discovery should load");
+        assert_eq!(live.port, port);
+
+        // PID reuse protection (Chaos C09): alive PID pointing to closed port MUST be rejected
+        drop(listener);
+        assert!(
+            read_valid_discovery_in(&dir).is_none(),
+            "alive PID with unreachable TCP port must be treated as stale discovery"
+        );
 
         let invalid_token_json = format!(
             r#"{{
                 "pid": {},
                 "host": "127.0.0.1",
-                "port": 49444,
+                "port": {port},
                 "token": "short",
                 "startedAt": "2026-11-27T00:00:00.000Z",
                 "protocolVersion": "1.0"
@@ -1202,6 +1523,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp race dir");
 
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral race listener");
+        let port = listener.local_addr().expect("local addr").port();
+
         let spawn_count = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(Barrier::new(2));
 
@@ -1218,7 +1542,7 @@ mod tests {
                             r#"{{
                                 "pid": {},
                                 "host": "127.0.0.1",
-                                "port": 49555,
+                                "port": {port},
                                 "token": "{token}",
                                 "startedAt": "2026-11-27T00:00:00.000Z",
                                 "protocolVersion": "1.0"
@@ -1241,6 +1565,7 @@ mod tests {
         assert_eq!(r1, r2);
         assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
 
+        drop(listener);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1466,6 +1791,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp reap dir");
 
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral reap listener");
+        let port = listener.local_addr().expect("local addr").port();
+
         let stop_marker = dir.join("exit.flag");
         let marker_arg = stop_marker.to_string_lossy().to_string();
 
@@ -1488,7 +1816,7 @@ mod tests {
                 r#"{{
                     "pid": {},
                     "host": "127.0.0.1",
-                    "port": 49666,
+                    "port": {port},
                     "token": "{token}",
                     "startedAt": "2026-11-27T00:00:00.000Z",
                     "protocolVersion": "1.0"
@@ -1512,6 +1840,7 @@ mod tests {
 
         let alive_after_exit = is_pid_alive(conn.pid);
         let discovery_after_exit = read_valid_discovery_in(&dir);
+        drop(listener);
         let _ = fs::remove_dir_all(&dir);
 
         assert!(
@@ -1639,5 +1968,139 @@ mod tests {
         assert_eq!(resolved, Some(bundled_entry));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolves_nvm_volta_mise_asdf_and_fnm_node_managers_on_unix() {
+        use std::collections::HashSet;
+
+        let home = Path::new("/Users/dev");
+        let exists_set = |paths: &[&str]| {
+            let set: HashSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            move |p: &Path| set.contains(p)
+        };
+
+        // Prefers highest nvm semver version when Volta/mise/asdf absent
+        let resolved_nvm = resolve_node_executable_with_home(
+            None,
+            Some("/usr/bin:/bin"),
+            None,
+            Some(home),
+            false,
+            exists_set(&[
+                "/Users/dev/.nvm/versions/node/v20.11.0/bin/node",
+                "/Users/dev/.nvm/versions/node/v24.3.0/bin/node",
+            ]),
+            |_| vec!["v20.11.0".to_string(), "v24.3.0".to_string()],
+        );
+        assert_eq!(
+            resolved_nvm,
+            "/Users/dev/.nvm/versions/node/v24.3.0/bin/node"
+        );
+
+        // Volta shim takes priority over nvm/fnm
+        let resolved_volta = resolve_node_executable_with_home(
+            None,
+            Some("/usr/bin:/bin"),
+            None,
+            Some(home),
+            false,
+            exists_set(&["/Users/dev/.volta/bin/node"]),
+            |_| Vec::new(),
+        );
+        assert_eq!(resolved_volta, "/Users/dev/.volta/bin/node");
+
+        // fnm default alias fallback
+        let resolved_fnm = resolve_node_executable_with_home(
+            None,
+            Some("/usr/bin:/bin"),
+            None,
+            Some(home),
+            false,
+            exists_set(&["/Users/dev/.fnm/aliases/default/bin/node"]),
+            |_| Vec::new(),
+        );
+        assert_eq!(resolved_fnm, "/Users/dev/.fnm/aliases/default/bin/node");
+    }
+
+    #[test]
+    fn rotates_daemon_stderr_log_and_enforces_private_permissions() {
+        let dir = std::env::temp_dir().join(format!("gaolda-tauri-logrot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        prepare_secure_run_dir(&dir).expect("prepare secure run dir");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&dir).expect("dir meta").permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+        }
+
+        let log_path = dir.join(DAEMON_STDERR_LOG_FILE);
+        fs::write(&log_path, vec![b'x'; 256]).expect("seed oversized log");
+
+        let mut rotated_file = open_daemon_stderr_log_with_limit(&dir, 128).expect("rotate log");
+        writeln!(rotated_file, "fresh-line").expect("write fresh line");
+        drop(rotated_file);
+
+        let rotated_path = dir.join(DAEMON_STDERR_LOG_ROTATED_FILE);
+        assert!(rotated_path.is_file(), "previous log should be rotated to .1");
+        assert_eq!(fs::metadata(&rotated_path).expect("rot meta").len(), 256);
+        assert!(fs::read_to_string(&log_path).expect("read new log").contains("fresh-line"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = fs::metadata(&log_path).expect("log meta").permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_daemon_falls_back_to_sigterm_and_cleans_discovery() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = std::env::temp_dir().join(format!("gaolda-tauri-shut-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create shut dir");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind dummy listener");
+        let port = listener.local_addr().expect("addr").port();
+
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep child");
+        let pid = child.id();
+
+        let token = "9".repeat(64);
+        fs::write(
+            dir.join(DAEMON_DISCOVERY_FILE),
+            format!(
+                r#"{{"pid":{pid},"host":"127.0.0.1","port":{port},"token":"{token}","startedAt":"2026-11-27T00:00:00.000Z","protocolVersion":"1.0"}}"#
+            ),
+        )
+        .expect("write discovery");
+
+        shutdown_daemon_in_with_timeouts(
+            &dir,
+            Duration::from_millis(80),
+            Duration::from_millis(80),
+            Duration::from_millis(500),
+        );
+
+        let _ = child.wait();
+        assert!(!is_pid_alive(pid), "daemon child must be terminated by fallback");
+        assert!(!dir.join(DAEMON_DISCOVERY_FILE).exists(), "daemon.json must be removed");
+
+        drop(listener);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

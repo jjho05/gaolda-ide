@@ -55,6 +55,7 @@ import type {
   SkillEntry,
   SpecDispatchResult,
   SpecGraphSnapshot,
+  SpecReadNodeResult,
   StartupMode,
   ThemeId,
   TrustGrantState,
@@ -126,6 +127,11 @@ export interface DaemonEvent {
 export interface DaemonClient {
   call(method: RpcMethod | string, params?: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (event: DaemonEvent) => void): () => void;
+  /**
+   * Stops background polling and WebSocket auto-reconnect so the desktop updater can
+   * shut down `gaolda-daemon` cleanly without the UI spawning a replacement mid-update.
+   */
+  suspendForUpdate?: () => void;
 }
 
 export interface RpcMethodResultMap {
@@ -213,6 +219,7 @@ export interface RpcMethodResultMap {
   "onboarding.discover": OnboardingDiscoverResult;
   "onboarding.import": OnboardingImportResult;
   "specs.load": SpecGraphSnapshot;
+  "specs.readNode": SpecReadNodeResult;
   "specs.create": SpecGraphSnapshot;
   "specs.updateNode": SpecGraphSnapshot;
   "specs.setMode": SpecGraphSnapshot;
@@ -383,6 +390,7 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   let disposeActiveWs: (() => void) | null = null;
   let wsConnecting = false;
   let wsClosedIntentional = false;
+  let suspendedForUpdate = false;
   let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let wsReconnectAttempts = 0;
   let wsForceRefreshNext = false;
@@ -461,7 +469,7 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   }
 
   function scheduleWsReconnect(forceRefresh: boolean): void {
-    if (!wsConstructor || wsClosedIntentional || listeners.size === 0) {
+    if (!wsConstructor || wsClosedIntentional || suspendedForUpdate || listeners.size === 0) {
       return;
     }
     if (forceRefresh) {
@@ -600,7 +608,7 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   }
 
   function ensureWebSocket(): void {
-    if (!wsConstructor || listeners.size === 0) {
+    if (!wsConstructor || suspendedForUpdate || listeners.size === 0) {
       return;
     }
     // Reset intentional-close flag and clear queued backoff BEFORE wsConnecting/activeWs guard
@@ -636,10 +644,13 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   }
 
   function ensurePollLoop(): void {
-    if (!enablePolling || pollTimer !== null || listeners.size === 0) {
+    if (!enablePolling || suspendedForUpdate || pollTimer !== null || listeners.size === 0) {
       return;
     }
     pollTimer = setInterval(() => {
+      if (suspendedForUpdate) {
+        return;
+      }
       const idePollSeq = latestIdeMutationSeq;
       void call("ide.status", {})
         .then((status) => {
@@ -800,7 +811,27 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     };
   }
 
-  return { call, onEvent };
+  function suspendForUpdate(): void {
+    suspendedForUpdate = true;
+    wsClosedIntentional = true;
+    clearWsReconnectTimer();
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (disposeActiveWs) {
+      disposeActiveWs();
+    } else if (activeWs) {
+      try {
+        activeWs.close();
+      } catch {
+        // ignore close errors
+      }
+      activeWs = null;
+    }
+  }
+
+  return { call, onEvent, suspendForUpdate };
 }
 
 export async function callTypedRpc<M extends RpcMethod>(

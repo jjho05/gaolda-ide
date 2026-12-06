@@ -84,6 +84,7 @@ export const RPC_METHODS = [
   "onboarding.import",
   "specs.load",
   "specs.create",
+  "specs.readNode",
   "specs.updateNode",
   "specs.setMode",
   "specs.dispatchReady",

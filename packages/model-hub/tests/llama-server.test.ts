@@ -216,7 +216,13 @@ const server = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ ok: true, model }));
+  res.end(
+    JSON.stringify({
+      ok: true,
+      model,
+      timings: { predicted_per_second: 52.34 },
+    }),
+  );
 });
 
 server.listen(port, host || "127.0.0.1", () => {
@@ -373,14 +379,28 @@ describe("LlamaServerController (Review Focus #3)", () => {
     }>(bootMetaPath);
     expect(meta.host).toBe("127.0.0.1");
     expect(meta.argv).not.toContain("0.0.0.0");
-    expect(meta.port).toBe(status.port);
+    expect(meta.argv).toContain("--jinja");
+    expect(meta.argv).toContain("--flash-attn");
+    expect(meta.argv).toContain("-ctk");
+    expect(meta.argv).toContain("q4_0");
+    expect(meta.port).toBeGreaterThan(0);
     expect(meta.ctxSize).toBe(4096);
     expect(meta.ngl).toBe(99);
     expect(meta.model).toBe(model.localPath);
 
-    // Real HTTP reachability on loopback
+    // Real HTTP reachability on loopback through activity proxy
     const healthRes = await fetch(`${status.baseUrl}/health`);
     expect(healthRes.status).toBe(200);
+
+    // Inference request through proxy automatically updates tokensPerSec from timings.predicted_per_second
+    const inferRes = await fetch(`${status.baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: model.id, messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(inferRes.status).toBe(200);
+    await inferRes.json();
+    await waitForCondition(() => ctrl.status().tokensPerSec === 52.34, 1_500);
 
     // Update rolling/latest tokensPerSec & lastUsedAt via touchActivity
     clockMs += 5_000;

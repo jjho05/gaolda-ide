@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ChecksumMismatchError,
   DownloadCancelledError,
+  InsufficientDiskSpaceError,
   InvalidGgufError,
   OfflineModeError,
   downloadVerifiedFile,
@@ -329,6 +330,92 @@ describe("downloadVerifiedFile", () => {
 
     expect(fs.readFileSync(destPath)).toEqual(originalHealthy);
     expect(events.at(-1)?.state).toBe("failed");
+  });
+
+  it("resumes interrupted downloads via HTTP Range (206) and verifies full SHA-256 across chunks", async () => {
+    const tmp = makeTempDir("gaolda-dl-resume-");
+    const destPath = path.join(tmp, "resumable.gguf");
+    const part1 = Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(4096, 0x31)]);
+    const part2 = Buffer.alloc(4096, 0x62);
+    const full = Buffer.concat([part1, part2]);
+    const fullSha = sha256Of(full);
+
+    let attempts = 0;
+    const seenRanges: Array<string | undefined> = [];
+    const { baseUrl } = await startTestServer((req, res) => {
+      attempts += 1;
+      seenRanges.push(typeof req.headers.range === "string" ? req.headers.range : undefined);
+      if (attempts === 1) {
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(full.byteLength),
+        });
+        res.write(part1, () => {
+          setTimeout(() => res.destroy(), 25);
+        });
+        return;
+      }
+      const match = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ""));
+      const start = match ? Number(match[1]) : 0;
+      const slice = full.subarray(start);
+      res.writeHead(206, {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(slice.byteLength),
+        "Content-Range": `bytes ${start}-${full.byteLength - 1}/${full.byteLength}`,
+      });
+      res.end(slice);
+    });
+
+    await expect(
+      downloadVerifiedFile({
+        url: `${baseUrl}/resumable.gguf`,
+        destPath,
+        expectedSha256: fullSha,
+        offlineMode: false,
+        preservePartialOnNetworkError: true,
+      }),
+    ).rejects.toThrow();
+
+    expect(fs.existsSync(`${destPath}.part`)).toBe(true);
+    expect(fs.statSync(`${destPath}.part`).size).toBe(part1.byteLength);
+
+    const resumed = await downloadVerifiedFile({
+      url: `${baseUrl}/resumable.gguf`,
+      destPath,
+      expectedSha256: fullSha,
+      offlineMode: false,
+      preservePartialOnNetworkError: true,
+    });
+    expect(seenRanges).toEqual([undefined, `bytes=${part1.byteLength}-`]);
+    expect(resumed).toEqual({
+      path: destPath,
+      sizeBytes: full.byteLength,
+      sha256: fullSha,
+    });
+    expect(fs.readFileSync(destPath)).toEqual(full);
+    expect(fs.existsSync(`${destPath}.part`)).toBe(false);
+  });
+
+  it("rejects with InsufficientDiskSpaceError before writing when statfs reports insufficient free bytes", async () => {
+    const tmp = makeTempDir("gaolda-dl-nospace-");
+    const destPath = path.join(tmp, "huge.gguf");
+    const payload = Buffer.alloc(1024, 0xaa);
+    const { baseUrl } = await startTestServer((_req, res) => {
+      res.writeHead(200, { "Content-Length": String(payload.byteLength) });
+      res.end(payload);
+    });
+
+    await expect(
+      downloadVerifiedFile({
+        url: `${baseUrl}/huge.gguf`,
+        destPath,
+        offlineMode: false,
+        statfsImpl: async () => ({ bavail: 1, bsize: 4096 }),
+      }),
+    ).rejects.toBeInstanceOf(InsufficientDiskSpaceError);
+
+    expect(fs.existsSync(destPath)).toBe(false);
+    expect(fs.existsSync(`${destPath}.part`)).toBe(false);
   });
 });
 

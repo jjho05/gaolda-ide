@@ -101,6 +101,9 @@ export async function installDesktopUpdateSafely(opts: {
   if (opts.offlineMode) {
     throw new Error("Offline Mode active: update installation is disabled.");
   }
+  // Suspend background polling & WS reconnects BEFORE daemon shutdown so the UI never
+  // respawns gaolda-daemon while the installer replaces desktop binaries.
+  opts.client.suspendForUpdate?.();
   await Promise.allSettled([
     opts.client.call("ide.hibernate", {}),
     opts.client.call("agent.hibernate", {}),

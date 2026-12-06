@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +8,7 @@ import {
   DaemonSecurityError,
   extractBearerToken,
   generateBearerToken,
+  getDiscoveryFilePath,
   isOriginAllowed,
   isPidAlive,
   readValidDiscovery,
@@ -202,20 +204,34 @@ describe("daemon auth & discovery (Review Focus #1 & #5)", () => {
     expect(fs.existsSync(file)).toBe(false);
   });
 
-  it("returns valid discovery when PID is alive and treats EPERM as alive in isPidAlive", async () => {
+  it("returns valid discovery when PID is alive and TCP port is listening, rejects PID reuse on dead port, and treats EPERM as alive", async () => {
     const runDir = makeTempDir("gaolda-live-");
-    const expected = {
-      pid: process.pid,
-      host: "127.0.0.1",
-      port: 41006,
-      token: generateBearerToken(),
-      startedAt: new Date().toISOString(),
-      protocolVersion: "1.0",
-    };
-    await writeDiscoveryFile(runDir, expected);
+    const listener = net.createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", () => resolve()));
+    const addr = listener.address();
+    const listeningPort = typeof addr === "object" && addr ? addr.port : 0;
 
-    const res = await readValidDiscovery(runDir);
-    expect(res).toEqual(expected);
+    try {
+      const expected = {
+        pid: process.pid,
+        host: "127.0.0.1",
+        port: listeningPort,
+        token: generateBearerToken(),
+        startedAt: new Date().toISOString(),
+        protocolVersion: "1.0",
+      };
+      await writeDiscoveryFile(runDir, expected);
+
+      const res = await readValidDiscovery(runDir);
+      expect(res).toEqual(expected);
+    } finally {
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+
+    // PID is still alive (process.pid) but TCP listener is now closed -> PID reuse defeated & stale file removed
+    const afterClose = await readValidDiscovery(runDir);
+    expect(afterClose).toBeNull();
+    expect(fs.existsSync(getDiscoveryFilePath(runDir))).toBe(false);
 
     expect(isPidAlive(process.pid)).toBe(true);
     expect(

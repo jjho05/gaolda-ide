@@ -98,7 +98,7 @@ const CLOUD_PROVIDER_PRESETS: Record<
   gemini: {
     id: "gemini-main",
     displayName: "Google Gemini",
-    baseUrl: "https://generativelanguage.googleapis.com",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     defaultModel: "gemini-2.5-flash",
   },
   openrouter: {
@@ -1670,6 +1670,7 @@ export function ModelHubView({
                       void rpc
                         .installRuntime({
                           url: entry.downloadUrl,
+                          expectedSha256: entry.sha256,
                           backend: entry.backend,
                           version: entry.version,
                           fileName: entry.fileName,

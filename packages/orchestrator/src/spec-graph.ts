@@ -451,6 +451,39 @@ export function createSpecNode(
 }
 
 /**
+ * Reads a single `.gaolda/specs/<nodeId>.md` file safely and returns both its parsed
+ * metadata and its complete untruncated Markdown body (avoiding the 400-char preview limit).
+ */
+export function readSpecNode(repoPath: string, nodeId: string): { node: SpecNode; body: string } {
+  const safeId = SafeTaskIdSchema.parse(nodeId);
+  const targetPath = resolveSafeSpecFilePath(repoPath, safeId);
+  if (!fs.existsSync(targetPath)) {
+    throw new Error(`Spec node "${safeId}" not found.`);
+  }
+  const st = fs.lstatSync(targetPath);
+  if (!st.isFile() || st.isSymbolicLink()) {
+    throw new Error(`Spec node "${safeId}" must be a regular file.`);
+  }
+  const raw = fs.readFileSync(targetPath, "utf8");
+  const { frontmatter, body } = parseSpecMarkdown(raw, safeId);
+  const node = SpecNodeSchema.parse({
+    id: frontmatter.id,
+    title: frontmatter.title,
+    filePath: path.relative(path.resolve(repoPath), targetPath).replaceAll("\\", "/"),
+    dependsOn: frontmatter.dependsOn,
+    status: frontmatter.status,
+    mode: frontmatter.mode,
+    agentProfile: frontmatter.agentProfile,
+    worktree: frontmatter.worktree,
+    bodyPreview: body.trim().slice(0, 400),
+    unblocked: frontmatter.dependsOn.length === 0,
+    inCycle: false,
+    updatedAt: st.mtime.toISOString(),
+  });
+  return { node, body };
+}
+
+/**
  * Bidirectional Markdown sync: updates frontmatter fields (and optional body) of an existing
  * `.gaolda/specs/<nodeId>.md` file atomically while preserving the original body verbatim.
  */

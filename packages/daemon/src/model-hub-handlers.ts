@@ -41,6 +41,7 @@ import {
   DownloadCancelledError,
   type DownloadVerifiedFileResult,
   HybridModelRouter,
+  InsufficientDiskSpaceError,
   InvalidGgufError,
   InvalidProviderUrlError,
   KeychainSecretStore,
@@ -52,6 +53,8 @@ import {
   ModelRouteNotFoundError,
   OfflineModeError,
   OversizeModelError,
+  type ResolvedModelRoute,
+  buildProviderTestModelsUrl,
   detectRuntimeArchiveKind,
   discoverExternalProviders,
   downloadVerifiedFile,
@@ -63,6 +66,7 @@ import {
   isLoopbackUrl,
   isSupportedRuntimeArchiveName,
   maskApiKey,
+  normalizeProviderBaseUrl,
   normalizeValidatedBaseUrl,
   searchHuggingFaceGguf,
   validateProviderBaseUrl,
@@ -77,6 +81,37 @@ const DEFAULT_CTX_TOKENS = 8192;
 const DEFAULT_PROVIDER_TEST_TIMEOUT_MS = 5_000;
 const SETTING_LLAMA_RUNTIME_METADATA = "llama_runtime_metadata";
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const EXTERNAL_DISCOVERY_CACHE_TTL_MS = 10_000;
+const SECRET_CACHE_TTL_MS = 15_000;
+const WS_DOWNLOAD_PROGRESS_THROTTLE_MS = 200;
+const LLAMA_RUNTIME_VERSION = "b13024";
+
+const VERIFIED_RUNTIME_SHAS: Readonly<Record<string, string>> = {
+  "llama-b13024-bin-macos-arm64.tar.gz":
+    "275b536fe986487c7f69520e4f1e7296069da98a462576ff74ea340c4ab42ad1",
+  "llama-b13024-bin-macos-x64.tar.gz":
+    "3ac777f28aac1515af52f1bbd45fb5015dd76b725beedc0f047d733c5f3b0cba",
+  "llama-b13024-bin-ubuntu-cuda-12.8-x64.tar.gz":
+    "f8af3ef71741a4f5c74abcc53753a9ff5e83ed108f8a0e170bbee3a729e7d236",
+  "llama-b13024-bin-ubuntu-vulkan-x64.tar.gz":
+    "3b90130dd02ba0f51e7c31248d559f1e08353ea6a7fe77bd2693f97f0579b68f",
+  "llama-b13024-bin-ubuntu-x64.tar.gz":
+    "a0a13d30a81bd6ed7d801f11567c6768a4b91eed237ea513b6cebabbf3520a46",
+  "llama-b13024-bin-ubuntu-vulkan-arm64.tar.gz":
+    "d426dfd9187a7f854a6d89eb08cc596e7c105b6c94a3e0b671abdccccf9c83ad",
+  "llama-b13024-bin-ubuntu-arm64.tar.gz":
+    "9b3db26eadaec0cb7d8abfb03516deaffdd43c733e5981023d803f3cfa13ac73",
+  "llama-b13024-bin-win-cuda-12.4-x64.zip":
+    "47555ce07319915e0507e4773ca40620c09b728c11d9d283e83362502a97b59f",
+  "llama-b13024-bin-win-vulkan-x64.zip":
+    "7eca536aa65ffae82f83f9a5880ba1d72366c239e43fb3a99be3938e3adf591f",
+  "llama-b13024-bin-win-cpu-x64.zip":
+    "d081e58e8c7428774e6bb512cc0c68f35bb274c145e49186369edb1ddba7364a",
+  "llama-b13024-bin-win-vulkan-arm64.zip":
+    "4acc898f477e091068a6c6d3a31ffb3d75578221c5043ca3f8277fe88409f72b",
+  "llama-b13024-bin-win-cpu-arm64.zip":
+    "b4a9bcc8ccee512fbdb115d9e3ae263d7530ef7a823f2f5a1292d31de9862be9",
+};
 
 const SearchHfParamsSchema = z.object({
   query: z.string().default(""),
@@ -253,12 +288,18 @@ export interface ModelHubContextOptions {
   buildHardwareSnapshot: () => Promise<HardwareSnapshot>;
   broadcastEvent: (event: Record<string, unknown>) => void;
   isStopping: () => boolean;
+  onRouteTopologyChanged?: () => void;
+  onLlamaPidChanged?: (pid: number | null) => void;
 }
 
 export interface ModelHubContext {
   initOnStart(db: GaoldaDb): void;
   disposeOnStop(): Promise<void>;
   getAgentProviderConfig(): Promise<ReconfigureAgentProvidersOptions>;
+  resolveRouteForRole(
+    role: "chat" | "agent" | "fim",
+  ): Promise<{ route: ResolvedModelRoute; apiKey: string | null } | null>;
+  getActiveLlamaPid(): number | null;
   syncAgentProviders(): Promise<void>;
   registerHandlers(
     registerMethod: (
@@ -306,6 +347,17 @@ export function mapModelHubRpcError(
         code: err.code,
         expectedSha256: err.expectedSha256,
         actualSha256: err.actualSha256,
+      },
+    };
+  }
+  if (err instanceof InsufficientDiskSpaceError) {
+    return {
+      code: JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
+      message: err.message,
+      data: {
+        code: err.code,
+        requiredBytes: err.requiredBytes,
+        availableBytes: err.availableBytes,
       },
     };
   }
@@ -419,23 +471,24 @@ interface ActiveDownloadEntry {
 
 function buildProviderProbeRequest(
   kind: CloudProviderKind,
-  normalizedBaseUrl: string,
+  rawBaseUrl: string,
   apiKey: string | null,
 ): { url: string; headers: Record<string, string> } {
   const headers: Record<string, string> = { Accept: "application/json" };
+  const url = buildProviderTestModelsUrl(kind, rawBaseUrl);
   switch (kind) {
     case "anthropic": {
       if (apiKey) {
         headers["x-api-key"] = apiKey;
       }
       headers["anthropic-version"] = "2023-06-01";
-      return { url: `${normalizedBaseUrl}/v1/models`, headers };
+      return { url, headers };
     }
     case "gemini": {
       if (apiKey) {
         headers["x-goog-api-key"] = apiKey;
       }
-      return { url: `${normalizedBaseUrl}/v1beta/models`, headers };
+      return { url, headers };
     }
     case "openai":
     case "deepseek":
@@ -444,10 +497,7 @@ function buildProviderProbeRequest(
       if (apiKey) {
         headers.Authorization = `Bearer ${apiKey}`;
       }
-      const v1Base = normalizedBaseUrl.endsWith("/v1")
-        ? normalizedBaseUrl
-        : `${normalizedBaseUrl}/v1`;
-      return { url: `${v1Base}/models`, headers };
+      return { url, headers };
     }
   }
 }
@@ -459,7 +509,45 @@ function buildProviderProbeRequest(
 export function createModelHubContext(opts: ModelHubContextOptions): ModelHubContext {
   const modelsDir = path.resolve(opts.modelsDir);
   const runtimesDir = path.resolve(opts.runtimesDir);
-  const secretStore: DaemonSecretStore = opts.secretStore ?? new KeychainSecretStore();
+  const rawSecretStore: DaemonSecretStore = opts.secretStore ?? new KeychainSecretStore();
+  const secretCache = new Map<string, { value: string | null; expiresAt: number }>();
+  const secretStore: DaemonSecretStore = {
+    async setSecret(providerId: string, secret: string): Promise<void> {
+      await rawSecretStore.setSecret(providerId, secret);
+      secretCache.set(providerId, { value: secret, expiresAt: Date.now() + SECRET_CACHE_TTL_MS });
+    },
+    async getSecret(providerId: string): Promise<string | null> {
+      const cached = secretCache.get(providerId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+      }
+      const value = await rawSecretStore.getSecret(providerId);
+      secretCache.set(providerId, { value, expiresAt: Date.now() + SECRET_CACHE_TTL_MS });
+      return value;
+    },
+    async deleteSecret(providerId: string): Promise<boolean> {
+      secretCache.delete(providerId);
+      return rawSecretStore.deleteSecret(providerId);
+    },
+    async hasSecret(providerId: string): Promise<boolean> {
+      const cached = secretCache.get(providerId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.value !== null && cached.value.length > 0;
+      }
+      return rawSecretStore.hasSecret(providerId);
+    },
+  };
+
+  let externalDiscoveryCache: {
+    key: string;
+    expiresAt: number;
+    result: ExternalProviderDiscovery[];
+  } | null = null;
+
+  function invalidateDiscoveryCache(): void {
+    externalDiscoveryCache = null;
+  }
+
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const externalLlamaController = opts.llamaController;
   const activeDownloads = new Map<string, ActiveDownloadEntry>();
@@ -484,6 +572,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
       ...opts.llamaControllerOptions,
       onStatusChange: (status: ActiveLocalModelStatus) => {
         userOnStatusChange?.(status);
+        opts.onLlamaPidChanged?.(status.pid ?? null);
         opts.broadcastEvent({ method: "models.status", params: status });
         if (
           !opts.isStopping() &&
@@ -492,6 +581,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
           dbRef !== null &&
           dbRef.isOpen
         ) {
+          opts.onRouteTopologyChanged?.();
           void syncAgentProviders().catch(() => undefined);
         }
       },
@@ -552,6 +642,41 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
     return activeStore.upsertModel(validated);
   }
 
+  async function discoverExternalCached(
+    offlineMode: boolean,
+    lanHosts: readonly string[],
+    bypassCache = false,
+    timeoutMs?: number,
+  ): Promise<ExternalProviderDiscovery[]> {
+    const cacheKey = `${offlineMode ? "1" : "0"}|${lanHosts.join(",")}`;
+    if (
+      !bypassCache &&
+      externalDiscoveryCache &&
+      externalDiscoveryCache.key === cacheKey &&
+      externalDiscoveryCache.expiresAt > Date.now()
+    ) {
+      return externalDiscoveryCache.result;
+    }
+    const result = await discoverExternalProviders({
+      lanHosts,
+      offlineMode,
+      fetchImpl,
+      ...(timeoutMs !== undefined
+        ? { timeoutMs }
+        : opts.discoveryTimeoutMs !== undefined
+          ? { timeoutMs: opts.discoveryTimeoutMs }
+          : {}),
+      ...(opts.ollamaBaseUrl !== undefined ? { ollamaBaseUrl: opts.ollamaBaseUrl } : {}),
+      ...(opts.lmStudioBaseUrl !== undefined ? { lmStudioBaseUrl: opts.lmStudioBaseUrl } : {}),
+    });
+    externalDiscoveryCache = {
+      key: cacheKey,
+      expiresAt: Date.now() + EXTERNAL_DISCOVERY_CACHE_TTL_MS,
+      result,
+    };
+    return result;
+  }
+
   function buildRouter(): HybridModelRouter {
     const activeStore = requireStore();
     return new HybridModelRouter({
@@ -560,14 +685,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
       cloudProviders: () => activeStore.listProviders(),
       routingConfig: () => activeStore.getRoutingConfig(),
       externalProviders: ({ offlineMode, lanHosts }) =>
-        discoverExternalProviders({
-          lanHosts,
-          offlineMode,
-          fetchImpl,
-          ...(opts.discoveryTimeoutMs !== undefined ? { timeoutMs: opts.discoveryTimeoutMs } : {}),
-          ...(opts.ollamaBaseUrl !== undefined ? { ollamaBaseUrl: opts.ollamaBaseUrl } : {}),
-          ...(opts.lmStudioBaseUrl !== undefined ? { lmStudioBaseUrl: opts.lmStudioBaseUrl } : {}),
-        }),
+        discoverExternalCached(offlineMode, lanHosts, false),
     });
   }
 
@@ -669,6 +787,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
 
     const task = (async (): Promise<T> => {
       try {
+        let lastBroadcastMs = 0;
+        let sawFirstDownloading = false;
         const downloaded = await downloadVerifiedFile({
           url: params.url,
           destPath: params.destPath,
@@ -678,8 +798,21 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
           downloadId: params.downloadId,
           target: params.target,
           fetchImpl,
+          preservePartialOnNetworkError: true,
           onProgress: (event: DownloadProgressEvent) => {
-            opts.broadcastEvent({ method: "models.downloadProgress", params: event });
+            const now = performance.now();
+            const isDownloading = event.state === "downloading";
+            if (
+              !isDownloading ||
+              !sawFirstDownloading ||
+              now - lastBroadcastMs >= WS_DOWNLOAD_PROGRESS_THROTTLE_MS
+            ) {
+              if (isDownloading) {
+                sawFirstDownloading = true;
+              }
+              lastBroadcastMs = now;
+              opts.broadcastEvent({ method: "models.downloadProgress", params: event });
+            }
           },
         });
 
@@ -751,12 +884,42 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
       }
 
       await syncQueue.catch(() => undefined);
+      secretCache.clear();
+      invalidateDiscoveryCache();
       store = null;
       dbRef = null;
     },
 
     getAgentProviderConfig(): Promise<ReconfigureAgentProvidersOptions> {
       return computeAgentProviderConfig();
+    },
+
+    async resolveRouteForRole(
+      role: "chat" | "agent" | "fim",
+    ): Promise<{ route: ResolvedModelRoute; apiKey: string | null } | null> {
+      if (!dbRef || !dbRef.isOpen || !store) {
+        return null;
+      }
+      const offlineMode = opts.getUiPreferences().offlineMode === true;
+      const router = buildRouter();
+      try {
+        const route = await router.resolveRoute(role, { offlineMode });
+        if (route.source === "llama-server") {
+          llamaController?.touchActivity();
+        }
+        const apiKey =
+          route.source === "cloud" ? await secretStore.getSecret(route.providerId) : null;
+        return { route, apiKey };
+      } catch (err) {
+        if (err instanceof ModelRouteNotFoundError || err instanceof OfflineModeError) {
+          return null;
+        }
+        throw err;
+      }
+    },
+
+    getActiveLlamaPid(): number | null {
+      return llamaController?.status().pid ?? null;
     },
 
     syncAgentProviders,
@@ -978,8 +1141,9 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
               ? "win32"
               : "linux";
         const hostArch: "arm64" | "x64" = process.arch === "arm64" ? "arm64" : "x64";
-        const ver = "b13002";
+        const ver = LLAMA_RUNTIME_VERSION;
         const base = `https://github.com/ggml-org/llama.cpp/releases/download/${ver}`;
+        const sha = (fileName: string): string => VERIFIED_RUNTIME_SHAS[fileName] ?? "";
 
         const entries: RuntimeCatalogEntry[] = [
           {
@@ -991,6 +1155,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-macos-arm64.tar.gz`,
             downloadUrl: `${base}/llama-${ver}-bin-macos-arm64.tar.gz`,
+            sha256: sha(`llama-${ver}-bin-macos-arm64.tar.gz`),
             recommended: hostPlatform === "darwin" && hostArch === "arm64",
             notes: "Official ggml-org llama.cpp build with Metal acceleration for M1/M2/M3/M4.",
           },
@@ -1003,8 +1168,22 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-macos-x64.tar.gz`,
             downloadUrl: `${base}/llama-${ver}-bin-macos-x64.tar.gz`,
+            sha256: sha(`llama-${ver}-bin-macos-x64.tar.gz`),
             recommended: hostPlatform === "darwin" && hostArch === "x64",
             notes: "Official ggml-org llama.cpp build for Intel macOS.",
+          },
+          {
+            id: "llama-linux-x64-cuda",
+            label: "Linux x64 (NVIDIA CUDA 12.8)",
+            platform: "linux",
+            arch: "x64",
+            backend: "cuda",
+            version: ver,
+            fileName: `llama-${ver}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
+            downloadUrl: `${base}/llama-${ver}-bin-ubuntu-cuda-12.8-x64.tar.gz`,
+            sha256: sha(`llama-${ver}-bin-ubuntu-cuda-12.8-x64.tar.gz`),
+            recommended: hostPlatform === "linux" && hostArch === "x64" && hw.gpuBackend === "cuda",
+            notes: "Official ggml-org llama.cpp Linux build with NVIDIA CUDA 12.8 acceleration.",
           },
           {
             id: "llama-linux-x64-vulkan",
@@ -1015,6 +1194,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-ubuntu-vulkan-x64.tar.gz`,
             downloadUrl: `${base}/llama-${ver}-bin-ubuntu-vulkan-x64.tar.gz`,
+            sha256: sha(`llama-${ver}-bin-ubuntu-vulkan-x64.tar.gz`),
             recommended:
               hostPlatform === "linux" && hostArch === "x64" && hw.gpuBackend === "vulkan",
             notes: "Official ggml-org llama.cpp Linux build with Vulkan GPU support.",
@@ -1028,8 +1208,12 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-ubuntu-x64.tar.gz`,
             downloadUrl: `${base}/llama-${ver}-bin-ubuntu-x64.tar.gz`,
+            sha256: sha(`llama-${ver}-bin-ubuntu-x64.tar.gz`),
             recommended:
-              hostPlatform === "linux" && hostArch === "x64" && hw.gpuBackend !== "vulkan",
+              hostPlatform === "linux" &&
+              hostArch === "x64" &&
+              hw.gpuBackend !== "cuda" &&
+              hw.gpuBackend !== "vulkan",
             notes: "Official ggml-org llama.cpp Linux CPU build (zero GPU driver deps).",
           },
           {
@@ -1041,6 +1225,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-ubuntu-vulkan-arm64.tar.gz`,
             downloadUrl: `${base}/llama-${ver}-bin-ubuntu-vulkan-arm64.tar.gz`,
+            sha256: sha(`llama-${ver}-bin-ubuntu-vulkan-arm64.tar.gz`),
             recommended:
               hostPlatform === "linux" && hostArch === "arm64" && hw.gpuBackend === "vulkan",
             notes: "Official ggml-org llama.cpp Linux ARM64 build with Vulkan GPU support.",
@@ -1054,6 +1239,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-ubuntu-arm64.tar.gz`,
             downloadUrl: `${base}/llama-${ver}-bin-ubuntu-arm64.tar.gz`,
+            sha256: sha(`llama-${ver}-bin-ubuntu-arm64.tar.gz`),
             recommended:
               hostPlatform === "linux" && hostArch === "arm64" && hw.gpuBackend !== "vulkan",
             notes: "Official ggml-org llama.cpp Linux ARM64 CPU build.",
@@ -1067,6 +1253,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-win-cuda-12.4-x64.zip`,
             downloadUrl: `${base}/llama-${ver}-bin-win-cuda-12.4-x64.zip`,
+            sha256: sha(`llama-${ver}-bin-win-cuda-12.4-x64.zip`),
             recommended: hostPlatform === "win32" && hostArch === "x64" && hw.gpuBackend === "cuda",
             notes: "Official ggml-org llama.cpp Windows build with CUDA 12.4 acceleration.",
           },
@@ -1079,6 +1266,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-win-vulkan-x64.zip`,
             downloadUrl: `${base}/llama-${ver}-bin-win-vulkan-x64.zip`,
+            sha256: sha(`llama-${ver}-bin-win-vulkan-x64.zip`),
             recommended:
               hostPlatform === "win32" && hostArch === "x64" && hw.gpuBackend === "vulkan",
             notes: "Official ggml-org llama.cpp Windows build with Vulkan GPU acceleration.",
@@ -1092,6 +1280,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-win-cpu-x64.zip`,
             downloadUrl: `${base}/llama-${ver}-bin-win-cpu-x64.zip`,
+            sha256: sha(`llama-${ver}-bin-win-cpu-x64.zip`),
             recommended:
               hostPlatform === "win32" &&
               hostArch === "x64" &&
@@ -1108,6 +1297,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-win-vulkan-arm64.zip`,
             downloadUrl: `${base}/llama-${ver}-bin-win-vulkan-arm64.zip`,
+            sha256: sha(`llama-${ver}-bin-win-vulkan-arm64.zip`),
             recommended:
               hostPlatform === "win32" && hostArch === "arm64" && hw.gpuBackend === "vulkan",
             notes: "Official ggml-org llama.cpp Windows ARM64 build with Vulkan acceleration.",
@@ -1121,6 +1311,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
             version: ver,
             fileName: `llama-${ver}-bin-win-cpu-arm64.zip`,
             downloadUrl: `${base}/llama-${ver}-bin-win-cpu-arm64.zip`,
+            sha256: sha(`llama-${ver}-bin-win-cpu-arm64.zip`),
             recommended:
               hostPlatform === "win32" &&
               hostArch === "arm64" &&
@@ -1148,10 +1339,28 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         }
 
         const parsedUrl = parseHttpDownloadUrl(parsed.data.url);
+        if (parsedUrl.protocol !== "https:" && !isLoopbackUrl(parsedUrl)) {
+          throw new ModelHubParamsError(
+            "models.installRuntime requires an https:// URL for non-loopback downloads",
+          );
+        }
         const defaultName = process.platform === "win32" ? "llama-server.exe" : "llama-server";
         const rawFileName = parsed.data.fileName ?? deriveFileNameFromUrl(parsedUrl, defaultName);
         const destPath = resolveManagedDestPath(runtimesDir, rawFileName);
-        const expectedSha256 = parsed.data.expectedSha256 ?? parsed.data.sha256;
+        const matchedCatalogSha =
+          parsedUrl.hostname === "github.com" &&
+          parsedUrl.pathname.startsWith(
+            `/ggml-org/llama.cpp/releases/download/${LLAMA_RUNTIME_VERSION}/`,
+          )
+            ? VERIFIED_RUNTIME_SHAS[path.posix.basename(parsedUrl.pathname)]
+            : undefined;
+        const expectedSha256 =
+          parsed.data.expectedSha256 ?? parsed.data.sha256 ?? matchedCatalogSha;
+        if (!expectedSha256 || !SHA256_HEX_RE.test(expectedSha256)) {
+          throw new ModelHubParamsError(
+            "models.installRuntime requires a valid 64-character hex expectedSha256 checksum for executable verification",
+          );
+        }
         const downloadId = parsed.data.downloadId ?? crypto.randomUUID();
 
         return runTrackedDownload({
@@ -1260,6 +1469,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         if (externalLlamaController) {
           opts.broadcastEvent({ method: "models.status", params: status });
         }
+        opts.onRouteTopologyChanged?.();
         await syncAgentProviders();
         return ActiveLocalModelStatusSchema.parse(status);
       });
@@ -1271,6 +1481,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         if (externalLlamaController) {
           opts.broadcastEvent({ method: "models.status", params: status });
         }
+        opts.onRouteTopologyChanged?.();
         await syncAgentProviders();
         return status;
       });
@@ -1293,18 +1504,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         const offlineMode = opts.getUiPreferences().offlineMode === true;
         const lanHosts = parsed.data.lanHosts ?? routing.lanHosts;
 
-        return discoverExternalProviders({
-          lanHosts,
-          offlineMode,
-          fetchImpl,
-          ...(parsed.data.timeoutMs !== undefined
-            ? { timeoutMs: parsed.data.timeoutMs }
-            : opts.discoveryTimeoutMs !== undefined
-              ? { timeoutMs: opts.discoveryTimeoutMs }
-              : {}),
-          ...(opts.ollamaBaseUrl !== undefined ? { ollamaBaseUrl: opts.ollamaBaseUrl } : {}),
-          ...(opts.lmStudioBaseUrl !== undefined ? { lmStudioBaseUrl: opts.lmStudioBaseUrl } : {}),
-        });
+        return discoverExternalCached(offlineMode, lanHosts, true, parsed.data.timeoutMs);
       });
 
       registerMethod("providers.list", (): CloudProviderConfig[] => requireStore().listProviders());
@@ -1318,8 +1518,10 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
           );
         }
 
-        const validatedUrl = validateProviderBaseUrl(parsed.data.baseUrl);
-        const normalizedBaseUrl = normalizeValidatedBaseUrl(validatedUrl);
+        const normalizedBaseUrl = normalizeProviderBaseUrl(
+          parsed.data.provider,
+          parsed.data.baseUrl,
+        );
         const activeStore = requireStore();
 
         let hasApiKey: boolean;
@@ -1356,6 +1558,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
           }),
         );
 
+        opts.onRouteTopologyChanged?.();
         await syncAgentProviders();
         return saved;
       });
@@ -1389,6 +1592,7 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
           configAffected = true;
         }
 
+        opts.onRouteTopologyChanged?.();
         await syncAgentProviders();
         return { deleted: secretDeleted || configAffected };
       });
@@ -1517,6 +1721,8 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
 
         const updated = requireStore().setRoutingConfig(patch);
         requireLlamaController().setIdleUnloadMs(updated.autoUnloadMinutes * 60_000);
+        invalidateDiscoveryCache();
+        opts.onRouteTopologyChanged?.();
         await syncAgentProviders();
         return updated;
       });

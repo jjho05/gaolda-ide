@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { type DaemonDiscovery, DaemonDiscoverySchema } from "@gaolda/contracts";
 
@@ -17,6 +18,191 @@ export const WS_RPC_SUBPROTOCOL = "gaolda-rpc.v1";
 export const WS_BEARER_SUBPROTOCOL_PREFIX = "gaolda-bearer.";
 
 const DISCOVERY_FILENAME = "daemon.json";
+const LOCK_FILENAME = "daemon.lock";
+const CHILDREN_FILENAME = "children.json";
+const DEFAULT_TCP_PROBE_TIMEOUT_MS = 200;
+
+/**
+ * Probes whether a loopback TCP endpoint is actively listening, defeating stale
+ * `daemon.json` files whose recorded PID was recycled by an unrelated OS process.
+ */
+export function probeTcpListening(
+  host: string,
+  port: number,
+  timeoutMs = DEFAULT_TCP_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = new net.Socket();
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+    try {
+      socket.connect(port, host);
+    } catch {
+      done(false);
+    }
+  });
+}
+
+export function getLockFilePath(runDir: string): string {
+  return path.join(runDir, LOCK_FILENAME);
+}
+
+export function getChildrenFilePath(runDir: string): string {
+  return path.join(runDir, CHILDREN_FILENAME);
+}
+
+/**
+ * Acquires a cross-process startup lockfile (`O_CREAT | O_EXCL`), automatically clearing
+ * locks left behind by dead PIDs. Returns `true` if lock acquired, `false` if another live
+ * process currently holds it.
+ */
+export async function tryAcquireStartupLock(
+  runDir: string,
+  checkPidAlive: (pid: number) => boolean = (pid) => isPidAlive(pid),
+): Promise<boolean> {
+  await ensureSecureRunDir(runDir);
+  const lockPath = getLockFilePath(runDir);
+  const payload = JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() });
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let handle: fs.promises.FileHandle | null = null;
+    try {
+      handle = await fs.promises.open(
+        lockPath,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL,
+        0o600,
+      );
+      await handle.writeFile(payload, "utf8");
+      await handle.close();
+      return true;
+    } catch (err) {
+      if (handle !== null) {
+        await handle.close().catch(() => {});
+      }
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+        return false;
+      }
+      // Check whether the existing lock holder is still alive.
+      try {
+        const raw = await fs.promises.readFile(lockPath, "utf8");
+        const parsed = JSON.parse(raw) as { pid?: unknown };
+        const holderPid = typeof parsed.pid === "number" ? parsed.pid : -1;
+        if (holderPid > 0 && checkPidAlive(holderPid)) {
+          return false;
+        }
+      } catch {
+        // Corrupt or unreadable lock file -> treat as stale.
+      }
+      await fs.promises.rm(lockPath, { force: true }).catch(() => {});
+    }
+  }
+  return false;
+}
+
+export async function releaseStartupLock(runDir: string): Promise<void> {
+  const lockPath = getLockFilePath(runDir);
+  try {
+    const raw = await fs.promises.readFile(lockPath, "utf8");
+    const parsed = JSON.parse(raw) as { pid?: unknown };
+    if (parsed.pid === process.pid) {
+      await fs.promises.rm(lockPath, { force: true });
+    }
+  } catch {
+    // Already removed or replaced
+  }
+}
+
+/**
+ * Persists active managed child PIDs so a future daemon startup after a hard crash
+ * (`kill -9`) can reap orphaned child processes cleanly.
+ */
+export async function writeTrackedChildPids(
+  runDir: string,
+  entries: ReadonlyArray<{ pid: number; role: string }>,
+): Promise<void> {
+  const filePath = getChildrenFilePath(runDir);
+  try {
+    await ensureSecureRunDir(runDir);
+    const clean = entries.filter((e) => Number.isInteger(e.pid) && e.pid > 0);
+    if (clean.length === 0) {
+      await fs.promises.rm(filePath, { force: true }).catch(() => {});
+      return;
+    }
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    await fs.promises.writeFile(
+      tmp,
+      JSON.stringify({ daemonPid: process.pid, children: clean }, null, 2),
+      { mode: 0o600 },
+    );
+    await fs.promises.rename(tmp, filePath);
+  } catch {
+    // Best-effort tracking; never fail primary daemon flow
+  }
+}
+
+/**
+ * Reaps orphaned child processes recorded by a previous crashed daemon instance.
+ */
+export async function reapOrphanedChildren(runDir: string): Promise<number> {
+  const filePath = getChildrenFilePath(runDir);
+  let raw: string;
+  try {
+    raw = await fs.promises.readFile(filePath, "utf8");
+  } catch {
+    return 0;
+  }
+
+  let reaped = 0;
+  try {
+    const parsed = JSON.parse(raw) as {
+      daemonPid?: unknown;
+      children?: Array<{ pid?: unknown; role?: unknown }>;
+    };
+    const prevDaemonPid = typeof parsed.daemonPid === "number" ? parsed.daemonPid : -1;
+    // Only reap if the recording daemon is genuinely dead and not us.
+    if (prevDaemonPid > 0 && prevDaemonPid !== process.pid && isPidAlive(prevDaemonPid)) {
+      return 0;
+    }
+    const children = Array.isArray(parsed.children) ? parsed.children : [];
+    for (const entry of children) {
+      const pid = typeof entry.pid === "number" ? entry.pid : -1;
+      if (pid <= 0 || pid === process.pid || !isPidAlive(pid)) {
+        continue;
+      }
+      try {
+        if (process.platform !== "win32") {
+          try {
+            process.kill(-pid, "SIGTERM");
+          } catch {
+            process.kill(pid, "SIGTERM");
+          }
+        } else {
+          process.kill(pid, "SIGTERM");
+        }
+        reaped += 1;
+      } catch {
+        // Already exited or inaccessible
+      }
+    }
+  } catch {
+    // Corrupt children file -> just remove below
+  }
+
+  await fs.promises.rm(filePath, { force: true }).catch(() => {});
+  return reaped;
+}
 
 /**
  * Typed error raised when `gaolda-daemon` cannot create or secure its runtime directory
@@ -223,13 +409,16 @@ async function removeFileIfUnchanged(
 }
 
 /**
- * Reads and validates `daemon.json` in `runDir`. Automatically deletes stale or
- * malformed discovery files (only if unchanged since read) and returns `null` when
- * no live daemon is present.
+ * Reads and validates `daemon.json` in `runDir`. Checks BOTH PID liveness AND TCP
+ * reachability so PID reuse after a crash never tricks clients into connecting to a dead
+ * port. Automatically deletes stale or malformed discovery files (only if unchanged since
+ * read) and returns `null` when no live daemon is present.
  */
 export async function readValidDiscovery(
   runDir: string,
   checkPidAlive: (pid: number) => boolean = (pid) => isPidAlive(pid),
+  checkTcpReachable: (host: string, port: number) => Promise<boolean> = (host, port) =>
+    probeTcpListening(host, port),
 ): Promise<DaemonDiscovery | null> {
   const filePath = getDiscoveryFilePath(runDir);
   let handle: fs.promises.FileHandle | null = null;
@@ -266,6 +455,12 @@ export async function readValidDiscovery(
   }
 
   if (!checkPidAlive(parsed.data.pid)) {
+    await removeFileIfUnchanged(filePath, raw, initialStat);
+    return null;
+  }
+
+  const tcpAlive = await checkTcpReachable(parsed.data.host, parsed.data.port);
+  if (!tcpAlive) {
     await removeFileIfUnchanged(filePath, raw, initialStat);
     return null;
   }

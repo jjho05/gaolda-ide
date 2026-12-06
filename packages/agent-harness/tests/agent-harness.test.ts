@@ -49,7 +49,13 @@ describe("@gaolda/agent-harness", () => {
     expect(onlineYaml).toContain("- id: tool-pwsh\n  disabled: true");
     expect(onlineYaml).not.toContain("- id: tool-bash\n  disabled: true");
     expect(onlineYaml).toContain("- id: session-title-llm\n  disabled: true");
-    expect(onlineYaml).toContain("- id: ui-creation-recommendations\n  disabled: true");
+    expect(onlineYaml).toContain("- id: session-log-deepseek\n  disabled: true");
+    expect(onlineYaml).toContain("- id: llm-deepseek\n  disabled: true");
+    expect(onlineYaml).toContain("- id: ui-plugin-manager\n  disabled: true");
+    expect(onlineYaml).not.toContain("ui-creation-recommendations");
+    expect(onlineYaml).toContain("- id: preset-standard");
+    expect(onlineYaml).toContain("id: compaction-basic");
+    expect(onlineYaml).toContain("- id: spill-policy");
     expect(onlineYaml).toContain("- id: ui-theme\n  config:\n    preference: dark");
     expect(onlineYaml).toContain("- id: locale\n  config:\n    preference: es");
     expect(onlineYaml).toContain(
@@ -61,6 +67,7 @@ describe("@gaolda/agent-harness", () => {
     expect(onlineYaml).toContain("id: gaolda-bridge");
     expect(onlineYaml).toContain('"/abs/gaolda-plugin.js"');
     expect(onlineYaml).not.toContain("- id: web-fetch-http");
+    expect(onlineYaml).toContain("id: tool-web");
 
     const offlineYaml = buildGaoldaDshPatchYaml({
       gaoldaPluginPath: "/abs/gaolda-plugin.js",
@@ -73,6 +80,8 @@ describe("@gaolda/agent-harness", () => {
     expect(offlineYaml).toContain("- id: ui-theme\n  config:\n    preference: light");
     expect(offlineYaml).toContain("- id: locale\n  config:\n    preference: en");
     expect(offlineYaml).toContain("- id: web-fetch-http\n  disabled: true");
+    expect(offlineYaml).toContain("- id: tool-web\n  disabled: true");
+    expect(offlineYaml).not.toContain("name: '@deepseek-ai/dsh-tool-web'");
   });
 
   it("verifies embed secrets in constant time and parses dsh-auth cookie pairs", () => {
@@ -397,7 +406,14 @@ describe("@gaolda/agent-harness", () => {
     expect(onlineEnv.DSH_BUNDLED_SKILL_DIR).toBeUndefined();
 
     const offlineEnv = buildDshChildProcessEnv({
-      baseEnv: { PATH: "/usr/bin", GAOLDA_KEY_ANTHROPIC_MAIN: "leaked-from-parent" },
+      baseEnv: {
+        PATH: "/usr/bin",
+        GAOLDA_KEY_ANTHROPIC_MAIN: "leaked-from-parent",
+        OPENAI_API_KEY: "sk-parent-openai",
+        ANTHROPIC_API_KEY: "sk-parent-anthropic",
+        GEMINI_API_KEY: "AIza-parent-gemini",
+        DEEPSEEK_API_KEY: "sk-parent-deepseek",
+      },
       dshHomeDir: "/tmp/dsh-home",
       embedSecret: "e".repeat(64),
       theme: "gaolda-dark",
@@ -415,6 +431,10 @@ describe("@gaolda/agent-harness", () => {
       providerEnvSecrets: { GAOLDA_KEY_ANTHROPIC_MAIN: "sk-ant-live-key" },
     });
     expect(offlineEnv.GAOLDA_KEY_ANTHROPIC_MAIN).toBeUndefined();
+    expect(offlineEnv.OPENAI_API_KEY).toBeUndefined();
+    expect(offlineEnv.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(offlineEnv.GEMINI_API_KEY).toBeUndefined();
+    expect(offlineEnv.DEEPSEEK_API_KEY).toBeUndefined();
     expect(offlineEnv.GAOLDA_OFFLINE_MODE).toBe("1");
 
     // End-to-end spawn using createDefaultSpawnHost with a fake dsh script

@@ -4,7 +4,7 @@ import path from "node:path";
 import type { CloudProviderConfig, LocalModelEntry } from "@gaolda/contracts";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { type GaoldaDb, openGaoldaDb } from "../src/db.js";
+import { type GaoldaDb, openGaoldaDb, reconcileInterruptedSessions } from "../src/db.js";
 import { createMilestone3Store } from "../src/milestone3-store.js";
 import { ModelStore } from "../src/model-store.js";
 
@@ -46,6 +46,7 @@ describe("SQLite migration 002_model_hub", () => {
       { version: 2, name: "002_model_hub" },
       { version: 3, name: "003_milestone3_trust_worktrees_mcp_clis_vsix" },
       { version: 4, name: "004_milestone4_spec_graph_and_browser" },
+      { version: 5, name: "005_foreign_keys_and_worktree_reuse" },
     ]);
 
     const localModelCols = db1
@@ -100,7 +101,7 @@ describe("SQLite migration 002_model_hub", () => {
     // Reopening applies migrations idempotently
     const db2 = trackDb(openGaoldaDb(dbPath));
     const migrations2 = db2.getAppliedMigrations();
-    expect(migrations2.map((m) => m.version)).toEqual([1, 2, 3, 4]);
+    expect(migrations2.map((m) => m.version)).toEqual([1, 2, 3, 4, 5]);
     db2.close();
   });
 
@@ -137,7 +138,7 @@ describe("SQLite migration 002_model_hub", () => {
     legacy.close();
 
     const upgraded = trackDb(openGaoldaDb(dbPath));
-    expect(upgraded.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2, 3, 4]);
+    expect(upgraded.getAppliedMigrations().map((m) => m.version)).toEqual([1, 2, 3, 4, 5]);
     expect(upgraded.getSetting("activeProfile")).toBe("eco");
     expect(
       upgraded.queryOne<{ name: string }>(
@@ -370,6 +371,15 @@ describe("ModelStore CRUD & routing config persistence", () => {
     const now = "2026-12-01T15:00:00.000Z";
     const hash = "c".repeat(64);
 
+    // Seed parent project row for FK ON DELETE CASCADE integrity (migration 5)
+    db.execute(
+      "INSERT INTO projects (id, name, path, created_at, last_opened_at) VALUES (?, ?, ?, ?, NULL)",
+      "proj-1",
+      "Proj 1",
+      "/repo",
+      now,
+    );
+
     // Trust grant
     expect(m3.getTrustRecord("proj-1")).toBeNull();
     m3.saveTrustRecord("proj-1", hash, now);
@@ -413,6 +423,21 @@ describe("ModelStore CRUD & routing config persistence", () => {
     expect(m3.getWorktree("wt-1")?.promotedToIde).toBe(false);
     expect(m3.getWorktree("wt-2")?.promotedToIde).toBe(true);
     expect(m3.updateWorktreeStatus("wt-2", "merged")?.promotedToIde).toBe(false);
+
+    // Task ID reuse succeeds once prior worktree is merged (partial unique index WHERE status = 'active')
+    m3.upsertWorktree({
+      id: "wt-2-reused",
+      projectId: "proj-1",
+      taskId: "task-2",
+      branch: "gaolda/task-2",
+      baseBranch: "main",
+      path: "/repo/.gaolda/worktrees/task-2",
+      status: "active",
+      promotedToIde: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(m3.getWorktree("wt-2-reused")?.status).toBe("active");
 
     // MCP servers (envKeys only, zero raw secrets)
     m3.upsertMcpServer({
@@ -463,5 +488,15 @@ describe("ModelStore CRUD & routing config persistence", () => {
     });
     expect(m3.listInstalledVsix()).toHaveLength(1);
     expect(m3.deleteInstalledVsix("gaolda.demo")).toBe(true);
+
+    // Reconcile stale running CLI sessions after crash/restart
+    const reconciled = reconcileInterruptedSessions(db);
+    expect(reconciled.cliSessions).toBe(1);
+    expect(m3.listCliSessions("proj-1")[0]?.status).toBe("interrupted");
+
+    // Deleting project cascades to worktrees & cli_sessions
+    db.execute("DELETE FROM projects WHERE id = ?", "proj-1");
+    expect(m3.listWorktrees("proj-1")).toHaveLength(0);
+    expect(m3.listCliSessions("proj-1")).toHaveLength(0);
   });
 });

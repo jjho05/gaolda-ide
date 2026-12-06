@@ -414,72 +414,85 @@ export class BrowserPreviewController {
       throw new BrowserNotInstalledError();
     }
 
-    const cdpPort = await allocatePort();
-    this.updateStatus({
-      state: "starting",
-      browserId: chosen.id,
-      browserName: chosen.name,
-      executablePath: chosen.executablePath,
-      pid: null,
-      cdpPort,
-      activeUrl: initialUrl,
-      pageTitle: null,
-      detectedLocalPorts: this.currentStatus.detectedLocalPorts,
-    });
+    const maxAttempts = this.launchAdapter ? 1 : 3;
+    let lastErr: unknown;
 
-    try {
-      const launched = this.launchAdapter
-        ? await this.launchAdapter({
-            candidate: chosen,
-            cdpPort,
-            headless: params.headless,
-            initialUrl,
-          })
-        : await this.spawnSystemBrowser(
-            chosen.executablePath,
-            cdpPort,
-            params.headless,
-            initialUrl,
-          );
-
-      this.cdp = launched.cdp;
-      this.killBrowser = launched.kill;
-      this.consoleLogs = [];
-      this.networkLogs = [];
-
-      this.unsubscribeCdp = this.cdp.onEvent((method, eventParams) => {
-        this.handleCdpEvent(method, eventParams);
-      });
-
-      await Promise.allSettled([
-        this.cdp.send("Page.enable"),
-        this.cdp.send("Runtime.enable"),
-        this.cdp.send("Network.enable"),
-        this.cdp.send("Log.enable"),
-      ]);
-
-      if (initialUrl !== "about:blank") {
-        await this.cdp.send("Page.navigate", { url: initialUrl });
-      }
-
-      const detectedLocalPorts = await detectListeningLocalPorts().catch(() => []);
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const cdpPort = await allocatePort();
       this.updateStatus({
-        state: "running",
+        state: "starting",
         browserId: chosen.id,
         browserName: chosen.name,
         executablePath: chosen.executablePath,
-        pid: launched.pid,
+        pid: null,
         cdpPort,
         activeUrl: initialUrl,
         pageTitle: null,
-        detectedLocalPorts,
+        detectedLocalPorts: this.currentStatus.detectedLocalPorts,
       });
 
-      return this.status();
-    } catch (err) {
-      await this.stop();
-      throw err;
+      try {
+        const launched = this.launchAdapter
+          ? await this.launchAdapter({
+              candidate: chosen,
+              cdpPort,
+              headless: params.headless,
+              initialUrl,
+            })
+          : await this.spawnSystemBrowser(
+              chosen.executablePath,
+              cdpPort,
+              params.headless,
+              initialUrl,
+            );
+
+        this.cdp = launched.cdp;
+        this.killBrowser = launched.kill;
+        this.consoleLogs = [];
+        this.networkLogs = [];
+
+        this.unsubscribeCdp = this.cdp.onEvent((method, eventParams) => {
+          this.handleCdpEvent(method, eventParams);
+        });
+
+        await Promise.allSettled([
+          this.cdp.send("Page.enable"),
+          this.cdp.send("Runtime.enable"),
+          this.cdp.send("Network.enable"),
+          this.cdp.send("Log.enable"),
+        ]);
+
+        if (initialUrl !== "about:blank") {
+          await this.cdp.send("Page.navigate", { url: initialUrl });
+        }
+
+        const detectedLocalPorts = await detectListeningLocalPorts().catch(() => []);
+        this.updateStatus({
+          state: "running",
+          browserId: chosen.id,
+          browserName: chosen.name,
+          executablePath: chosen.executablePath,
+          pid: launched.pid,
+          cdpPort,
+          activeUrl: initialUrl,
+          pageTitle: null,
+          detectedLocalPorts,
+        });
+
+        return this.status();
+      } catch (err) {
+        lastErr = err;
+        await this.stop();
+        const msg = err instanceof Error ? err.message : String(err);
+        const isPortRace =
+          /EADDRINUSE|address already in use|Timed out waiting for CDP|exited early/i.test(msg);
+        if (!isPortRace || attempt >= maxAttempts) {
+          throw err;
+        }
+      }
     }
+
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
   async navigate(url: string): Promise<BrowserPreviewStatus> {
@@ -561,6 +574,24 @@ export class BrowserPreviewController {
       this.updateStatus({ ...this.currentStatus, pageTitle: snapshot.title });
     }
     return snapshot;
+  }
+
+  /**
+   * Revokes an active non-loopback preview session when Offline Mode is turned on live.
+   */
+  async revokeRemoteIfOffline(): Promise<boolean> {
+    if (!this.isOfflineMode()) {
+      return false;
+    }
+    if (
+      this.currentStatus.state !== "stopped" &&
+      this.currentStatus.activeUrl &&
+      !isLoopbackPreviewUrl(this.currentStatus.activeUrl)
+    ) {
+      await this.stop();
+      return true;
+    }
+    return false;
   }
 
   async stop(): Promise<BrowserPreviewStatus> {

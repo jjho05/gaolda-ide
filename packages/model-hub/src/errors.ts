@@ -139,3 +139,23 @@ export class ModelRouteNotFoundError extends Error {
     this.name = "ModelRouteNotFoundError";
   }
 }
+
+/**
+ * Raised when the destination filesystem lacks enough free space for a model or runtime download.
+ */
+export class InsufficientDiskSpaceError extends Error {
+  readonly code = "INSUFFICIENT_DISK_SPACE" as const;
+  readonly requiredBytes: number;
+  readonly availableBytes: number;
+
+  constructor(fileName: string, requiredBytes: number, availableBytes: number) {
+    const reqGb = (requiredBytes / (1024 * 1024 * 1024)).toFixed(2);
+    const availGb = (availableBytes / (1024 * 1024 * 1024)).toFixed(2);
+    super(
+      `Insufficient disk space for "${fileName}": needs at least ${reqGb} GiB free, only ${availGb} GiB available.`,
+    );
+    this.name = "InsufficientDiskSpaceError";
+    this.requiredBytes = requiredBytes;
+    this.availableBytes = availableBytes;
+  }
+}

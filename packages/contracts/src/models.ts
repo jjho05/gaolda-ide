@@ -107,6 +107,7 @@ export const RuntimeCatalogEntrySchema = z.object({
   version: z.string().min(1),
   fileName: z.string().min(1),
   downloadUrl: z.string().url(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/i, "sha256 must be a 64-character hex digest"),
   recommended: z.boolean(),
   notes: z.string().min(1),
 });

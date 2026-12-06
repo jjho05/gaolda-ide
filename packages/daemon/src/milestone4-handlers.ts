@@ -9,6 +9,8 @@ import {
   SpecCreateParamsSchema,
   SpecDispatchResultSchema,
   type SpecGraphMode,
+  SpecReadNodeParamsSchema,
+  SpecReadNodeResultSchema,
   SpecSetModeParamsSchema,
   SpecUpdateNodeParamsSchema,
   type UiPreferences,
@@ -21,6 +23,7 @@ import {
   createSpecNode,
   loadSpecGraph,
   publishBusMessage,
+  readSpecNode,
   selectReadyNodesForDispatch,
   updateSpecNode,
 } from "@gaolda/orchestrator";
@@ -44,6 +47,7 @@ export interface Milestone4Context {
       handler: (params: Record<string, unknown>) => Promise<unknown> | unknown,
     ) => void,
   ): void;
+  revokeRemoteBrowserIfOffline(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -105,6 +109,17 @@ export function createMilestone4Context(opts: Milestone4ContextOptions): Milesto
           repoPath,
           mode,
           profile: opts.getActiveProfile(),
+        });
+      });
+
+      register("specs.readNode", (params) => {
+        const parsed = SpecReadNodeParamsSchema.parse(params);
+        const { projectId, repoPath } = resolveProjectRepo(parsed.projectId);
+        const { node, body } = readSpecNode(repoPath, parsed.nodeId);
+        return SpecReadNodeResultSchema.parse({
+          projectId,
+          node,
+          body,
         });
       });
 
@@ -277,6 +292,10 @@ export function createMilestone4Context(opts: Milestone4ContextOptions): Milesto
         return browser.detectLocalPorts(text);
       });
       register("browser.stop", () => browser.stop());
+    },
+
+    async revokeRemoteBrowserIfOffline() {
+      await browser.revokeRemoteIfOffline();
     },
 
     async stop() {

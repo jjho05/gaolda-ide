@@ -1578,6 +1578,18 @@ describe("daemon Model Hub, Provider & Hybrid Router RPC integration (Task 5)", 
       if (process.platform !== "win32" && rt.binaryPath) {
         expect((fs.statSync(rt.binaryPath).mode & 0o111) !== 0).toBe(true);
       }
+
+      // Rejects models.installRuntime without expectedSha256 (for unknown/custom URL) and remote plaintext http://
+      const noShaRes = await rpc(info, "models.installRuntime", {
+        url: `${mockServer.url}/llama-b13002-bin.zip`,
+      });
+      expect(noShaRes.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
+
+      const insecureRemoteRes = await rpc(info, "models.installRuntime", {
+        url: "http://example.com/llama-server.tar.gz",
+        expectedSha256: "a".repeat(64),
+      });
+      expect(insecureRemoteRes.body.error?.code).toBe(JSON_RPC_ERROR_CODES.INVALID_PARAMS);
     } finally {
       await mockServer.close();
     }

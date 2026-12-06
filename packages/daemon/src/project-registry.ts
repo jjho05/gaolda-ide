@@ -107,6 +107,17 @@ export class ProjectRegistry {
   }
 
   /**
+   * Updates `last_opened_at` for an existing project ID.
+   */
+  touchLastOpened(id: string): void {
+    this.db.execute(
+      "UPDATE projects SET last_opened_at = ? WHERE id = ?",
+      new Date().toISOString(),
+      id,
+    );
+  }
+
+  /**
    * Removes a project by ID and returns `true` if a row was deleted.
    */
   remove(id: string): boolean {

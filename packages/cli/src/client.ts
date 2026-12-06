@@ -44,6 +44,7 @@ import {
   type SkillEntry,
   type SpecDispatchResult,
   type SpecGraphSnapshot,
+  type SpecReadNodeResult,
   type TrustGrantState,
   type TurnTokenEstimate,
   type UiPreferences,
@@ -142,6 +143,7 @@ export interface RpcMethodResultMap {
   "onboarding.discover": OnboardingDiscoverResult;
   "onboarding.import": OnboardingImportResult;
   "specs.load": SpecGraphSnapshot;
+  "specs.readNode": SpecReadNodeResult;
   "specs.create": SpecGraphSnapshot;
   "specs.updateNode": SpecGraphSnapshot;
   "specs.setMode": SpecGraphSnapshot;

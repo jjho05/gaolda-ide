@@ -11,6 +11,38 @@ export const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434";
 export const DEFAULT_LM_STUDIO_BASE_URL = "http://127.0.0.1:1234";
 export const DEFAULT_DISCOVERY_TIMEOUT_MS = 1_200;
 
+/**
+ * Resolves the default Ollama endpoint, honoring `OLLAMA_HOST` when set and valid
+ * (mapping wildcard binds like `0.0.0.0:11434` or `:11434` safely to `127.0.0.1`).
+ */
+export function resolveDefaultOllamaBaseUrl(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const raw = env.OLLAMA_HOST?.trim();
+  if (!raw) {
+    return DEFAULT_OLLAMA_BASE_URL;
+  }
+  let candidate = raw;
+  if (!/^https?:\/\//i.test(candidate)) {
+    if (candidate.startsWith(":")) {
+      candidate = `http://127.0.0.1${candidate}`;
+    } else if (/^0\.0\.0\.0(?::\d+)?(?:\/.*)?$/.test(candidate)) {
+      candidate = `http://${candidate.replace(/^0\.0\.0\.0/, "127.0.0.1")}`;
+    } else {
+      candidate = `http://${candidate}`;
+    }
+  }
+  try {
+    const parsed = validateProviderBaseUrl(candidate);
+    if (parsed.hostname === "0.0.0.0" || parsed.hostname === "::" || parsed.hostname === "[::]") {
+      parsed.hostname = "127.0.0.1";
+    }
+    return normalizeValidatedBaseUrl(parsed);
+  } catch {
+    return DEFAULT_OLLAMA_BASE_URL;
+  }
+}
+
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Explicit SSRF defense against control characters in URLs.
 const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
 const INTERNAL_WHITESPACE_REGEX = /\s/;
@@ -327,7 +359,7 @@ export async function discoverExternalProviders(
   const offlineMode = opts.offlineMode === true;
 
   // Validate ALL URLs upfront before opening any network socket.
-  const ollamaUrl = validateProviderBaseUrl(opts.ollamaBaseUrl ?? DEFAULT_OLLAMA_BASE_URL);
+  const ollamaUrl = validateProviderBaseUrl(opts.ollamaBaseUrl ?? resolveDefaultOllamaBaseUrl());
   const ollamaBase = normalizeValidatedBaseUrl(ollamaUrl);
 
   const lmStudioUrl = validateProviderBaseUrl(opts.lmStudioBaseUrl ?? DEFAULT_LM_STUDIO_BASE_URL);

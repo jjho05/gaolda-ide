@@ -84,6 +84,18 @@ export const SpecSetModeParamsSchema = z.object({
 });
 export type SpecSetModeParams = z.infer<typeof SpecSetModeParamsSchema>;
 
+export const SpecReadNodeParamsSchema = z.object({
+  projectId: z.string().min(1),
+  nodeId: SafeTaskIdSchema,
+});
+export type SpecReadNodeParams = z.infer<typeof SpecReadNodeParamsSchema>;
+
+export const SpecReadNodeResultSchema = z.object({
+  node: SpecNodeSchema,
+  body: z.string(),
+});
+export type SpecReadNodeResult = z.infer<typeof SpecReadNodeResultSchema>;
+
 export const SpecDispatchResultSchema = z.object({
   projectId: z.string().min(1),
   dispatchedNodeIds: z.array(SafeTaskIdSchema),

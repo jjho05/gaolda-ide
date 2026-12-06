@@ -241,7 +241,7 @@ export type CliAvailability = z.infer<typeof CliAvailabilitySchema>;
 export const CliSessionModeSchema = z.enum(["structured", "pty"]);
 export type CliSessionMode = z.infer<typeof CliSessionModeSchema>;
 
-export const CliSessionStatusSchema = z.enum(["running", "idle", "exited", "error"]);
+export const CliSessionStatusSchema = z.enum(["running", "idle", "exited", "error", "interrupted"]);
 export type CliSessionStatus = z.infer<typeof CliSessionStatusSchema>;
 
 export const CliTurnCardKindSchema = z.enum([

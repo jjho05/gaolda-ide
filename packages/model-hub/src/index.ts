@@ -12,6 +12,7 @@ export {
 export {
   ChecksumMismatchError,
   DownloadCancelledError,
+  InsufficientDiskSpaceError,
   InvalidGgufError,
   InvalidProviderUrlError,
   KeychainUnavailableError,
@@ -23,6 +24,7 @@ export {
 } from "./errors.js";
 export {
   type BuildDshProviderRoutesResult,
+  CURATED_CLOUD_MODELS,
   type DshProviderModelEntry,
   type DshProviderRoute,
   type DshWireApi,
@@ -32,6 +34,9 @@ export {
   type ModelRouteSource,
   type ModelRoutingRole,
   type ResolvedModelRoute,
+  buildProviderTestModelsUrl,
+  computeLocalDefaultMaxTokens,
+  normalizeProviderBaseUrl,
   toSafeApiKeyEnvName,
 } from "./hybrid-router.js";
 export {
@@ -72,6 +77,7 @@ export {
   discoverExternalProviders,
   isLoopbackUrl,
   normalizeValidatedBaseUrl,
+  resolveDefaultOllamaBaseUrl,
   validateProviderBaseUrl,
 } from "./provider-discovery.js";
 export {
@@ -80,6 +86,7 @@ export {
   GGUF_OVERHEAD_MULTIPLIER,
   estimateModelRam,
   kvCacheBytes,
+  resolveDefaultCtxForProfile,
 } from "./ram-budget.js";
 export {
   type ImportLocalGgufOptions,

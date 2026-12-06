@@ -220,6 +220,27 @@ function buildEmbedBootstrapScript(themeId: string): string {
       }
     }
     if (window.parent && window.parent !== window) {
+      var resolveParentTargetOrigin = function() {
+        try {
+          if (document.referrer) {
+            var ref = new URL(document.referrer);
+            var h = ref.hostname.toLowerCase();
+            if (
+              (ref.protocol === "tauri:" && h === "localhost") ||
+              ((ref.protocol === "http:" || ref.protocol === "https:") &&
+                (h === "tauri.localhost" || h === "localhost" || h === "127.0.0.1"))
+            ) {
+              return ref.origin;
+            }
+          }
+        } catch (_) {}
+        return null;
+      };
+      var sendShortcut = function(action) {
+        var targetOrigin = resolveParentTargetOrigin();
+        if (!targetOrigin) return;
+        window.parent.postMessage({ type: "gaolda:shortcut", action: action }, targetOrigin);
+      };
       window.addEventListener("keydown", function(ev) {
         var mod = ev.metaKey || ev.ctrlKey;
         if (!mod || ev.altKey) return;
@@ -227,27 +248,35 @@ function buildEmbedBootstrapScript(themeId: string): string {
         if ((!ev.shiftKey && k === ",") || (ev.shiftKey && k === "j")) {
           ev.preventDefault();
           ev.stopPropagation();
-          window.parent.postMessage({ type: "gaolda:shortcut", action: "toggle-settings" }, "*");
+          sendShortcut("toggle-settings");
+        } else if (!ev.shiftKey && k === "o") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendShortcut("open-folder");
         } else if (!ev.shiftKey && k === "e") {
           ev.preventDefault();
           ev.stopPropagation();
-          window.parent.postMessage({ type: "gaolda:shortcut", action: "toggle-mode" }, "*");
+          sendShortcut("toggle-mode");
         } else if (!ev.shiftKey && k === "b") {
           ev.preventDefault();
           ev.stopPropagation();
-          window.parent.postMessage({ type: "gaolda:shortcut", action: "toggle-sidebar" }, "*");
+          sendShortcut("toggle-sidebar");
         } else if (!ev.shiftKey && k === "l") {
           ev.preventDefault();
           ev.stopPropagation();
-          window.parent.postMessage({ type: "gaolda:shortcut", action: "toggle-agent-panel" }, "*");
+          sendShortcut("toggle-agent-panel");
         } else if (!ev.shiftKey && k === "k") {
           ev.preventDefault();
           ev.stopPropagation();
-          window.parent.postMessage({ type: "gaolda:shortcut", action: "cursor-inline" }, "*");
+          sendShortcut("cursor-inline");
         } else if (!ev.shiftKey && k === "i") {
           ev.preventDefault();
           ev.stopPropagation();
-          window.parent.postMessage({ type: "gaolda:shortcut", action: "cursor-composer" }, "*");
+          sendShortcut("cursor-composer");
+        } else if (ev.shiftKey && k === "p") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sendShortcut("command-palette");
         }
       }, true);
     }

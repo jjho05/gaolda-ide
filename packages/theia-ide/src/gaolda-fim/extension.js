@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
-const DEBOUNCE_MS = 180;
+const DEBOUNCE_MS = 160;
 const REQUEST_TIMEOUT_MS = 4500;
 const MAX_PREFIX_CHARS = 2400;
 const MAX_SUFFIX_CHARS = 800;
@@ -173,11 +173,13 @@ function activate(context) {
             const completion = await requestFimCompletion(
               conn,
               {
+                documentId: document.uri.toString(),
                 prefix,
                 suffix,
                 language: document.languageId || "plaintext",
                 filePath: document.uri.fsPath || document.fileName,
                 maxTokens: 96,
+                debounceMs: 0,
               },
               abortController.signal,
             );

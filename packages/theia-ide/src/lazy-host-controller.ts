@@ -32,6 +32,7 @@ export type IdeHostState = IdeHostStatus["state"];
 export interface IdeHostProcess {
   pid: number;
   port: number;
+  url?: string;
   ready: Promise<void>;
   kill: (signal?: NodeJS.Signals | number) => void | Promise<void>;
   onExit?: (
@@ -44,6 +45,9 @@ export interface IdeHostProcess {
  */
 export interface EnsureIdeHostOptions {
   locale?: Locale;
+  offlineMode?: boolean;
+  extraPluginDirs?: readonly string[];
+  maxOldSpaceMb?: number;
 }
 
 /**
@@ -68,6 +72,9 @@ export interface LazyIdeHostControllerOptions {
   backendEntrypoint?: string;
   nodeExecutable?: string;
   pluginsDir?: string;
+  extraPluginDirs?: readonly string[];
+  offlineMode?: boolean;
+  maxOldSpaceMb?: number;
   bootTimeoutMs?: number;
   stopGraceMs?: number;
   theme?: string;
@@ -238,28 +245,68 @@ function createDefaultSpawnHost(
   const stopGraceMs = opts.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
   const defaultTheme = opts.theme ?? process.env.GAOLDA_THEME ?? "Gaolda Dark";
   const defaultLocale = opts.locale ?? process.env.GAOLDA_LOCALE ?? "es";
+  const defaultOfflineMode = opts.offlineMode ?? false;
+  const defaultExtraPluginDirs = opts.extraPluginDirs ?? [];
+  const defaultMaxOldSpaceMb = opts.maxOldSpaceMb;
 
-  return async (workspacePath: string, runOpts?: EnsureIdeHostOptions): Promise<IdeHostProcess> => {
+  const spawnOnce = async (
+    workspacePath: string,
+    runOpts?: EnsureIdeHostOptions,
+  ): Promise<IdeHostProcess> => {
     if (!fs.existsSync(backendMainPath)) {
       throw new Error(
         `Gaolda IDE host bundle not found at "${backendMainPath}". Run "pnpm --filter @gaolda/theia-ide build" first.`,
       );
     }
 
+    const effectiveOffline = runOpts?.offlineMode ?? defaultOfflineMode;
+    const effectiveExtraPluginDirs = runOpts?.extraPluginDirs ?? defaultExtraPluginDirs;
+    const effectiveMaxOldSpaceMb = runOpts?.maxOldSpaceMb ?? defaultMaxOldSpaceMb;
+    const allPluginDirs = [pluginsDir];
+    for (const extraDir of effectiveExtraPluginDirs) {
+      const resolvedExtra = path.resolve(extraDir);
+      if (!allPluginDirs.includes(resolvedExtra) && fs.existsSync(resolvedExtra)) {
+        allPluginDirs.push(resolvedExtra);
+      }
+    }
+    const pluginsArgValue = allPluginDirs.map((dir) => `local-dir:${dir}`).join(",");
+
     const ovsxRouterConfigPath = path.join(packageRoot, "ovsx-router-config.json");
     const backendPort = await allocateEphemeralPort();
     let bridge: LoopbackAuthBridge | null = null;
     const args = [
+      ...(effectiveMaxOldSpaceMb && effectiveMaxOldSpaceMb > 0
+        ? [`--max-old-space-size=${Math.trunc(effectiveMaxOldSpaceMb)}`]
+        : []),
       backendMainPath,
       workspacePath,
       "--hostname=127.0.0.1",
       `--port=${backendPort}`,
-      `--plugins=local-dir:${pluginsDir}`,
-      ...(fs.existsSync(ovsxRouterConfigPath)
+      `--plugins=${pluginsArgValue}`,
+      ...(!effectiveOffline && fs.existsSync(ovsxRouterConfigPath)
         ? [`--ovsx-router-config=${ovsxRouterConfigPath}`]
         : []),
     ];
     const effectiveLocale = runOpts?.locale ?? defaultLocale;
+
+    const {
+      VSX_REGISTRY_URL: _vsxUrl,
+      OVSX_REGISTRY_URL: _ovsxUrl,
+      ...baseProcessEnv
+    } = process.env;
+    const childEnv: NodeJS.ProcessEnv = {
+      ...baseProcessEnv,
+      GAOLDA_THEME: defaultTheme,
+      THEIA_DEFAULT_THEME: process.env.THEIA_DEFAULT_THEME ?? defaultTheme,
+      GAOLDA_LOCALE: effectiveLocale,
+      GAOLDA_OFFLINE_MODE: effectiveOffline ? "1" : "0",
+      THEIA_MINI_BROWSER_HOST_PATTERN: "{{hostname}}",
+      ...(effectiveOffline
+        ? {}
+        : {
+            VSX_REGISTRY_URL: process.env.VSX_REGISTRY_URL ?? "https://open-vsx.org",
+          }),
+    };
 
     const isWindows = process.platform === "win32";
     const child = spawn(nodeExecutable, args, {
@@ -267,14 +314,7 @@ function createDefaultSpawnHost(
       detached: !isWindows,
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
-      env: {
-        ...process.env,
-        GAOLDA_THEME: defaultTheme,
-        THEIA_DEFAULT_THEME: process.env.THEIA_DEFAULT_THEME ?? defaultTheme,
-        GAOLDA_LOCALE: effectiveLocale,
-        VSX_REGISTRY_URL: process.env.VSX_REGISTRY_URL ?? "https://open-vsx.org",
-        THEIA_MINI_BROWSER_HOST_PATTERN: "{{hostname}}",
-      },
+      env: childEnv,
     });
 
     const stderrChunks: string[] = [];
@@ -542,6 +582,7 @@ function createDefaultSpawnHost(
     return {
       pid,
       port: bridge.port,
+      url: bridge.url,
       ready,
       kill,
       onExit: (listener) => {
@@ -552,6 +593,8 @@ function createDefaultSpawnHost(
       },
     };
   };
+
+  return spawnOnce;
 }
 
 /**
@@ -567,6 +610,7 @@ export class LazyIdeHostController implements IdeHostController {
   private currentUrl: string | null = null;
   private currentWorkspacePath: string | null = null;
   private currentPid: number | null = null;
+  private currentOfflineMode: boolean | undefined = undefined;
   private epoch = 0;
   private intentSeq = 0;
   private activeProcess: ManagedProcess | null = null;
@@ -602,14 +646,24 @@ export class LazyIdeHostController implements IdeHostController {
       return Promise.reject(err);
     }
 
-    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace) {
+    const offlineChanged =
+      opts?.offlineMode !== undefined &&
+      this.currentOfflineMode !== undefined &&
+      opts.offlineMode !== this.currentOfflineMode;
+
+    if (
+      this.state === "ready" &&
+      this.currentWorkspacePath === targetWorkspace &&
+      !offlineChanged
+    ) {
       return Promise.resolve(this.status());
     }
 
     if (
       this.state === "booting" &&
       this.activeBoot !== null &&
-      this.activeBoot.workspacePath === targetWorkspace
+      this.activeBoot.workspacePath === targetWorkspace &&
+      !offlineChanged
     ) {
       return this.activeBoot.promise;
     }
@@ -648,14 +702,24 @@ export class LazyIdeHostController implements IdeHostController {
       return Promise.reject(err);
     }
 
-    if (this.state === "ready" && this.currentWorkspacePath === targetWorkspace) {
+    const offlineChanged =
+      opts?.offlineMode !== undefined &&
+      this.currentOfflineMode !== undefined &&
+      opts.offlineMode !== this.currentOfflineMode;
+
+    if (
+      this.state === "ready" &&
+      this.currentWorkspacePath === targetWorkspace &&
+      !offlineChanged
+    ) {
       return Promise.resolve(this.status());
     }
 
     if (
       this.state === "booting" &&
       this.activeBoot !== null &&
-      this.activeBoot.workspacePath === targetWorkspace
+      this.activeBoot.workspacePath === targetWorkspace &&
+      !offlineChanged
     ) {
       return this.activeBoot.promise;
     }
@@ -740,6 +804,7 @@ export class LazyIdeHostController implements IdeHostController {
     this.currentUrl = null;
     this.currentWorkspacePath = null;
     this.currentPid = null;
+    this.currentOfflineMode = undefined;
 
     const procToStop = this.activeProcess;
     this.activeProcess = null;
@@ -789,8 +854,9 @@ export class LazyIdeHostController implements IdeHostController {
     this.currentUrl = null;
     this.currentWorkspacePath = workspacePath;
     this.currentPid = null;
+    this.currentOfflineMode = opts?.offlineMode;
 
-    const managed: ManagedProcess = {
+    let managed: ManagedProcess = {
       epoch: bootEpoch,
       proc: null,
       spawnPromise: null,
@@ -825,88 +891,113 @@ export class LazyIdeHostController implements IdeHostController {
         this.currentUrl = null;
         this.currentWorkspacePath = null;
         this.currentPid = null;
+        this.currentOfflineMode = undefined;
       }
     };
 
     const bootPromise = (async (): Promise<IdeHostStatus> => {
       try {
-        const spawnResult =
-          opts !== undefined ? this.spawnHost(workspacePath, opts) : this.spawnHost(workspacePath);
-        let proc: IdeHostProcess;
-        if (isPromiseLike(spawnResult)) {
-          managed.spawnPromise = spawnResult;
-          proc = await spawnResult;
-          managed.proc = proc;
-        } else {
-          proc = spawnResult;
-          managed.proc = proc;
-        }
-
-        if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
-          await this.killManagedProcess(managed);
-          return makeHibernatedStatus();
-        }
-
-        this.currentPid = proc.pid > 0 ? proc.pid : null;
-
-        if (proc.onExit) {
-          const unsub = proc.onExit(() => {
-            if (
-              this.state === "ready" &&
-              this.epoch === bootEpoch &&
-              this.activeProcess === managed
-            ) {
-              this.epoch++;
-              managed.unsubscribeExit?.();
-              managed.unsubscribeExit = undefined;
-              this.activeProcess = null;
-              this.state = "hibernated";
-              this.currentUrl = null;
-              this.currentWorkspacePath = null;
-              this.currentPid = null;
-            }
-          });
-          if (typeof unsub === "function") {
-            managed.unsubscribeExit = unsub;
+        const maxAttempts = 3;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          if (attempt > 1) {
+            managed = {
+              epoch: bootEpoch,
+              proc: null,
+              spawnPromise: null,
+              killed: false,
+              killPromise: null,
+            };
+            this.activeProcess = managed;
           }
+
+          const spawnResult =
+            opts !== undefined
+              ? this.spawnHost(workspacePath, opts)
+              : this.spawnHost(workspacePath);
+          let proc: IdeHostProcess;
+          if (isPromiseLike(spawnResult)) {
+            managed.spawnPromise = spawnResult;
+            proc = await spawnResult;
+            managed.proc = proc;
+          } else {
+            proc = spawnResult;
+            managed.proc = proc;
+          }
+
+          if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
+            await this.killManagedProcess(managed);
+            return makeHibernatedStatus();
+          }
+
+          this.currentPid = proc.pid > 0 ? proc.pid : null;
+
+          if (proc.onExit) {
+            const currentManaged = managed;
+            const unsub = proc.onExit(() => {
+              if (
+                this.state === "ready" &&
+                this.epoch === bootEpoch &&
+                this.activeProcess === currentManaged
+              ) {
+                this.epoch++;
+                currentManaged.unsubscribeExit?.();
+                currentManaged.unsubscribeExit = undefined;
+                this.activeProcess = null;
+                this.state = "hibernated";
+                this.currentUrl = null;
+                this.currentWorkspacePath = null;
+                this.currentPid = null;
+                this.currentOfflineMode = undefined;
+              }
+            });
+            if (typeof unsub === "function") {
+              managed.unsubscribeExit = unsub;
+            }
+          }
+
+          // Prevent unhandled rejections if child errors after hibernate() invalidated this epoch
+          const guardedReady = proc.ready.then(
+            () => ({ kind: "ready" as const }),
+            (err: unknown) => ({ kind: "error" as const, err }),
+          );
+
+          const outcome = await Promise.race([
+            guardedReady,
+            abortSignalPromise.then(() => ({ kind: "aborted" as const })),
+          ]);
+
+          if (
+            outcome.kind === "aborted" ||
+            bootRecord.aborted ||
+            this.epoch !== bootEpoch ||
+            this.intentSeq !== expectedIntent
+          ) {
+            await this.killManagedProcess(managed);
+            return makeHibernatedStatus();
+          }
+
+          if (outcome.kind === "error") {
+            const msg = outcome.err instanceof Error ? outcome.err.message : String(outcome.err);
+            await this.killManagedProcess(managed);
+            if (/EADDRINUSE|address already in use/i.test(msg) && attempt < maxAttempts) {
+              continue;
+            }
+            clearBootState();
+            throw outcome.err;
+          }
+
+          this.state = "ready";
+          this.currentUrl = proc.url ?? `http://127.0.0.1:${proc.port}`;
+          this.currentWorkspacePath = workspacePath;
+          this.currentPid = proc.pid;
+          if (this.activeBoot === bootRecord) {
+            this.activeBoot = null;
+          }
+
+          return this.status();
         }
-
-        // Prevent unhandled rejections if child errors after hibernate() invalidated this epoch
-        const guardedReady = proc.ready.then(
-          () => ({ kind: "ready" as const }),
-          (err: unknown) => ({ kind: "error" as const, err }),
-        );
-
-        const outcome = await Promise.race([
-          guardedReady,
-          abortSignalPromise.then(() => ({ kind: "aborted" as const })),
-        ]);
-
-        if (
-          outcome.kind === "aborted" ||
-          bootRecord.aborted ||
-          this.epoch !== bootEpoch ||
-          this.intentSeq !== expectedIntent
-        ) {
-          await this.killManagedProcess(managed);
-          return makeHibernatedStatus();
-        }
-
-        if (outcome.kind === "error") {
-          await this.killManagedProcess(managed);
-          clearBootState();
-          throw outcome.err;
-        }
-
-        this.state = "ready";
-        this.currentUrl = `http://127.0.0.1:${proc.port}`;
-        this.currentWorkspacePath = workspacePath;
-        this.currentPid = proc.pid;
-        if (this.activeBoot === bootRecord) {
-          this.activeBoot = null;
-        }
-
-        return this.status();
+        clearBootState();
+        throw new Error("Gaolda IDE host failed to start after port retries");
       } catch (err) {
         if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
           await this.killManagedProcess(managed);

@@ -357,7 +357,7 @@ server.listen(port, "127.0.0.1");
       const status = await ctrl.ensureRunning(workspaceDir);
       expect(status.state).toBe("ready");
       expect(status.pid).toBeGreaterThan(0);
-      expect(status.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(status.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?gaolda_embed=[0-9a-f]{64}$/);
 
       const res = await fetch(status.url ?? "");
       expect(res.status).toBe(200);
@@ -603,61 +603,160 @@ server.listen(port, "127.0.0.1");
     try {
       const status = await ctrl.ensureRunning(workspaceDir);
       expect(status.state).toBe("ready");
-      expect(status.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-      const bridgeUrl = status.url ?? "";
+      expect(status.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?gaolda_embed=[0-9a-f]{64}$/);
+      const fullBridgeUrl = new URL(status.url ?? "");
+      const bridgeOrigin = fullBridgeUrl.origin;
+      const embedSecret = fullBridgeUrl.searchParams.get("gaolda_embed") ?? "";
+      expect(embedSecret.length).toBe(64);
 
-      // HTML page receives frame-ancestors CSP for Tauri + strips SameSite=Strict token cookie
-      const htmlRes = await fetch(`${bridgeUrl}/`);
+      // P0-1 / Chaos C15: Unauthenticated request WITHOUT Origin or embedSecret MUST fail with 403
+      const unauthHtml = await fetch(`${bridgeOrigin}/`);
+      expect(unauthHtml.status).toBe(403);
+      const unauthSocketIo = await fetch(`${bridgeOrigin}/socket.io/?EIO=4&transport=polling`);
+      expect(unauthSocketIo.status).toBe(403);
+
+      // Authenticated HTML page receives frame-ancestors CSP, bootstrap script, and strips SameSite=Strict token cookie
+      const htmlRes = await fetch(fullBridgeUrl.toString());
       expect(htmlRes.status).toBe(200);
       expect(htmlRes.headers.get("content-security-policy")).toContain("tauri://localhost");
       expect(htmlRes.headers.get("set-cookie") ?? "").not.toContain("theia-connection-token");
+      const htmlBody = await htmlRes.text();
+      expect(htmlBody).toContain("__gaolda_theia_embed");
 
-      // Socket.IO polling WITHOUT any client cookie (simulating WKWebView third-party iframe) succeeds
-      const pollRes = await fetch(`${bridgeUrl}/socket.io/?EIO=4&transport=polling`, {
-        headers: { Origin: bridgeUrl },
+      // Socket.IO polling WITHOUT any client cookie (simulating WKWebView third-party iframe) succeeds with x-gaolda-embed
+      const pollRes = await fetch(`${bridgeOrigin}/socket.io/?EIO=4&transport=polling`, {
+        headers: { Origin: bridgeOrigin, "x-gaolda-embed": embedSecret },
       });
       expect(pollRes.status).toBe(200);
       const pollBody = (await pollRes.json()) as { ok: boolean };
       expect(pollBody.ok).toBe(true);
 
-      // External evil origin is rejected with 403
-      const evilRes = await fetch(`${bridgeUrl}/socket.io/?EIO=4&transport=polling`, {
-        headers: { Origin: "https://evil.example" },
+      // External evil origin is rejected with 403 even with valid secret
+      const evilRes = await fetch(`${bridgeOrigin}/socket.io/?EIO=4&transport=polling`, {
+        headers: { Origin: "https://evil.example", "x-gaolda-embed": embedSecret },
       });
       expect(evilRes.status).toBe(403);
 
-      // WebSocket upgrade WITHOUT any client cookie succeeds when Origin matches bridge
+      // WebSocket upgrade WITHOUT embedSecret (even with no Origin) is rejected with 403
       const { default: httpMod } = await import("node:http");
       const { default: cryptoMod } = await import("node:crypto");
-      const parsed = new URL(bridgeUrl);
-      const upgradeStatus = await new Promise<number>((resolve, reject) => {
-        const req = httpMod.request({
-          host: parsed.hostname,
-          port: Number(parsed.port),
-          path: "/socket.io/?EIO=4&transport=websocket",
-          headers: {
-            Connection: "Upgrade",
-            Upgrade: "websocket",
-            "Sec-WebSocket-Version": "13",
-            "Sec-WebSocket-Key": cryptoMod.randomBytes(16).toString("base64"),
-            Origin: bridgeUrl,
-          },
+      const requestWsUpgrade = (wsPath: string, extraHeaders: Record<string, string> = {}) =>
+        new Promise<number>((resolve, reject) => {
+          const req = httpMod.request({
+            host: fullBridgeUrl.hostname,
+            port: Number(fullBridgeUrl.port),
+            path: wsPath,
+            headers: {
+              Connection: "Upgrade",
+              Upgrade: "websocket",
+              "Sec-WebSocket-Version": "13",
+              "Sec-WebSocket-Key": cryptoMod.randomBytes(16).toString("base64"),
+              ...extraHeaders,
+            },
+          });
+          req.on("upgrade", (_res, sock) => {
+            sock.destroy();
+            resolve(101);
+          });
+          req.on("response", (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          });
+          req.on("error", reject);
+          req.end();
         });
-        req.on("upgrade", (_res, sock) => {
-          sock.destroy();
-          resolve(101);
-        });
-        req.on("response", (res) => {
-          res.resume();
-          resolve(res.statusCode ?? 0);
-        });
-        req.on("error", reject);
-        req.end();
-      });
+
+      const unauthUpgradeStatus = await requestWsUpgrade("/socket.io/?EIO=4&transport=websocket");
+      expect(unauthUpgradeStatus).toBe(403);
+
+      // WebSocket upgrade WITHOUT any client cookie succeeds when embedSecret + Origin match bridge
+      const upgradeStatus = await requestWsUpgrade(
+        `/socket.io/?EIO=4&transport=websocket&gaolda_embed=${embedSecret}`,
+        { Origin: bridgeOrigin },
+      );
       expect(upgradeStatus).toBe(101);
     } finally {
       await ctrl.hibernate();
     }
+  });
+
+  it("enforces offlineMode, extraPluginDirs, maxOldSpaceMb, and EADDRINUSE retry in LazyIdeHostController", async () => {
+    const dir = makeTempDir("gaolda-spawn-offline-");
+    const workspaceDir = makeTempDir("gaolda-ws-offline-");
+    const userPluginsDir = makeTempDir("gaolda-user-plugins-");
+    const envDumpPath = path.join(dir, "offline-env.json");
+    const backendScript = path.join(dir, "offline-theia.mjs");
+
+    fs.writeFileSync(
+      backendScript,
+      `
+import http from "node:http";
+import fs from "node:fs";
+const portArg = process.argv.find((a) => a.startsWith("--port="));
+const port = Number(portArg.slice("--port=".length));
+fs.writeFileSync(
+  ${JSON.stringify(envDumpPath)},
+  JSON.stringify({
+    vsx: process.env.VSX_REGISTRY_URL ?? null,
+    offline: process.env.GAOLDA_OFFLINE_MODE ?? null,
+    argv: process.argv.slice(2),
+    execArgv: process.execArgv,
+  }),
+);
+http.createServer((_req, res) => { res.writeHead(200); res.end("ok"); }).listen(port, "127.0.0.1");
+`,
+    );
+
+    const ctrl = new LazyIdeHostController({
+      backendEntrypoint: backendScript,
+      extraPluginDirs: [userPluginsDir],
+      bootTimeoutMs: 5_000,
+    });
+    try {
+      await ctrl.ensureRunning(workspaceDir, { offlineMode: true, maxOldSpaceMb: 768 });
+      const dump = JSON.parse(await waitForFileContent(envDumpPath)) as {
+        vsx: string | null;
+        offline: string | null;
+        argv: string[];
+        execArgv: string[];
+      };
+      expect(dump.vsx).toBeNull();
+      expect(dump.offline).toBe("1");
+      expect(dump.argv.some((a) => a.includes("--ovsx-router-config"))).toBe(false);
+      expect(dump.argv.some((a) => a.startsWith("--plugins=") && a.includes(userPluginsDir))).toBe(
+        true,
+      );
+      expect(dump.execArgv.some((a) => a.includes("--max-old-space-size=768"))).toBe(true);
+    } finally {
+      await ctrl.hibernate();
+    }
+
+    // EADDRINUSE retry succeeds on second attempt
+    let attempts = 0;
+    const retryCtrl = new LazyIdeHostController({
+      spawnHost: () => {
+        attempts++;
+        if (attempts === 1) {
+          return {
+            pid: 9901,
+            port: 49901,
+            ready: Promise.reject(new Error("listen EADDRINUSE: address already in use 127.0.0.1")),
+            kill: vi.fn(),
+          };
+        }
+        return {
+          pid: 9902,
+          port: 49902,
+          ready: Promise.resolve(),
+          kill: vi.fn(),
+        };
+      },
+    });
+    const status = await retryCtrl.ensureRunning("/tmp/retry-repo");
+    expect(attempts).toBe(2);
+    expect(status.state).toBe("ready");
+    expect(status.pid).toBe(9902);
+    await retryCtrl.hibernate();
   });
 });
 

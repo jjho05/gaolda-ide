@@ -35,7 +35,11 @@ import type {
   FimRouteTarget,
   InlineEditLlmGenerator,
 } from "@gaolda/cursor-layer";
-import type { LlamaServerController, LlamaServerControllerOptions } from "@gaolda/model-hub";
+import {
+  type LlamaServerController,
+  type LlamaServerControllerOptions,
+  isLoopbackUrl,
+} from "@gaolda/model-hub";
 import type { BrowserPreviewControllerOptions } from "@gaolda/orchestrator";
 import {
   type IdeHostController,
@@ -52,11 +56,13 @@ import {
   extractWsSubprotocolBearer,
   generateBearerToken,
   isOriginAllowed,
+  reapOrphanedChildren,
   removeDiscoveryFile,
   verifyBearerToken,
   writeDiscoveryFile,
+  writeTrackedChildPids,
 } from "./auth.js";
-import { type GaoldaDb, openGaoldaDb } from "./db.js";
+import { type GaoldaDb, openGaoldaDb, reconcileInterruptedSessions } from "./db.js";
 import {
   readEditorSettings,
   resolveDefaultTheiaSettingsPath,
@@ -83,7 +89,19 @@ const SETTING_UI_PREFERENCES = "ui_preferences";
 const DEFAULT_SERVER_ALLOWED_ORIGINS = [
   ...DEFAULT_ALLOWED_ORIGINS,
   "http://tauri.localhost",
+  "https://tauri.localhost",
 ] as const;
+
+function resolveProfileHeapMb(profile: ResourceProfile): number {
+  switch (profile) {
+    case "eco":
+      return 768;
+    case "balanced":
+      return 1536;
+    case "performance":
+      return 3072;
+  }
+}
 
 const SetProfileParamsSchema = z.object({
   profile: ResourceProfileSchema,
@@ -434,21 +452,55 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   }
 
   function getPersistedUiPreferences(): UiPreferences {
+    const defaults = UiPreferencesSchema.parse({});
     if (!db || !db.isOpen) {
-      return UiPreferencesSchema.parse({});
+      return defaults;
     }
     const raw = db.getSetting(SETTING_UI_PREFERENCES);
     if (!raw) {
-      return UiPreferencesSchema.parse({});
+      return defaults;
     }
     try {
       const decoded: unknown = JSON.parse(raw);
       const parsed = UiPreferencesSchema.safeParse(decoded);
-      return parsed.success ? parsed.data : UiPreferencesSchema.parse({});
+      if (parsed.success) {
+        return parsed.data;
+      }
+      // Recover field-by-field on partial schema drift/corruption so safety flags like
+      // `offlineMode` and `onboardingCompleted` never silently fail open.
+      if (isPlainRecord(decoded)) {
+        const merged: Record<string, unknown> = { ...defaults };
+        for (const [key, fieldSchema] of Object.entries(UiPreferencesSchema.shape)) {
+          if (key in decoded) {
+            const fieldResult = (fieldSchema as z.ZodTypeAny).safeParse(decoded[key]);
+            if (fieldResult.success) {
+              merged[key] = fieldResult.data;
+            }
+          }
+        }
+        return UiPreferencesSchema.parse(merged);
+      }
+      return defaults;
     } catch {
-      return UiPreferencesSchema.parse({});
+      return defaults;
     }
   }
+
+  function syncTrackedChildren(): void {
+    const entries: Array<{ pid: number; role: string }> = [];
+    const idePid = ideController.status().pid;
+    if (idePid && idePid > 0) entries.push({ pid: idePid, role: "theia-ide" });
+    const agentPid = agentController.status().pid;
+    if (agentPid && agentPid > 0) entries.push({ pid: agentPid, role: "agent-harness" });
+    const llamaPid = modelHub.getActiveLlamaPid();
+    if (llamaPid && llamaPid > 0) entries.push({ pid: llamaPid, role: "llama-server" });
+    void writeTrackedChildPids(runDir, entries);
+  }
+
+  const effectivePluginsDir =
+    opts.pluginsDir ?? path.join(opts.homeDir ?? os.homedir(), ".gaolda", "plugins");
+  const effectiveUserSkillsDir =
+    opts.userSkillsDir ?? path.join(opts.homeDir ?? os.homedir(), ".gaolda", "skills");
 
   async function buildHardwareSnapshot(
     overrideProfile?: ResourceProfile,
@@ -486,6 +538,12 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     buildHardwareSnapshot: () => buildHardwareSnapshot(),
     broadcastEvent,
     isStopping: () => stopping,
+    onRouteTopologyChanged: () => {
+      milestone3.clearFimCache();
+    },
+    onLlamaPidChanged: () => {
+      syncTrackedChildren();
+    },
   });
 
   function enrichIdeStatus(rawStatus: ReturnType<IdeHostController["status"]>) {
@@ -518,8 +576,15 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     broadcastEvent,
     promoteWorkspaceToIde: async (wtPath, wtId, wtBranch) => {
       const normalized = normalizeWorkspacePath(wtPath);
-      const { locale } = getPersistedUiPreferences();
-      await ideController.ensureRunning(normalized, { locale });
+      const { locale, offlineMode } = getPersistedUiPreferences();
+      const maxOldSpaceMb = resolveProfileHeapMb(getPersistedProfile() ?? "eco");
+      await ideController.ensureRunning(normalized, {
+        locale,
+        offlineMode,
+        extraPluginDirs: [effectivePluginsDir],
+        maxOldSpaceMb,
+      });
+      syncTrackedChildren();
       const liveStatus = IdeHostStatusSchema.parse({
         ...ideController.status(),
         activeWorktreeId: wtId,
@@ -528,56 +593,54 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       broadcastEvent({ method: "ide.status", params: liveStatus });
       return liveStatus;
     },
+    onWorktreeRemoved: async (wtPath) => {
+      const ideWs = ideController.status().workspacePath;
+      if (ideWs && normalizeWorkspacePath(ideWs) === normalizeWorkspacePath(wtPath)) {
+        await ideController.hibernate().catch(() => undefined);
+        syncTrackedChildren();
+        if (!stopping) {
+          broadcastEvent({
+            method: "ide.status",
+            params: IdeHostStatusSchema.parse(ideController.status()),
+          });
+        }
+      }
+    },
     resolveFimRoute: async () => {
       if (opts.fimRouteResolver) {
         return opts.fimRouteResolver();
       }
-      const cfg = await modelHub.getAgentProviderConfig();
-      const routes = cfg.providerRoutes ?? [];
-      const secrets = cfg.providerEnvSecrets ?? {};
-      const localRoute = routes.find((r) => r.id === "gaolda-local");
-      if (localRoute) {
+      const resolved = await modelHub.resolveRouteForRole("fim");
+      if (!resolved) return null;
+      const { route, apiKey } = resolved;
+      if (route.source === "llama-server") {
         return {
           kind: "local-infill",
-          wireApi: localRoute.api,
-          baseUrl: localRoute.baseUrl.replace(/\/v1\/?$/, ""),
-          modelId: localRoute.models[0]?.id ?? "local",
+          wireApi: route.api,
+          baseUrl: route.baseUrl.replace(/\/v1\/?$/, ""),
+          modelId: route.model,
           isRemote: false,
         };
       }
-      const fallback = routes.find((r) => r.id === cfg.defaultAgentModel?.provider) ?? routes[0];
-      if (!fallback) return null;
-      const apiKey = fallback.apiKeyEnv ? (secrets[fallback.apiKeyEnv] ?? null) : null;
-      const modelId =
-        cfg.defaultAgentModel?.provider === fallback.id && cfg.defaultAgentModel.model
-          ? cfg.defaultAgentModel.model
-          : (fallback.models[0]?.id ?? fallback.id);
       return {
         kind: "openai-chat",
-        wireApi: fallback.api,
-        baseUrl: fallback.baseUrl,
-        modelId,
+        wireApi: route.api,
+        baseUrl: route.baseUrl,
+        modelId: route.model,
         apiKey,
-        isRemote: !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(fallback.baseUrl),
+        isRemote: !isLoopbackUrl(route.baseUrl),
       };
     },
     resolveChatCompletionEndpoint: async () => {
-      const cfg = await modelHub.getAgentProviderConfig();
-      const routes = cfg.providerRoutes ?? [];
-      const secrets = cfg.providerEnvSecrets ?? {};
-      const preferred = routes.find((r) => r.id === cfg.defaultAgentModel?.provider) ?? routes[0];
-      if (!preferred) return null;
-      const apiKey = preferred.apiKeyEnv ? (secrets[preferred.apiKeyEnv] ?? null) : null;
-      const modelId =
-        cfg.defaultAgentModel?.provider === preferred.id && cfg.defaultAgentModel.model
-          ? cfg.defaultAgentModel.model
-          : (preferred.models[0]?.id ?? preferred.id);
+      const resolved = await modelHub.resolveRouteForRole("chat");
+      if (!resolved) return null;
+      const { route, apiKey } = resolved;
       return {
-        baseUrl: preferred.baseUrl,
-        modelId,
-        wireApi: preferred.api,
+        baseUrl: route.baseUrl,
+        modelId: route.model,
+        wireApi: route.api,
         apiKey,
-        isRemote: !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(preferred.baseUrl),
+        isRemote: !isLoopbackUrl(route.baseUrl),
       };
     },
   });
@@ -953,6 +1016,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
             // Ensure daemon teardown completes even if Browser Preview teardown throws
           }),
         ]);
+        await writeTrackedChildPids(runDir, []);
         registry = null;
         if (db !== null) {
           db.close();
@@ -1022,12 +1086,45 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return requireRegistry().register(parsed.data.path, parsed.data.name);
   });
 
-  handlers.set("projects.remove", (params) => {
+  handlers.set("projects.remove", async (params) => {
     const parsed = RemoveProjectParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw new RpcParamsError("Invalid params for projects.remove", parsed.error.flatten());
     }
-    return { removed: requireRegistry().remove(parsed.data.id) };
+    const existing = requireRegistry().getById(parsed.data.id);
+    const removed = requireRegistry().remove(parsed.data.id);
+    if (removed && existing) {
+      const removedNorm = normalizeWorkspacePath(existing.path);
+      const ideWs = ideController.status().workspacePath;
+      if (
+        ideWs &&
+        (normalizeWorkspacePath(ideWs) === removedNorm ||
+          normalizeWorkspacePath(ideWs).startsWith(`${removedNorm}/`))
+      ) {
+        await ideController.hibernate().catch(() => undefined);
+        if (!stopping) {
+          broadcastEvent({
+            method: "ide.status",
+            params: IdeHostStatusSchema.parse(ideController.status()),
+          });
+        }
+      }
+      const agentWs = agentController.status().workspacePath;
+      if (
+        agentWs &&
+        normalizeAgentWorkspacePath(agentWs) === normalizeAgentWorkspacePath(existing.path)
+      ) {
+        await agentController.hibernate().catch(() => undefined);
+        if (!stopping) {
+          broadcastEvent({
+            method: "agent.status",
+            params: AgentHostStatusSchema.parse(agentController.status()),
+          });
+        }
+      }
+      syncTrackedChildren();
+    }
+    return { removed };
   });
 
   handlers.set("projects.listFiles", (params) => {
@@ -1127,7 +1224,30 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
         // Keep SQLite UI preferences authoritative if Theia config dir is read-only
       }
     }
-    if (parsed.data.offlineMode !== undefined) {
+    if (parsed.data.offlineMode !== undefined && parsed.data.offlineMode !== current.offlineMode) {
+      milestone3.clearFimCache();
+      await milestone4.revokeRemoteBrowserIfOffline();
+      await modelHub.syncAgentProviders();
+      const ideSt = ideController.status();
+      if (ideSt.state === "ready" && ideSt.workspacePath) {
+        const maxOldSpaceMb = resolveProfileHeapMb(getPersistedProfile() ?? "eco");
+        await ideController
+          .ensureRunning(ideSt.workspacePath, {
+            locale: next.locale,
+            offlineMode: next.offlineMode,
+            extraPluginDirs: [effectivePluginsDir],
+            maxOldSpaceMb,
+          })
+          .catch(() => undefined);
+        syncTrackedChildren();
+        if (!stopping) {
+          broadcastEvent({
+            method: "ide.status",
+            params: enrichIdeStatus(ideController.status()),
+          });
+        }
+      }
+    } else if (parsed.data.offlineMode !== undefined) {
       await modelHub.syncAgentProviders();
     }
     return next;
@@ -1201,6 +1321,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
         );
       }
       workspacePath = normalizedProjectPath;
+      requireRegistry().touchLastOpened(project.id);
     }
 
     if (!workspacePath) {
@@ -1211,7 +1332,8 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new Error("Daemon is shutting down");
     }
 
-    const { locale, theme } = getPersistedUiPreferences();
+    const { locale, theme, offlineMode } = getPersistedUiPreferences();
+    const maxOldSpaceMb = resolveProfileHeapMb(getPersistedProfile() ?? "eco");
     const targetColorTheme = theme === "gaolda-light" ? "Gaolda Light" : "Gaolda Dark";
     try {
       syncEmbeddedWorkbenchDefaults(theiaSettingsPath, targetColorTheme);
@@ -1222,7 +1344,12 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     if (promoted && normalizeWorkspacePath(promoted.path) !== workspacePath) {
       milestone3.clearPromotedWorktree();
     }
-    const ensurePromise = ideController.ensureRunning(workspacePath, { locale });
+    const ensurePromise = ideController.ensureRunning(workspacePath, {
+      locale,
+      offlineMode,
+      extraPluginDirs: [effectivePluginsDir],
+      maxOldSpaceMb,
+    });
     const initiatedStatus = IdeHostStatusSchema.parse(ideController.status());
     broadcastEvent({
       method: "ide.status",
@@ -1246,7 +1373,8 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
         throw new Error("Daemon is shutting down");
       }
 
-      const liveStatus = IdeHostStatusSchema.parse(ideController.status());
+      const liveStatus = enrichIdeStatus(ideController.status());
+      syncTrackedChildren();
       broadcastEvent({ method: "ide.status", params: liveStatus });
       return liveStatus;
     } catch (err) {
@@ -1261,6 +1389,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   handlers.set("ide.hibernate", async () => {
     try {
       await ideController.hibernate();
+      syncTrackedChildren();
     } finally {
       if (!stopping) {
         const liveStatus = IdeHostStatusSchema.parse(ideController.status());
@@ -1305,6 +1434,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
         );
       }
       workspacePath = normalizedProjectPath;
+      requireRegistry().touchLastOpened(project.id);
     }
 
     if (!workspacePath) {
@@ -1317,6 +1447,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     }
 
     const prefs = getPersistedUiPreferences();
+    const maxOldSpaceMb = resolveProfileHeapMb(getPersistedProfile() ?? "eco");
     const dshProviderConfig = await modelHub.getAgentProviderConfig();
     if (stopping) {
       throw new Error("Daemon is shutting down");
@@ -1325,6 +1456,8 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       locale: prefs.locale,
       theme: prefs.theme,
       offlineMode: prefs.offlineMode,
+      maxOldSpaceMb,
+      customSkillDirs: [effectiveUserSkillsDir],
       ...dshProviderConfig,
     });
     const initiatedStatus = AgentHostStatusSchema.parse(agentController.status());
@@ -1352,6 +1485,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       }
 
       const liveStatus = AgentHostStatusSchema.parse(agentController.status());
+      syncTrackedChildren();
       broadcastEvent({ method: "agent.status", params: liveStatus });
       return liveStatus;
     } catch (err) {
@@ -1366,6 +1500,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   handlers.set("agent.hibernate", async () => {
     try {
       await agentController.hibernate();
+      syncTrackedChildren();
     } finally {
       if (!stopping) {
         const liveStatus = AgentHostStatusSchema.parse(agentController.status());
@@ -1437,7 +1572,9 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
               throw new DaemonStartupAbortedError();
             }
 
+            await reapOrphanedChildren(runDir);
             db = openGaoldaDb(dbPath);
+            reconcileInterruptedSessions(db);
             registry = new ProjectRegistry(db);
             modelHub.initOnStart(db);
             milestone3.initOnStart(db);

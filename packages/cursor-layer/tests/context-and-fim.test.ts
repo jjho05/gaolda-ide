@@ -88,13 +88,15 @@ describe("Tab FIM Engine (Review Focus #4)", () => {
       });
     });
 
+    const resolveRouteSpy = vi.fn(() => ({
+      kind: "local-infill" as const,
+      baseUrl: "http://127.0.0.1:44111",
+      modelId: "qwen-1.5b-fim",
+      isRemote: false,
+    }));
+
     const engine = new FimEngine({
-      resolveRoute: () => ({
-        kind: "local-infill",
-        baseUrl: "http://127.0.0.1:44111",
-        modelId: "qwen-1.5b-fim",
-        isRemote: false,
-      }),
+      resolveRoute: resolveRouteSpy,
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
@@ -124,8 +126,9 @@ describe("Tab FIM Engine (Review Focus #4)", () => {
     expect(r2.completion).toBe("return a + b;");
     expect(r2.routeKind).toBe("local-infill");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(resolveRouteSpy).toHaveBeenCalledTimes(1);
 
-    // Repeating exact same prefix/suffix hits LRU cache without another fetch
+    // Repeating exact same prefix/suffix hits LRU cache BEFORE calling resolveRoute or fetch
     const r3 = await engine.complete({
       documentId: "doc-1",
       filePath: "sum.ts",
@@ -138,6 +141,7 @@ describe("Tab FIM Engine (Review Focus #4)", () => {
     expect(r3.cached).toBe(true);
     expect(r3.routeKind).toBe("cache");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(resolveRouteSpy).toHaveBeenCalledTimes(1);
 
     // Remote route blocked in Offline Mode
     const offlineEngine = new FimEngine({

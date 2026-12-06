@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -33,6 +34,9 @@ const HEALTH_REQUEST_TIMEOUT_MS = 500;
 const POST_SIGKILL_FAILSAFE_MS = 1_000;
 const POSIX_GROUP_POLL_INTERVAL_MS = 15;
 const GPU_OFFLOAD_LAYERS = 99;
+const GPU_CONSERVATIVE_OFFLOAD_LAYERS = 24;
+const MAX_PORT_BIND_ATTEMPTS = 3;
+const MAX_TIMINGS_TAIL_CHARS = 8_192;
 const LOOPBACK_HOST = "127.0.0.1";
 
 /**
@@ -89,15 +93,28 @@ export interface LlamaServerControllerOptions {
   healthPollIntervalMs?: number;
   stopGraceMs?: number;
   spawnServer?: (opts: SpawnLlamaServerOptions) => LlamaServerProcess | Promise<LlamaServerProcess>;
+  /**
+   * When true, fronts real `llama-server` processes with a lightweight loopback HTTP proxy
+   * that automatically calls `touchActivity()` on every inference request and extracts live
+   * `timings.predicted_per_second` into `tokensPerSec`. Defaults to `true` for real spawns
+   * and `false` when a custom mock `spawnServer` is supplied.
+   */
+  enableActivityProxy?: boolean;
   onStatusChange?: (status: ActiveLocalModelStatus) => void;
   onError?: (err: unknown) => void;
   now?: () => number;
+}
+
+interface ActivityProxyHandle {
+  port: number;
+  close: () => Promise<void>;
 }
 
 interface ManagedProcess {
   epoch: number;
   proc: LlamaServerProcess | null;
   spawnPromise: Promise<LlamaServerProcess> | null;
+  activityProxy: ActivityProxyHandle | null;
   killed: boolean;
   killPromise: Promise<void> | null;
   unsubscribeExit?: (() => void) | undefined;
@@ -149,21 +166,45 @@ function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
 
 /**
  * Returns the `-ngl` GPU offload layer count for a given hardware/runtime backend.
+ * Uses full offload on Apple Silicon unified memory (`metal`) and conservatively scales
+ * discrete GPU offload (`cuda`/`vulkan`/`rocm`) when host memory is tight relative to GGUF size.
  */
-export function resolveGpuLayers(backend: GpuBackend): number {
-  return backend === "cpu" ? 0 : GPU_OFFLOAD_LAYERS;
+export function resolveGpuLayers(
+  backend: GpuBackend,
+  opts?: { modelSizeBytes?: number; freeRamMb?: number },
+): number {
+  if (backend === "cpu") {
+    return 0;
+  }
+  if (
+    backend !== "metal" &&
+    opts?.modelSizeBytes !== undefined &&
+    opts?.freeRamMb !== undefined &&
+    opts.freeRamMb > 0
+  ) {
+    const modelMb = (opts.modelSizeBytes / BYTES_PER_MIB) * 1.15;
+    if (modelMb > opts.freeRamMb * 0.75) {
+      return GPU_CONSERVATIVE_OFFLOAD_LAYERS;
+    }
+  }
+  return GPU_OFFLOAD_LAYERS;
 }
 
 /**
- * Builds deterministic loopback-only CLI flags for `llama-server`.
+ * Builds deterministic loopback-only CLI flags for `llama-server`, supporting auto-tuned
+ * Jinja tool-calling templates, Flash Attention, quantized KV cache, and single-slot Eco concurrency.
  */
 export function buildLlamaServerArgs(opts: {
   modelPath: string;
   port: number;
   ctxSize: number;
   gpuLayers: number;
+  jinja?: boolean;
+  flashAttn?: boolean;
+  kvCacheQuant?: "q4_0" | "q8_0" | "f16" | null;
+  parallelSlots?: number;
 }): string[] {
-  return [
+  const args = [
     "--model",
     opts.modelPath,
     "--host",
@@ -175,6 +216,130 @@ export function buildLlamaServerArgs(opts: {
     "-ngl",
     String(opts.gpuLayers),
   ];
+  if (opts.jinja) {
+    args.push("--jinja");
+  }
+  if (opts.flashAttn) {
+    args.push("--flash-attn", "on");
+  }
+  if (opts.kvCacheQuant === "q4_0" || opts.kvCacheQuant === "q8_0") {
+    args.push("-ctk", opts.kvCacheQuant, "-ctv", opts.kvCacheQuant);
+  }
+  if (
+    opts.parallelSlots !== undefined &&
+    Number.isInteger(opts.parallelSlots) &&
+    opts.parallelSlots > 0
+  ) {
+    args.push("--parallel", String(opts.parallelSlots));
+  }
+  return args;
+}
+
+function isAddressInUseError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /EADDRINUSE|address already in use|failed to bind/i.test(msg);
+}
+
+function extractPredictedTokensPerSec(text: string): number | null {
+  const match = /"predicted_per_second"\s*:\s*([0-9]+(?:\.[0-9]+)?)/g;
+  let lastVal: number | null = null;
+  for (const m of text.matchAll(match)) {
+    const num = Number(m[1]);
+    if (Number.isFinite(num) && num >= 0) {
+      lastVal = Number(num.toFixed(2));
+    }
+  }
+  return lastVal;
+}
+
+function startLlamaActivityProxy(
+  upstreamPort: number,
+  onActivity: (tokensPerSec?: number) => void,
+): Promise<ActivityProxyHandle> {
+  return new Promise((resolve, reject) => {
+    const activeSockets = new Set<net.Socket>();
+    const server = http.createServer((clientReq, clientRes) => {
+      const reqPath = (clientReq.url ?? "/").split("?")[0] ?? "/";
+      const isInferenceRequest = reqPath !== "/health" && reqPath !== "/props";
+      if (isInferenceRequest) {
+        onActivity();
+      }
+
+      const headers: http.OutgoingHttpHeaders = { ...clientReq.headers };
+      headers.host = `${LOOPBACK_HOST}:${upstreamPort}`;
+
+      const upstreamReq = http.request(
+        {
+          hostname: LOOPBACK_HOST,
+          port: upstreamPort,
+          path: clientReq.url ?? "/",
+          method: clientReq.method ?? "GET",
+          headers,
+        },
+        (upstreamRes) => {
+          let tailBuffer = "";
+          clientRes.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+          upstreamRes.on("data", (chunk: Buffer | string) => {
+            if (isInferenceRequest) {
+              const str = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+              tailBuffer += str;
+              if (tailBuffer.length > MAX_TIMINGS_TAIL_CHARS) {
+                tailBuffer = tailBuffer.slice(-MAX_TIMINGS_TAIL_CHARS);
+              }
+            }
+          });
+          upstreamRes.on("end", () => {
+            if (isInferenceRequest) {
+              const tps = extractPredictedTokensPerSec(tailBuffer);
+              onActivity(tps ?? undefined);
+            }
+          });
+          upstreamRes.pipe(clientRes);
+        },
+      );
+
+      upstreamReq.on("error", () => {
+        if (!clientRes.headersSent) {
+          clientRes.writeHead(502, { "Content-Type": "application/json" });
+          clientRes.end(JSON.stringify({ error: "Upstream llama-server unreachable" }));
+        } else if (!clientRes.writableEnded) {
+          clientRes.end();
+        }
+      });
+
+      clientReq.on("aborted", () => {
+        upstreamReq.destroy();
+      });
+      clientReq.pipe(upstreamReq);
+    });
+
+    server.on("connection", (socket) => {
+      activeSockets.add(socket);
+      socket.on("close", () => {
+        activeSockets.delete(socket);
+      });
+    });
+
+    server.once("error", reject);
+    server.listen(0, LOOPBACK_HOST, () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string" || addr.port <= 0) {
+        server.close(() => reject(new Error("Failed to bind llama-server activity proxy")));
+        return;
+      }
+      resolve({
+        port: addr.port,
+        close: () =>
+          new Promise<void>((done) => {
+            for (const socket of activeSockets) {
+              socket.destroy();
+            }
+            activeSockets.clear();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
 }
 
 function resolveIdleUnloadMs(opts: LlamaServerControllerOptions): number {
@@ -559,11 +724,16 @@ async function defaultSpawnLlamaServer(opts: SpawnLlamaServerOptions): Promise<L
   }
 
   const port = await allocateEphemeralPort();
+  const kvCacheQuant = opts.hardware.activeProfile === "eco" ? "q4_0" : "q8_0";
   const llamaArgs = buildLlamaServerArgs({
     modelPath: opts.model.localPath,
     port,
     ctxSize: opts.ctxSize,
     gpuLayers: opts.gpuLayers,
+    jinja: true,
+    flashAttn: opts.gpuLayers > 0,
+    kvCacheQuant,
+    parallelSlots: 1,
   });
 
   const isJsFile = /\.(?:mjs|cjs|js)$/i.test(binaryPath);
@@ -670,6 +840,7 @@ export class LlamaServerController {
   private readonly customSpawnServer:
     | ((opts: SpawnLlamaServerOptions) => LlamaServerProcess | Promise<LlamaServerProcess>)
     | undefined;
+  private readonly enableActivityProxy: boolean;
   private readonly configuredBinaryPath: string | null;
   private readonly runtimesDir: string | null;
   private readonly runnerExecutable: string | undefined;
@@ -699,6 +870,7 @@ export class LlamaServerController {
 
   constructor(opts: LlamaServerControllerOptions = {}) {
     this.customSpawnServer = opts.spawnServer;
+    this.enableActivityProxy = opts.enableActivityProxy ?? opts.spawnServer === undefined;
     this.configuredBinaryPath = opts.binaryPath ? path.resolve(opts.binaryPath) : null;
     this.runtimesDir = opts.runtimesDir ? path.resolve(opts.runtimesDir) : null;
     this.runnerExecutable = opts.runnerExecutable;
@@ -1113,6 +1285,12 @@ export class LlamaServerController {
       managed.unsubscribeExit?.();
       managed.unsubscribeExit = undefined;
 
+      if (managed.activityProxy) {
+        const proxy = managed.activityProxy;
+        managed.activityProxy = null;
+        await proxy.close().catch(() => undefined);
+      }
+
       if (!managed.proc && managed.spawnPromise) {
         try {
           managed.proc = await managed.spawnPromise;
@@ -1187,7 +1365,10 @@ export class LlamaServerController {
     }
 
     const { runtime, effectiveBackend } = this.resolveRunnableRuntime(hardware.gpuBackend);
-    const gpuLayers = resolveGpuLayers(effectiveBackend);
+    const gpuLayers = resolveGpuLayers(effectiveBackend, {
+      modelSizeBytes: model.sizeBytes,
+      freeRamMb: hardware.freeRamMb,
+    });
 
     const bootEpoch = ++this.epoch;
     this.clearIdleTimer();
@@ -1209,6 +1390,7 @@ export class LlamaServerController {
       epoch: bootEpoch,
       proc: null,
       spawnPromise: null,
+      activityProxy: null,
       killed: false,
       killPromise: null,
     };
@@ -1254,20 +1436,97 @@ export class LlamaServerController {
       };
 
       const spawnFn = this.customSpawnServer ?? defaultSpawnLlamaServer;
-      const spawnResult = spawnFn(spawnOpts);
-      let proc: LlamaServerProcess;
-      if (isPromiseLike(spawnResult)) {
-        managed.spawnPromise = spawnResult;
-        const spawnOutcome = await Promise.race([
-          spawnResult.then(
-            (resolved) => ({ kind: "spawned" as const, proc: resolved }),
-            (err: unknown) => ({ kind: "error" as const, err }),
-          ),
+      const maxAttempts = this.customSpawnServer === undefined ? MAX_PORT_BIND_ATTEMPTS : 1;
+      let proc!: LlamaServerProcess;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        managed.proc = null;
+        managed.spawnPromise = null;
+        managed.unsubscribeExit?.();
+        managed.unsubscribeExit = undefined;
+
+        const spawnResult = spawnFn(spawnOpts);
+        if (isPromiseLike(spawnResult)) {
+          managed.spawnPromise = spawnResult;
+          const spawnOutcome = await Promise.race([
+            spawnResult.then(
+              (resolved) => ({ kind: "spawned" as const, proc: resolved }),
+              (err: unknown) => ({ kind: "error" as const, err }),
+            ),
+            abortSignalPromise.then(() => ({ kind: "aborted" as const })),
+          ]);
+
+          if (
+            spawnOutcome.kind === "aborted" ||
+            bootRecord.aborted ||
+            request.cancelled ||
+            this.disposed ||
+            this.epoch !== bootEpoch
+          ) {
+            throw new LlamaServerLoadAbortedError("Local model load aborted");
+          }
+
+          if (spawnOutcome.kind === "error") {
+            if (attempt < maxAttempts && isAddressInUseError(spawnOutcome.err)) {
+              continue;
+            }
+            throw spawnOutcome.err;
+          }
+          proc = spawnOutcome.proc;
+          managed.proc = proc;
+        } else {
+          proc = spawnResult;
+          managed.proc = proc;
+        }
+
+        if (bootRecord.aborted || request.cancelled || this.disposed || this.epoch !== bootEpoch) {
+          throw new LlamaServerLoadAbortedError("Local model load aborted");
+        }
+
+        this.currentStatus = {
+          ...this.currentStatus,
+          port: proc.port > 0 ? proc.port : null,
+          pid: proc.pid > 0 ? proc.pid : null,
+        };
+
+        if (proc.onExit) {
+          const unsub = proc.onExit(() => {
+            if (
+              this.currentStatus.state === "ready" &&
+              this.epoch === bootEpoch &&
+              this.activeProcess === managed
+            ) {
+              this.epoch += 1;
+              this.clearIdleTimer();
+              managed.unsubscribeExit?.();
+              managed.unsubscribeExit = undefined;
+              const proxyToClose = managed.activityProxy;
+              managed.activityProxy = null;
+              if (proxyToClose) {
+                void proxyToClose.close().catch(() => undefined);
+              }
+              this.activeProcess = null;
+              this.currentStatus = makeUnloadedStatus();
+              this.emitStatusChange();
+            }
+          });
+          if (typeof unsub === "function") {
+            managed.unsubscribeExit = unsub;
+          }
+        }
+
+        const guardedReady = proc.ready.then(
+          () => ({ kind: "ready" as const }),
+          (err: unknown) => ({ kind: "error" as const, err }),
+        );
+
+        const outcome = await Promise.race([
+          guardedReady,
           abortSignalPromise.then(() => ({ kind: "aborted" as const })),
         ]);
 
         if (
-          spawnOutcome.kind === "aborted" ||
+          outcome.kind === "aborted" ||
           bootRecord.aborted ||
           request.cancelled ||
           this.disposed ||
@@ -1276,69 +1535,30 @@ export class LlamaServerController {
           throw new LlamaServerLoadAbortedError("Local model load aborted");
         }
 
-        if (spawnOutcome.kind === "error") {
-          throw spawnOutcome.err;
+        if (outcome.kind === "error") {
+          if (attempt < maxAttempts && isAddressInUseError(outcome.err)) {
+            await Promise.resolve(proc.kill()).catch(() => undefined);
+            continue;
+          }
+          throw outcome.err;
         }
-        proc = spawnOutcome.proc;
-        managed.proc = proc;
-      } else {
-        proc = spawnResult;
-        managed.proc = proc;
+
+        break;
       }
 
-      if (bootRecord.aborted || request.cancelled || this.disposed || this.epoch !== bootEpoch) {
-        throw new LlamaServerLoadAbortedError("Local model load aborted");
-      }
-
-      this.currentStatus = {
-        ...this.currentStatus,
-        port: proc.port > 0 ? proc.port : null,
-        pid: proc.pid > 0 ? proc.pid : null,
-      };
-
-      if (proc.onExit) {
-        const unsub = proc.onExit(() => {
-          if (
-            this.currentStatus.state === "ready" &&
-            this.epoch === bootEpoch &&
-            this.activeProcess === managed
-          ) {
-            this.epoch += 1;
-            this.clearIdleTimer();
-            managed.unsubscribeExit?.();
-            managed.unsubscribeExit = undefined;
-            this.activeProcess = null;
-            this.currentStatus = makeUnloadedStatus();
-            this.emitStatusChange();
+      let exposedPort = proc.port;
+      if (this.enableActivityProxy && proc.port > 0) {
+        const proxy = await startLlamaActivityProxy(proc.port, (tps) => {
+          if (this.epoch === bootEpoch && this.activeProcess === managed) {
+            this.touchActivity(tps);
           }
         });
-        if (typeof unsub === "function") {
-          managed.unsubscribeExit = unsub;
+        if (bootRecord.aborted || request.cancelled || this.disposed || this.epoch !== bootEpoch) {
+          await proxy.close().catch(() => undefined);
+          throw new LlamaServerLoadAbortedError("Local model load aborted");
         }
-      }
-
-      const guardedReady = proc.ready.then(
-        () => ({ kind: "ready" as const }),
-        (err: unknown) => ({ kind: "error" as const, err }),
-      );
-
-      const outcome = await Promise.race([
-        guardedReady,
-        abortSignalPromise.then(() => ({ kind: "aborted" as const })),
-      ]);
-
-      if (
-        outcome.kind === "aborted" ||
-        bootRecord.aborted ||
-        request.cancelled ||
-        this.disposed ||
-        this.epoch !== bootEpoch
-      ) {
-        throw new LlamaServerLoadAbortedError("Local model load aborted");
-      }
-
-      if (outcome.kind === "error") {
-        throw outcome.err;
+        managed.activityProxy = proxy;
+        exposedPort = proxy.port;
       }
 
       this.activeBoot = null;
@@ -1348,8 +1568,8 @@ export class LlamaServerController {
         state: "ready",
         modelId: model.id,
         modelName: model.name,
-        port: proc.port,
-        baseUrl: `http://${LOOPBACK_HOST}:${proc.port}`,
+        port: exposedPort,
+        baseUrl: `http://${LOOPBACK_HOST}:${exposedPort}`,
         pid: proc.pid,
         ctxSize,
         estimatedRamMb,

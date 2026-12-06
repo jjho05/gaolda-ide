@@ -14,8 +14,11 @@ export interface TrackedFileWriter {
 /**
  * Opens a tracked `fs.WriteStream` at `filePath` with persistent error/close tracking.
  */
-export function createTrackedFileWriter(filePath: string): TrackedFileWriter {
-  const stream = fs.createWriteStream(filePath, { flags: "w" });
+export function createTrackedFileWriter(
+  filePath: string,
+  options?: { flags?: "w" | "a" },
+): TrackedFileWriter {
+  const stream = fs.createWriteStream(filePath, { flags: options?.flags ?? "w" });
   let streamError: Error | null = null;
   let finished = false;
   let closed = false;

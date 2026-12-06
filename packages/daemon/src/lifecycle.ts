@@ -3,7 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DaemonDiscovery } from "@gaolda/contracts";
-import { isPidAlive, readValidDiscovery, removeDiscoveryFile } from "./auth.js";
+import {
+  isPidAlive,
+  readValidDiscovery,
+  releaseStartupLock,
+  removeDiscoveryFile,
+  tryAcquireStartupLock,
+} from "./auth.js";
 import {
   type DaemonServer,
   type DaemonServerOptions,
@@ -136,66 +142,106 @@ export async function ensureDaemonRunning(
   const task = (async () => {
     const timeoutMs = opts.timeoutMs ?? DEFAULT_ENSURE_TIMEOUT_MS;
     const pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-    const daemonArgs = buildDaemonCliArgs(resolvedRunDir, opts);
-    const { command, args } = resolveSpawnInvocation(daemonArgs, {
-      entrypointPath: opts.entrypointPath,
-    });
-
-    const state: {
-      spawnError: Error | null;
-      exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null;
-    } = {
-      spawnError: null,
-      exitedEarly: null,
-    };
-
-    const child = spawn(command, args, {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: process.env,
-    });
-
-    child.once("error", (err) => {
-      state.spawnError = err;
-    });
-    child.once("exit", (code, signal) => {
-      state.exitedEarly = { code, signal };
-    });
-    child.unref();
-
     const deadline = Date.now() + timeoutMs;
-    while (Date.now() <= deadline) {
-      const discovery = await readValidDiscovery(resolvedRunDir, opts.isPidAlive);
-      if (discovery) {
-        return discovery;
-      }
-      if (state.spawnError) {
-        throw new Error(`Failed to spawn gaolda-daemon: ${state.spawnError.message}`, {
-          cause: state.spawnError,
-        });
-      }
-      if (state.exitedEarly) {
-        const finalCheck = await readValidDiscovery(resolvedRunDir, opts.isPidAlive);
-        if (finalCheck) {
-          return finalCheck;
-        }
-        throw new Error(
-          `gaolda-daemon exited before publishing discovery (code=${state.exitedEarly.code ?? "null"}, signal=${state.exitedEarly.signal ?? "null"})`,
-        );
+
+    // Cross-process startup lock prevents CLI + Desktop from double-spawning daemons concurrently.
+    let acquiredLock = await tryAcquireStartupLock(resolvedRunDir, opts.isPidAlive);
+    while (!acquiredLock && Date.now() <= deadline) {
+      const discovered = await readValidDiscovery(resolvedRunDir, opts.isPidAlive);
+      if (discovered) {
+        return discovered;
       }
       await delay(pollIntervalMs);
+      acquiredLock = await tryAcquireStartupLock(resolvedRunDir, opts.isPidAlive);
+    }
+
+    // Re-check discovery right after acquiring the startup lock.
+    const postLockExisting = await readValidDiscovery(resolvedRunDir, opts.isPidAlive);
+    if (postLockExisting) {
+      if (acquiredLock) {
+        await releaseStartupLock(resolvedRunDir);
+      }
+      return postLockExisting;
     }
 
     try {
-      child.kill("SIGTERM");
-    } catch {
-      // ignore if child already exited
-    }
+      const daemonArgs = buildDaemonCliArgs(resolvedRunDir, opts);
+      const { command, args } = resolveSpawnInvocation(daemonArgs, {
+        entrypointPath: opts.entrypointPath,
+      });
 
-    throw new Error(
-      `Timed out waiting for gaolda-daemon discovery in "${resolvedRunDir}" after ${timeoutMs}ms`,
-    );
+      const state: {
+        spawnError: Error | null;
+        exitedEarly: { code: number | null; signal: NodeJS.Signals | null } | null;
+      } = {
+        spawnError: null,
+        exitedEarly: null,
+      };
+
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: process.env,
+      });
+
+      child.once("error", (err) => {
+        state.spawnError = err;
+      });
+      child.once("exit", (code, signal) => {
+        state.exitedEarly = { code, signal };
+      });
+      child.unref();
+
+      while (Date.now() <= deadline) {
+        const discovery = await readValidDiscovery(resolvedRunDir, opts.isPidAlive);
+        if (discovery) {
+          return discovery;
+        }
+        if (state.spawnError) {
+          throw new Error(`Failed to spawn gaolda-daemon: ${state.spawnError.message}`, {
+            cause: state.spawnError,
+          });
+        }
+        if (state.exitedEarly) {
+          const finalCheck = await readValidDiscovery(resolvedRunDir, opts.isPidAlive);
+          if (finalCheck) {
+            return finalCheck;
+          }
+          throw new Error(
+            `gaolda-daemon exited before publishing discovery (code=${state.exitedEarly.code ?? "null"}, signal=${state.exitedEarly.signal ?? "null"})`,
+          );
+        }
+        await delay(pollIntervalMs);
+      }
+
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore if child already exited
+      }
+      if (child.pid && child.pid > 0) {
+        const killWait = Date.now() + 500;
+        while (Date.now() < killWait && isPidAlive(child.pid)) {
+          await delay(25);
+        }
+        if (isPidAlive(child.pid)) {
+          try {
+            process.kill(child.pid, "SIGKILL");
+          } catch {
+            // already exited
+          }
+        }
+      }
+
+      throw new Error(
+        `Timed out waiting for gaolda-daemon discovery in "${resolvedRunDir}" after ${timeoutMs}ms`,
+      );
+    } finally {
+      if (acquiredLock) {
+        await releaseStartupLock(resolvedRunDir);
+      }
+    }
   })();
 
   inFlightEnsure.set(resolvedRunDir, task);
@@ -256,6 +302,18 @@ export async function stopDaemon(runDir?: string, opts: StopDaemonOptions = {}):
   const sigDeadline = Date.now() + 1000;
   while (Date.now() < sigDeadline && isPidAlive(discovery.pid)) {
     await delay(40);
+  }
+
+  if (isPidAlive(discovery.pid)) {
+    try {
+      process.kill(discovery.pid, "SIGKILL");
+    } catch {
+      // process may have exited right before SIGKILL
+    }
+    const hardDeadline = Date.now() + 500;
+    while (Date.now() < hardDeadline && isPidAlive(discovery.pid)) {
+      await delay(25);
+    }
   }
 
   await removeDiscoveryFile(resolvedRunDir, discovery.token);

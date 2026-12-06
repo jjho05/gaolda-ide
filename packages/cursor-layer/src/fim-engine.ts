@@ -23,13 +23,26 @@ export interface FimEngineOptions {
   cacheSize?: number;
 }
 
-function makeCacheKey(req: FimRequest, modelId: string): string {
+function makeCacheKey(req: FimRequest): string {
   const tailPrefix = req.prefix.slice(-512);
   const headSuffix = req.suffix.slice(0, 256);
   return crypto
     .createHash("sha256")
-    .update(`${modelId}|${req.language}|${tailPrefix}\0${headSuffix}`)
+    .update(`${req.language}|${tailPrefix}\0${headSuffix}`)
     .digest("hex");
+}
+
+/**
+ * Strips leading/trailing markdown code fences (e.g. ```ts\n...\n```) that chat-fallback
+ * models occasionally emit around inline completions.
+ */
+export function stripFimCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```[a-zA-Z0-9_+-]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/.exec(trimmed);
+  if (fenced && fenced[1] !== undefined) {
+    return fenced[1];
+  }
+  return raw;
 }
 
 function abortableWait(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -63,7 +76,10 @@ function abortableWait(ms: number, signal: AbortSignal): Promise<boolean> {
 export class FimEngine {
   private readonly opts: FimEngineOptions;
   private readonly inFlightByDoc = new Map<string, AbortController>();
-  private readonly cache = new Map<string, { completion: string; modelId: string }>();
+  private readonly cache = new Map<
+    string,
+    { completion: string; modelId: string; isRemote: boolean }
+  >();
   private readonly maxCache: number;
 
   constructor(opts: FimEngineOptions) {
@@ -106,6 +122,27 @@ export class FimEngine {
         });
       }
 
+      // Check LRU cache BEFORE invoking async route resolution (avoids Keychain/discovery I/O on cache hits)
+      const cacheKey = makeCacheKey(req);
+      const cached = this.cache.get(cacheKey);
+      if (cached) {
+        if (cached.isRemote && this.opts.isOfflineMode?.()) {
+          throw new Error("Offline Mode active: remote FIM autocomplete route is blocked.");
+        }
+        // Refresh LRU order
+        this.cache.delete(cacheKey);
+        this.cache.set(cacheKey, cached);
+        return FimResponseSchema.parse({
+          documentId: req.documentId,
+          completion: cached.completion,
+          cached: true,
+          aborted: false,
+          routeKind: "cache",
+          modelId: cached.modelId,
+          latencyMs: Math.max(0, Date.now() - startedAt),
+        });
+      }
+
       const route = await this.opts.resolveRoute();
       if (!route) {
         return FimResponseSchema.parse({
@@ -121,23 +158,6 @@ export class FimEngine {
 
       if (route.isRemote && this.opts.isOfflineMode?.()) {
         throw new Error("Offline Mode active: remote FIM autocomplete route is blocked.");
-      }
-
-      const cacheKey = makeCacheKey(req, route.modelId);
-      const cached = this.cache.get(cacheKey);
-      if (cached) {
-        // Refresh LRU order
-        this.cache.delete(cacheKey);
-        this.cache.set(cacheKey, cached);
-        return FimResponseSchema.parse({
-          documentId: req.documentId,
-          completion: cached.completion,
-          cached: true,
-          aborted: false,
-          routeKind: "cache",
-          modelId: cached.modelId,
-          latencyMs: Math.max(0, Date.now() - startedAt),
-        });
       }
 
       const fetchFn = this.opts.fetchImpl ?? fetch;
@@ -196,6 +216,8 @@ export class FimEngine {
         });
       }
 
+      completion = stripFimCodeFences(completion);
+
       if (controller.signal.aborted) {
         return FimResponseSchema.parse({
           documentId: req.documentId,
@@ -208,7 +230,11 @@ export class FimEngine {
         });
       }
 
-      this.cache.set(cacheKey, { completion, modelId: route.modelId });
+      this.cache.set(cacheKey, {
+        completion,
+        modelId: route.modelId,
+        isRemote: route.isRemote === true,
+      });
       if (this.cache.size > this.maxCache) {
         const oldest = this.cache.keys().next().value;
         if (oldest) this.cache.delete(oldest);

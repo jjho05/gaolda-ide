@@ -44,6 +44,29 @@ export interface AgentHostProcess {
   ) => (() => void) | undefined;
 }
 
+const CLOUD_PROVIDER_ENV_SCRUB_LIST = new Set<string>([
+  "OPENAI_API_KEY",
+  "OPENAI_BASE_URL",
+  "OPENAI_ORG_ID",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "OPENROUTER_API_KEY",
+  "AZURE_OPENAI_API_KEY",
+  "GROQ_API_KEY",
+  "MISTRAL_API_KEY",
+  "XAI_API_KEY",
+  "COHERE_API_KEY",
+  "TOGETHER_API_KEY",
+  "FIREWORKS_API_KEY",
+  "HF_TOKEN",
+  "HUGGING_FACE_HUB_TOKEN",
+]);
+
 export interface EnsureAgentHostOptions {
   locale?: Locale;
   theme?: ThemeId;
@@ -52,14 +75,20 @@ export interface EnsureAgentHostOptions {
   providerEnvSecrets?: Readonly<Record<string, string>>;
   providerEnv?: Readonly<Record<string, string>>;
   defaultAgentModel?: DshDefaultAgentModel | null;
+  maxOldSpaceMb?: number;
+  customSkillDirs?: readonly string[];
 }
 
 export interface ReconfigureAgentProvidersOptions {
+  locale?: Locale;
+  theme?: ThemeId;
   offlineMode?: boolean;
   providerRoutes?: readonly DshProviderRoute[];
   providerEnvSecrets?: Readonly<Record<string, string>>;
   providerEnv?: Readonly<Record<string, string>>;
   defaultAgentModel?: DshDefaultAgentModel | null;
+  maxOldSpaceMb?: number;
+  customSkillDirs?: readonly string[];
 }
 
 export interface AgentHostController {
@@ -83,6 +112,8 @@ export interface LazyAgentHostControllerOptions {
   theme?: ThemeId;
   locale?: Locale;
   offlineMode?: boolean;
+  maxOldSpaceMb?: number;
+  customSkillDirs?: readonly string[];
   providerRoutes?: readonly DshProviderRoute[];
   providerEnvSecrets?: Readonly<Record<string, string>>;
   providerEnv?: Readonly<Record<string, string>>;
@@ -135,8 +166,18 @@ export function buildDshChildProcessEnv(
       .filter((name): name is string => typeof name === "string" && POSIX_ENV_VAR_REGEX.test(name)),
   );
 
-  // Never leave stale or cloud GAOLDA_KEY_* secrets in DSH env offline or when routes are replaced.
-  if (opts.offlineMode || opts.providerRoutes !== undefined) {
+  // Never leave stale or cloud API secrets (either GAOLDA_KEY_* or OS-inherited OPENAI_API_KEY etc.)
+  // in DSH child env when offline or when provider routes are replaced.
+  if (opts.offlineMode) {
+    for (const key of Object.keys(env)) {
+      if (
+        (key.startsWith("GAOLDA_KEY_") && !activeApiKeyEnvs.has(key)) ||
+        CLOUD_PROVIDER_ENV_SCRUB_LIST.has(key)
+      ) {
+        delete env[key];
+      }
+    }
+  } else if (opts.providerRoutes !== undefined) {
     for (const key of Object.keys(env)) {
       if (key.startsWith("GAOLDA_KEY_") && !activeApiKeyEnvs.has(key)) {
         delete env[key];
@@ -190,6 +231,8 @@ function computeHostConfigFingerprint(opts: EnsureAgentHostOptions): string {
     locale: opts.locale ?? null,
     theme: opts.theme ?? null,
     offlineMode: opts.offlineMode ?? false,
+    maxOldSpaceMb: opts.maxOldSpaceMb ?? null,
+    customSkillDirs: opts.customSkillDirs ?? [],
     providerRoutes: opts.providerRoutes ?? [],
     defaultAgentModel: opts.defaultAgentModel ?? null,
     secrets: sortedSecrets,
@@ -352,6 +395,8 @@ function createDefaultSpawnHost(
   const defaultEnvSecrets = opts.providerEnvSecrets;
   const defaultEnv = opts.providerEnv;
   const defaultAgentModel = opts.defaultAgentModel;
+  const defaultMaxOldSpaceMb = opts.maxOldSpaceMb;
+  const defaultCustomSkillDirs = opts.customSkillDirs;
 
   return async (
     workspacePath: string,
@@ -378,6 +423,8 @@ function createDefaultSpawnHost(
         : (runOpts?.defaultAgentModel ?? defaultAgentModel);
     const effectiveSecrets = runOpts?.providerEnvSecrets ?? defaultEnvSecrets;
     const effectiveEnv = runOpts?.providerEnv ?? defaultEnv;
+    const effectiveMaxOldSpaceMb = runOpts?.maxOldSpaceMb ?? defaultMaxOldSpaceMb;
+    const effectiveCustomSkillDirs = runOpts?.customSkillDirs ?? defaultCustomSkillDirs;
 
     fs.mkdirSync(path.join(dshHomeDir, "skills"), { recursive: true });
     fs.mkdirSync(path.join(dshHomeDir, "agents-isolated", "skills"), { recursive: true });
@@ -389,12 +436,18 @@ function createDefaultSpawnHost(
       locale: effectiveLocale,
       ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
       ...(effectiveDefaultModel !== undefined ? { defaultAgentModel: effectiveDefaultModel } : {}),
+      ...(effectiveCustomSkillDirs !== undefined
+        ? { customSkillDirs: effectiveCustomSkillDirs }
+        : {}),
     });
 
     const port = await allocateEphemeralPort();
     const embedSecret = randomBytes(32).toString("hex");
     const safeCwd = fs.existsSync(workspacePath) ? workspacePath : packageRoot;
     const args = [
+      ...(effectiveMaxOldSpaceMb && effectiveMaxOldSpaceMb > 0
+        ? [`--max-old-space-size=${Math.trunc(effectiveMaxOldSpaceMb)}`]
+        : []),
       dshEntrypoint,
       "--profile",
       "web",
@@ -813,7 +866,11 @@ export class LazyAgentHostController implements AgentHostController {
   ): Promise<AgentHostStatus | null> {
     const nextDefaults: EnsureAgentHostOptions = {
       ...this.defaultOpts,
+      ...(config.locale !== undefined ? { locale: config.locale } : {}),
+      ...(config.theme !== undefined ? { theme: config.theme } : {}),
       ...(config.offlineMode !== undefined ? { offlineMode: config.offlineMode } : {}),
+      ...(config.maxOldSpaceMb !== undefined ? { maxOldSpaceMb: config.maxOldSpaceMb } : {}),
+      ...(config.customSkillDirs !== undefined ? { customSkillDirs: config.customSkillDirs } : {}),
       ...(config.providerRoutes !== undefined ? { providerRoutes: config.providerRoutes } : {}),
       ...(config.providerEnvSecrets !== undefined
         ? { providerEnvSecrets: config.providerEnvSecrets }
@@ -832,9 +889,21 @@ export class LazyAgentHostController implements AgentHostController {
     if (config.providerEnv !== undefined && config.providerEnvSecrets === undefined) {
       nextDefaults.providerEnvSecrets = undefined;
     }
-    this.defaultOpts = Object.fromEntries(
+    const compactedDefaults = Object.fromEntries(
       Object.entries(nextDefaults).filter(([, value]) => value !== undefined),
     ) as EnsureAgentHostOptions;
+    const nextFingerprint = computeHostConfigFingerprint(compactedDefaults);
+    this.defaultOpts = compactedDefaults;
+
+    // Avoid destructive DSH restarts when the effective patch/env fingerprint is unchanged
+    if (
+      this.state === "ready" &&
+      this.activeConfigFingerprint !== null &&
+      this.activeConfigFingerprint === nextFingerprint &&
+      this.pendingRetarget === null
+    ) {
+      return this.status();
+    }
     this.defaultConfigVersion++;
 
     const activeWorkspace =
@@ -1029,7 +1098,7 @@ export class LazyAgentHostController implements AgentHostController {
     this.activeConfigFingerprint = configFingerprint;
     this.activeDefaultConfigVersion = this.defaultConfigVersion;
 
-    const managed: ManagedProcess = {
+    let managed: ManagedProcess = {
       epoch: bootEpoch,
       proc: null,
       spawnPromise: null,
@@ -1071,80 +1140,103 @@ export class LazyAgentHostController implements AgentHostController {
 
     const bootPromise = (async (): Promise<AgentHostStatus> => {
       try {
-        const spawnResult =
-          opts !== undefined ? this.spawnHost(workspacePath, opts) : this.spawnHost(workspacePath);
-        let proc: AgentHostProcess;
-        if (isPromiseLike(spawnResult)) {
-          managed.spawnPromise = spawnResult;
-          proc = await spawnResult;
-          managed.proc = proc;
-        } else {
-          proc = spawnResult;
-          managed.proc = proc;
-        }
-
-        if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
-          await this.killManagedProcess(managed);
-          return makeHibernatedStatus();
-        }
-
-        this.currentPid = proc.pid > 0 ? proc.pid : null;
-
-        if (proc.onExit) {
-          const unsub = proc.onExit(() => {
-            if (
-              this.state === "ready" &&
-              this.epoch === bootEpoch &&
-              this.activeProcess === managed
-            ) {
-              this.epoch++;
-              managed.unsubscribeExit?.();
-              managed.unsubscribeExit = undefined;
-              this.activeProcess = null;
-              this.state = "hibernated";
-              this.currentUrl = null;
-              this.currentWorkspacePath = null;
-              this.currentPid = null;
-              this.activeConfigFingerprint = null;
-            }
-          });
-          if (typeof unsub === "function") {
-            managed.unsubscribeExit = unsub;
+        const maxAttempts = 3;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          if (attempt > 1) {
+            managed = {
+              epoch: bootEpoch,
+              proc: null,
+              spawnPromise: null,
+              killed: false,
+              killPromise: null,
+            };
+            this.activeProcess = managed;
           }
+
+          const spawnResult =
+            opts !== undefined
+              ? this.spawnHost(workspacePath, opts)
+              : this.spawnHost(workspacePath);
+          let proc: AgentHostProcess;
+          if (isPromiseLike(spawnResult)) {
+            managed.spawnPromise = spawnResult;
+            proc = await spawnResult;
+            managed.proc = proc;
+          } else {
+            proc = spawnResult;
+            managed.proc = proc;
+          }
+
+          if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
+            await this.killManagedProcess(managed);
+            return makeHibernatedStatus();
+          }
+
+          this.currentPid = proc.pid > 0 ? proc.pid : null;
+
+          if (proc.onExit) {
+            const currentManaged = managed;
+            const unsub = proc.onExit(() => {
+              if (
+                this.state === "ready" &&
+                this.epoch === bootEpoch &&
+                this.activeProcess === currentManaged
+              ) {
+                this.epoch++;
+                currentManaged.unsubscribeExit?.();
+                currentManaged.unsubscribeExit = undefined;
+                this.activeProcess = null;
+                this.state = "hibernated";
+                this.currentUrl = null;
+                this.currentWorkspacePath = null;
+                this.currentPid = null;
+                this.activeConfigFingerprint = null;
+              }
+            });
+            if (typeof unsub === "function") {
+              managed.unsubscribeExit = unsub;
+            }
+          }
+
+          const guardedReady = proc.ready.then(
+            (url) => ({ kind: "ready" as const, url }),
+            (err: unknown) => ({ kind: "error" as const, err }),
+          );
+
+          const outcome = await Promise.race([
+            guardedReady,
+            abortSignalPromise.then(() => ({ kind: "aborted" as const })),
+          ]);
+
+          if (
+            outcome.kind === "aborted" ||
+            bootRecord.aborted ||
+            this.epoch !== bootEpoch ||
+            this.intentSeq !== expectedIntent
+          ) {
+            await this.killManagedProcess(managed);
+            return makeHibernatedStatus();
+          }
+
+          if (outcome.kind === "error") {
+            const msg = outcome.err instanceof Error ? outcome.err.message : String(outcome.err);
+            await this.killManagedProcess(managed);
+            if (/EADDRINUSE|address already in use/i.test(msg) && attempt < maxAttempts) {
+              continue;
+            }
+            clearBootState();
+            throw outcome.err;
+          }
+
+          this.activeBoot = null;
+          this.state = "ready";
+          this.currentUrl = outcome.url || proc.url;
+          this.currentWorkspacePath = workspacePath;
+          this.currentPid = proc.pid > 0 ? proc.pid : null;
+          return this.status();
         }
-
-        const guardedReady = proc.ready.then(
-          (url) => ({ kind: "ready" as const, url }),
-          (err: unknown) => ({ kind: "error" as const, err }),
-        );
-
-        const outcome = await Promise.race([
-          guardedReady,
-          abortSignalPromise.then(() => ({ kind: "aborted" as const })),
-        ]);
-
-        if (
-          outcome.kind === "aborted" ||
-          bootRecord.aborted ||
-          this.epoch !== bootEpoch ||
-          this.intentSeq !== expectedIntent
-        ) {
-          await this.killManagedProcess(managed);
-          return makeHibernatedStatus();
-        }
-
-        if (outcome.kind === "error") {
-          clearBootState();
-          await this.killManagedProcess(managed);
-          throw outcome.err;
-        }
-
-        this.activeBoot = null;
-        this.state = "ready";
-        this.currentUrl = outcome.url || proc.url;
-        this.currentWorkspacePath = workspacePath;
-        this.currentPid = proc.pid > 0 ? proc.pid : null;
-        return this.status();
+        clearBootState();
+        throw new Error("Gaolda Agents host failed to start after port retries");
       } catch (err) {
         if (bootRecord.aborted || this.epoch !== bootEpoch || this.intentSeq !== expectedIntent) {
           await this.killManagedProcess(managed).catch(() => undefined);

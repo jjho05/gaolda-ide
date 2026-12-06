@@ -156,6 +156,7 @@ export interface Milestone3ContextOptions {
     worktreeId: string,
     worktreeBranch: string,
   ) => Promise<IdeHostStatus>;
+  onWorktreeRemoved?: (worktreePath: string) => Promise<void>;
   resolveFimRoute: () => Promise<FimRouteTarget | null>;
   resolveChatCompletionEndpoint: () => Promise<{
     baseUrl: string;
@@ -184,6 +185,7 @@ export interface Milestone3Context {
   }): Promise<WorktreeEntry>;
   getActivePromotedWorktree(): { id: string; branch: string; path: string } | null;
   clearPromotedWorktree(): void;
+  clearFimCache(): void;
   disposeOnStop(): Promise<void>;
 }
 
@@ -351,6 +353,10 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
       store?.setPromotedWorktree(null);
     },
 
+    clearFimCache(): void {
+      fimEngine.clearCache();
+    },
+
     registerHandlers(register): void {
       // --- Trust Grant ---
       register("trust.status", (params) => {
@@ -416,6 +422,7 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         const wt = requireStore().getWorktree(parsed.worktreeId);
         if (!wt) throw new Error(`Unknown worktreeId: ${parsed.worktreeId}`);
         const project = requireProject(wt.projectId);
+        await opts.onWorktreeRemoved?.(wt.path);
         const result = await mergeGitWorktree({
           repoPath: project.path,
           worktree: wt,
@@ -434,6 +441,7 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         const wt = requireStore().getWorktree(worktreeId);
         if (!wt) throw new Error(`Unknown worktreeId: ${worktreeId}`);
         const project = requireProject(wt.projectId);
+        await opts.onWorktreeRemoved?.(wt.path);
         await discardGitWorktree({ repoPath: project.path, worktree: wt });
         const updated = requireStore().updateWorktreeStatus(wt.id, "discarded");
         if (updated) {
@@ -448,8 +456,9 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         if (!wt || wt.status !== "active") {
           throw new Error(`Worktree "${worktreeId}" is not active`);
         }
-        requireStore().setPromotedWorktree(wt.id);
+        // Boot/retarget Theia FIRST so a failed boot never leaves stale `promoted_to_ide = 1` in SQLite.
         const ideStatus = await opts.promoteWorkspaceToIde(wt.path, wt.id, wt.branch);
+        requireStore().setPromotedWorktree(wt.id);
         const updated = requireStore().getWorktree(wt.id);
         if (updated) {
           opts.broadcastEvent({ method: "worktree.updated", params: updated });

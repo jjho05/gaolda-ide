@@ -3,6 +3,7 @@ import type {
   SpecGraphMode,
   SpecGraphSnapshot,
   SpecNodeStatus,
+  SpecReadNodeResult,
 } from "@gaolda/contracts";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
@@ -153,11 +154,34 @@ export function SpecGraphView({
   );
 
   useEffect(() => {
-    if (selectedNode) {
-      setEditTitle(selectedNode.title);
-      setEditBody(selectedNode.bodyPreview);
+    if (!selectedNode || !activeProject) {
+      return;
     }
-  }, [selectedNode]);
+    setEditTitle(selectedNode.title);
+    setEditBody(selectedNode.bodyPreview);
+    let cancelled = false;
+    void client
+      .call("specs.readNode", {
+        projectId: activeProject.id,
+        nodeId: selectedNode.id,
+      })
+      .then((res) => {
+        if (cancelled || !res || typeof res !== "object") return;
+        const full = res as SpecReadNodeResult;
+        if (typeof full.body === "string") {
+          setEditBody(full.body);
+        }
+        if (full.node && typeof full.node.title === "string") {
+          setEditTitle(full.node.title);
+        }
+      })
+      .catch(() => {
+        // Keep preview fallback if older daemon/mock does not implement specs.readNode
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProject, client, selectedNode]);
 
   async function handleSeedStarterPlan(): Promise<void> {
     if (!activeProject) return;
@@ -205,7 +229,7 @@ export function SpecGraphView({
     try {
       const updated = (await client.call("specs.updateNode", {
         projectId: activeProject.id,
-        id: selectedNode.id,
+        nodeId: selectedNode.id,
         title: editTitle.trim() || selectedNode.title,
         body: editBody,
       })) as SpecGraphSnapshot;

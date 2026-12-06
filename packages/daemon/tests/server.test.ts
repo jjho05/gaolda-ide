@@ -956,7 +956,10 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
 
     const ensuredByProject = await callDaemonRpc(info, "ide.ensure", { projectId: project.id });
     expect(ensuredByProject.status).toBe(200);
-    expect(ensureRunning).toHaveBeenCalledWith(project.path, { locale: "es" });
+    expect(ensureRunning).toHaveBeenCalledWith(
+      project.path,
+      expect.objectContaining({ locale: "es", offlineMode: false }),
+    );
     expect(ensuredByProject.body.result).toEqual({
       state: "ready",
       url: "http://127.0.0.1:49888",
@@ -996,7 +999,10 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
 
     // 5. ide.ensure with direct workspacePath works, and server.stop() hibernates IDE
     await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/direct-ws" });
-    expect(ensureRunning).toHaveBeenCalledWith("/tmp/direct-ws", { locale: "es" });
+    expect(ensureRunning).toHaveBeenCalledWith(
+      "/tmp/direct-ws",
+      expect.objectContaining({ locale: "es", offlineMode: false }),
+    );
 
     await srv.stop();
     activeServer = null;
@@ -1070,7 +1076,10 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
       });
       expect(ensureWin.status).toBe(200);
       expect(ensureWin.body.error).toBeUndefined();
-      expect(ensureRunning).toHaveBeenLastCalledWith("C:/Users/José/Mi Proyecto", { locale: "es" });
+      expect(ensureRunning).toHaveBeenLastCalledWith(
+        "C:/Users/José/Mi Proyecto",
+        expect.objectContaining({ locale: "es", offlineMode: false }),
+      );
 
       const posixReg = await callDaemonRpc<{ id: string; path: string }>(
         info,
@@ -1084,7 +1093,10 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
         workspacePath: "/tmp/repo-norm/",
       });
       expect(ensurePosixTrailing.body.error).toBeUndefined();
-      expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/repo-norm", { locale: "es" });
+      expect(ensureRunning).toHaveBeenLastCalledWith(
+        "/tmp/repo-norm",
+        expect.objectContaining({ locale: "es", offlineMode: false }),
+      );
 
       const conflict = await callDaemonRpc(info, "ide.ensure", {
         projectId: posixProject.id,
@@ -1096,7 +1108,10 @@ describe("daemon IDE host RPC wiring (Task 6)", () => {
         workspacePath: "/tmp/direct-norm/",
       });
       expect(directTrailing.body.error).toBeUndefined();
-      expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/direct-norm", { locale: "es" });
+      expect(ensureRunning).toHaveBeenLastCalledWith(
+        "/tmp/direct-norm",
+        expect.objectContaining({ locale: "es", offlineMode: false }),
+      );
 
       await callDaemonRpc(info, "ide.hibernate", {});
 
@@ -1548,7 +1563,10 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
     const info = await srv.start();
 
     await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/ws-default-locale" });
-    expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/ws-default-locale", { locale: "es" });
+    expect(ensureRunning).toHaveBeenLastCalledWith(
+      "/tmp/ws-default-locale",
+      expect.objectContaining({ locale: "es", offlineMode: false }),
+    );
     const syncedSettings = JSON.parse(fs.readFileSync(theiaSettingsPath, "utf8")) as Record<
       string,
       unknown
@@ -1559,6 +1577,9 @@ describe("daemon UI settings RPC & IDE locale forwarding (Paso 0.1)", () => {
 
     await callDaemonRpc(info, "settings.set", { locale: "en" });
     await callDaemonRpc(info, "ide.ensure", { workspacePath: "/tmp/ws-en-locale" });
-    expect(ensureRunning).toHaveBeenLastCalledWith("/tmp/ws-en-locale", { locale: "en" });
+    expect(ensureRunning).toHaveBeenLastCalledWith(
+      "/tmp/ws-en-locale",
+      expect.objectContaining({ locale: "en", offlineMode: false }),
+    );
   });
 });

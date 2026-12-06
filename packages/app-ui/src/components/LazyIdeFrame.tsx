@@ -267,11 +267,18 @@ export function LazyIdeFrame({
   const normalizedIdeWorkspace =
     ideStatus.workspacePath !== null ? normalizeComparablePath(ideStatus.workspacePath) : null;
 
+  const isPromotedWorktreeOfActive =
+    Boolean(ideStatus.activeWorktreeId) &&
+    normalizedActivePath !== null &&
+    normalizedIdeWorkspace !== null &&
+    (normalizedIdeWorkspace === normalizedActivePath ||
+      normalizedIdeWorkspace.startsWith(`${normalizedActivePath}/`));
+
   const workspaceMatchesActive =
     activeProject !== null &&
     (normalizedIdeWorkspace === null
       ? ensuredProjectId === activeProject.id
-      : normalizedIdeWorkspace === normalizedActivePath);
+      : normalizedIdeWorkspace === normalizedActivePath || isPromotedWorktreeOfActive);
 
   const isReadyForActiveProject =
     !hibernatedManually &&
@@ -328,7 +335,7 @@ export function LazyIdeFrame({
       ideStatus.state === "ready" &&
       ideStatus.url !== null &&
       normalizedIdeWorkspace !== null &&
-      normalizedIdeWorkspace === normalizedActivePath;
+      (normalizedIdeWorkspace === normalizedActivePath || isPromotedWorktreeOfActive);
 
     const alreadyRequestedThisProject = lastRequestedProjectIdRef.current === activeProject.id;
 
@@ -343,6 +350,7 @@ export function LazyIdeFrame({
     hibernating,
     ideStatus.state,
     ideStatus.url,
+    isPromotedWorktreeOfActive,
     normalizedActivePath,
     normalizedIdeWorkspace,
     startEnsure,
