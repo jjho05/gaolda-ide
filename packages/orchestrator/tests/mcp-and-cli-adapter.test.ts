@@ -7,6 +7,7 @@ import {
   ExternalCliSupervisor,
   RepositoryUntrustedError,
   buildMcpServerConfig,
+  callMcpServerTool,
   discoverAvailableClis,
   evaluateTrustGrant,
   importExternalMcpConfigs,
@@ -132,19 +133,128 @@ rl.on("line", (line) => {
     });
     expect(tools).toEqual([{ name: "read_schema", description: "Reads DB schema" }]);
   });
+
+  it("Sprint 3: enforces MCP notifications/initialized handshake, executes tools/call, and supports SSE endpoint discovery", async () => {
+    const repo = makeTempDir("gaolda-mcp-s3-");
+    const strictMcp = path.join(repo, "strict-mcp.mjs");
+    fs.writeFileSync(
+      strictMcp,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+let initializedNotified = false;
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2024-11-05" } }) + "\\n");
+  } else if (req.method === "notifications/initialized") {
+    initializedNotified = true;
+  } else if (req.method === "tools/call") {
+    if (!initializedNotified) {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, error: { code: -32002, message: "Missing notifications/initialized" } }) + "\\n");
+      return;
+    }
+    const text = "echo:" + String(req.params?.arguments?.msg ?? "");
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { content: [{ type: "text", text }], isError: false } }) + "\\n");
+  }
+});
+`,
+      "utf8",
+    );
+
+    const server = buildMcpServerConfig({
+      projectId: "proj-1",
+      name: "strict-stdio",
+      transport: "stdio",
+      command: process.execPath,
+      args: [strictMcp],
+      envKeys: [],
+      enabled: true,
+      source: "repo",
+    });
+
+    const grant = evaluateTrustGrant("proj-1", repo, null);
+    const callRes = await callMcpServerTool({
+      server,
+      toolName: "echo_msg",
+      arguments: { msg: "hola-gaolda" },
+      repoPath: repo,
+      storedTrustApproval: {
+        approvedHash: grant.currentHash,
+        approvedAt: "2026-12-06T12:00:00.000Z",
+      },
+    });
+    expect(callRes.isError).toBe(false);
+    expect(callRes.content).toEqual([{ type: "text", text: "echo:hola-gaolda" }]);
+
+    // SSE transport endpoint discovery + POST tools/list
+    const sseServer = buildMcpServerConfig({
+      projectId: null,
+      name: "local-sse",
+      transport: "sse",
+      url: "http://127.0.0.1:9911/sse",
+      enabled: true,
+      source: "gaolda",
+    });
+
+    const calls: string[] = [];
+    const mockFetch = async (input: string | URL, init?: RequestInit): Promise<Response> => {
+      const target = String(input);
+      calls.push(`${init?.method ?? "GET"} ${target}`);
+      if ((init?.method ?? "GET") === "GET") {
+        return new Response("event: endpoint\ndata: /messages?sessionId=abc\n\n", {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          result: { tools: [{ name: "sse_ping", description: "Ping via SSE" }] },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const sseTools = await listMcpServerTools({
+      server: sseServer,
+      repoPath: null,
+      storedTrustApproval: null,
+      offlineMode: true,
+      fetchImpl: mockFetch as typeof fetch,
+    });
+    expect(sseTools).toEqual([{ name: "sse_ping", description: "Ping via SSE" }]);
+    expect(calls[0]).toBe("GET http://127.0.0.1:9911/sse");
+    expect(calls[1]).toBe("POST http://127.0.0.1:9911/messages?sessionId=abc");
+  });
 });
 
-describe("Declarative 2-Layer Adapter for All 5 CLIs & .gaolda/bus/ (Review Focus #5)", () => {
-  it("exposes all 5 builtin CLIs, loads trusted .gaolda/harnesses/*.json overrides, and parses structured NDJSON safely", () => {
+describe("Declarative 2-Layer Adapter for Built-In CLIs & .gaolda/bus/ (Review Focus #5)", () => {
+  it("exposes all 7 builtin CLIs (including agy & shell), loads user/trusted repo harnesses, and parses structured NDJSON safely", () => {
     expect(BUILTIN_CLI_PROFILES.map((p) => p.kind)).toEqual([
       "claude",
       "opencode",
       "codex",
       "pi",
       "gemini",
+      "agy",
+      "shell",
     ]);
 
     const repo = makeTempDir("gaolda-cli-profiles-");
+    const userHarnessesDir = makeTempDir("gaolda-user-harnesses-");
+    fs.writeFileSync(
+      path.join(userHarnessesDir, "global-tool.json"),
+      JSON.stringify({
+        id: "my-global-cli",
+        kind: "custom",
+        displayName: "My Global CLI",
+        command: process.execPath,
+        structuredArgs: ["-e", ""],
+      }),
+    );
+
     const harnessDir = path.join(repo, ".gaolda", "harnesses");
     fs.mkdirSync(harnessDir, { recursive: true });
     fs.writeFileSync(
@@ -158,12 +268,21 @@ describe("Declarative 2-Layer Adapter for All 5 CLIs & .gaolda/bus/ (Review Focu
       }),
     );
 
-    // Untrusted repo ignores custom harness
-    const untrusted = discoverAvailableClis({ repoPath: repo, repoTrusted: false });
+    // Untrusted repo ignores custom repo harness, but loads user global harnesses
+    const untrusted = discoverAvailableClis({
+      repoPath: repo,
+      repoTrusted: false,
+      userHarnessesDir,
+    });
     expect(untrusted.some((c) => c.id === "my-custom-cli")).toBe(false);
+    expect(untrusted.find((c) => c.id === "my-global-cli")?.source).toBe("user");
 
     // Trusted repo loads custom harness and resolves process.execPath as installed
-    const trusted = discoverAvailableClis({ repoPath: repo, repoTrusted: true });
+    const trusted = discoverAvailableClis({
+      repoPath: repo,
+      repoTrusted: true,
+      userHarnessesDir,
+    });
     const custom = trusted.find((c) => c.id === "my-custom-cli");
     expect(custom?.installed).toBe(true);
     expect(custom?.source).toBe("repo");
@@ -282,5 +401,79 @@ console.log(JSON.stringify({ type: "tool_result", tool_name: "grep", output: "3 
     const bus = listBusMessages(repo);
     expect(bus).toHaveLength(1);
     expect(bus[0]?.topic).toBe("tests.passed");
+  });
+
+  it("Sprint 3: allocates real POSIX kernel TTY in PTY mode, propagates busDir + envAllowlist, and resizes via TIOCSWINSZ", async () => {
+    const repoRoot = makeTempDir("gaolda-pty-repo-");
+    const worktreeCwd = makeTempDir("gaolda-pty-wt-");
+    const sharedBusDir = path.join(repoRoot, ".gaolda", "bus");
+
+    const probeCli = path.join(worktreeCwd, "probe-pty.mjs");
+    fs.writeFileSync(
+      probeCli,
+      `
+import tty from "node:tty";
+console.log("IS_TTY=" + tty.isatty(0) + ";BUS=" + process.env.GAOLDA_BUS_DIR + ";ALLOWED=" + Boolean(process.env.OPENAI_API_KEY) + ";BLOCKED=" + Boolean(process.env.ANTHROPIC_API_KEY));
+process.stdout.on("resize", () => {
+  console.log("RESIZED=" + process.stdout.columns + "x" + process.stdout.rows);
+});
+setInterval(() => {}, 1000);
+`,
+      "utf8",
+    );
+
+    const sup = new ExternalCliSupervisor();
+    supervisors.push(sup);
+
+    const sess = sup.startSession({
+      projectId: "proj-1",
+      cwd: worktreeCwd,
+      busDir: sharedBusDir,
+      mode: "pty",
+      offlineMode: false,
+      extraEnv: {
+        OPENAI_API_KEY: "sk-allowed-key",
+        ANTHROPIC_API_KEY: "sk-disallowed-for-profile",
+      },
+      resolvedExecutable: process.execPath,
+      profile: {
+        id: "codex",
+        kind: "codex",
+        displayName: "Codex CLI",
+        command: process.execPath,
+        structuredArgs: [],
+        promptArgFlag: null,
+        resumeArgFlag: null,
+        ptyArgs: [probeCli],
+        protocol: "pty",
+        envAllowlist: ["OPENAI_API_KEY"],
+      },
+      cols: 90,
+      rows: 28,
+    });
+
+    const deadline = Date.now() + 5_000;
+    while (!sup.getLogs(sess.id).rawLog.includes("IS_TTY=") && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
+    const initialLog = sup.getLogs(sess.id).rawLog;
+    expect(initialLog).toContain(`BUS=${sharedBusDir}`);
+    expect(initialLog).toContain("ALLOWED=true");
+    expect(initialLog).toContain("BLOCKED=false");
+    if (process.platform !== "win32") {
+      expect(initialLog).toContain("IS_TTY=true");
+      expect(sup.resize(sess.id, 132, 42)).toBe(true);
+      const resizeDeadline = Date.now() + 3_000;
+      while (
+        !sup.getLogs(sess.id).rawLog.includes("RESIZED=132x42") &&
+        Date.now() < resizeDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      expect(sup.getLogs(sess.id).rawLog).toContain("RESIZED=132x42");
+    }
+
+    await sup.stopSession(sess.id);
   });
 });

@@ -1,7 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import type { Writable } from "node:stream";
 import {
   type BusMessage,
   BusMessageSchema,
@@ -22,9 +24,81 @@ const STOP_GRACE_MS = 600;
 const MAX_RAW_LOG_CHARS = 256 * 1024;
 const MAX_TURN_CARDS = 400;
 
+const DEFAULT_SHELL_COMMAND =
+  process.platform === "win32" ? process.env.COMSPEC || "pwsh" : process.env.SHELL || "/bin/zsh";
+
+const PYTHON_POSIX_PTY_BRIDGE = `
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios
+cols, rows = int(sys.argv[1]), int(sys.argv[2])
+cmd = sys.argv[3:]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True, start_new_session=True)
+os.close(slave)
+def _fwd(signum, frame):
+    try: os.killpg(proc.pid, signum)
+    except OSError: pass
+signal.signal(signal.SIGTERM, _fwd)
+signal.signal(signal.SIGINT, _fwd)
+ctrl_fd = 3
+try: os.fstat(ctrl_fd)
+except OSError: ctrl_fd = -1
+fds = [master, 0] + ([ctrl_fd] if ctrl_fd >= 0 else [])
+ctrl_buf = b""
+while True:
+    if proc.poll() is not None:
+        try:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if r:
+                chunk = os.read(master, 8192)
+                if chunk:
+                    os.write(1, chunk)
+                    continue
+        except OSError: pass
+        break
+    try: r, _, _ = select.select(fds, [], [], 0.1)
+    except InterruptedError: continue
+    except OSError: break
+    if master in r:
+        try:
+            chunk = os.read(master, 8192)
+            if not chunk: break
+            os.write(1, chunk)
+        except OSError: break
+    if 0 in r:
+        try:
+            data = os.read(0, 4096)
+            if not data:
+                if 0 in fds: fds.remove(0)
+            else:
+                os.write(master, data)
+        except OSError:
+            if 0 in fds: fds.remove(0)
+    if ctrl_fd >= 0 and ctrl_fd in r:
+        try:
+            cdata = os.read(ctrl_fd, 256)
+            if not cdata:
+                if ctrl_fd in fds: fds.remove(ctrl_fd)
+            else:
+                ctrl_buf += cdata
+                while b"\\n" in ctrl_buf:
+                    line, ctrl_buf = ctrl_buf.split(b"\\n", 1)
+                    parts = line.decode("utf-8", "ignore").strip().split()
+                    if len(parts) == 3 and parts[0] == "R":
+                        nc, nr = int(parts[1]), int(parts[2])
+                        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", nr, nc, 0, 0))
+                        try: os.killpg(proc.pid, signal.SIGWINCH)
+                        except OSError: pass
+        except OSError:
+            if ctrl_fd in fds: fds.remove(ctrl_fd)
+try: os.close(master)
+except OSError: pass
+sys.exit(proc.wait() if proc.poll() is None else proc.returncode)
+`.trim();
+
 /**
- * Built-in declarative 2-layer profiles for all 5 external CLIs:
- * Claude Code, OpenCode, Codex CLI, Pi, and Gemini CLI.
+ * Built-in declarative 2-layer profiles for all external CLIs + interactive shell:
+ * Claude Code, OpenCode, Codex CLI, Pi, Gemini CLI, Antigravity CLI (`agy`), and Interactive Shell.
  */
 export const BUILTIN_CLI_PROFILES: readonly CliHarnessProfile[] = [
   {
@@ -49,7 +123,13 @@ export const BUILTIN_CLI_PROFILES: readonly CliHarnessProfile[] = [
     resumeArgFlag: "--session",
     ptyArgs: [],
     protocol: "ndjson",
-    envAllowlist: ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"],
+    envAllowlist: [
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "OPENROUTER_API_KEY",
+      "GEMINI_API_KEY",
+      "DEEPSEEK_API_KEY",
+    ],
   },
   {
     id: "codex",
@@ -86,6 +166,30 @@ export const BUILTIN_CLI_PROFILES: readonly CliHarnessProfile[] = [
     ptyArgs: [],
     protocol: "ndjson",
     envAllowlist: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  },
+  {
+    id: "agy",
+    kind: "agy",
+    displayName: "Antigravity CLI",
+    command: "agy",
+    structuredArgs: [],
+    promptArgFlag: null,
+    resumeArgFlag: null,
+    ptyArgs: [],
+    protocol: "pty",
+    envAllowlist: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  },
+  {
+    id: "shell",
+    kind: "shell",
+    displayName: "Terminal",
+    command: DEFAULT_SHELL_COMMAND,
+    structuredArgs: [],
+    promptArgFlag: null,
+    resumeArgFlag: null,
+    ptyArgs: [],
+    protocol: "pty",
+    envAllowlist: [],
   },
 ];
 
@@ -132,55 +236,68 @@ export function resolveExecutableOnPath(
 }
 
 /**
- * Loads built-in profiles merged with optional repo-level `.gaolda/harnesses/*.json` overrides.
+ * Loads built-in profiles merged with optional user global (`~/.gaolda/harnesses/*.json`)
+ * and trusted repo-level (`.gaolda/harnesses/*.json`) overrides.
  */
 export function loadCliProfiles(opts: {
   repoPath?: string | null;
   repoTrusted?: boolean;
-}): Array<{ profile: CliHarnessProfile; source: "builtin" | "repo" }> {
-  const byId = new Map<string, { profile: CliHarnessProfile; source: "builtin" | "repo" }>();
+  userHarnessesDir?: string;
+}): Array<{ profile: CliHarnessProfile; source: "builtin" | "repo" | "user" }> {
+  const byId = new Map<
+    string,
+    { profile: CliHarnessProfile; source: "builtin" | "repo" | "user" }
+  >();
   for (const builtin of BUILTIN_CLI_PROFILES) {
     byId.set(builtin.id, { profile: builtin, source: "builtin" });
   }
 
-  // Only load custom repo harnesses when the repository is explicitly trusted
-  if (opts.repoPath && opts.repoTrusted) {
-    const harnessDir = path.join(path.resolve(opts.repoPath), ".gaolda", "harnesses");
-    if (fs.existsSync(harnessDir)) {
-      let entries: fs.Dirent[] = [];
+  const readHarnessDir = (dir: string, source: "user" | "repo") => {
+    if (!fs.existsSync(dir)) return;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
       try {
-        entries = fs.readdirSync(harnessDir, { withFileTypes: true });
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, entry.name), "utf8"));
+        const parsed = CliHarnessProfileSchema.parse(raw);
+        byId.set(parsed.id, { profile: parsed, source });
       } catch {
-        entries = [];
-      }
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-        try {
-          const raw = JSON.parse(fs.readFileSync(path.join(harnessDir, entry.name), "utf8"));
-          const parsed = CliHarnessProfileSchema.parse(raw);
-          byId.set(parsed.id, { profile: parsed, source: "repo" });
-        } catch {
-          // Ignore invalid custom profile files
-        }
+        // Ignore invalid custom profile files
       }
     }
+  };
+
+  // Load user global harnesses (~/.gaolda/harnesses/*.json)
+  const userDir = opts.userHarnessesDir ?? path.join(os.homedir(), ".gaolda", "harnesses");
+  readHarnessDir(userDir, "user");
+
+  // Only load custom repo harnesses when the repository is explicitly trusted
+  if (opts.repoPath && opts.repoTrusted) {
+    readHarnessDir(path.join(path.resolve(opts.repoPath), ".gaolda", "harnesses"), "repo");
   }
 
   return Array.from(byId.values());
 }
 
 /**
- * Auto-detects availability of all 5 CLIs (and trusted custom repo harnesses) on `$PATH`.
+ * Auto-detects availability of all built-in CLIs (plus user global & trusted repo harnesses) on `$PATH`.
  */
 export function discoverAvailableClis(opts: {
   repoPath?: string | null;
   repoTrusted?: boolean;
+  userHarnessesDir?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
 }): CliAvailability[] {
   const profiles = loadCliProfiles({
     repoPath: opts.repoPath,
     repoTrusted: opts.repoTrusted,
+    ...(opts.userHarnessesDir !== undefined ? { userHarnessesDir: opts.userHarnessesDir } : {}),
   });
 
   return profiles.map(({ profile, source }) => {
@@ -488,6 +605,8 @@ export interface StartCliSessionOptions {
   projectId: string;
   worktreeId?: string | null;
   cwd: string;
+  /** Shared coordination bus directory (always `<repoRoot>/.gaolda/bus`, even inside a worktree). */
+  busDir?: string;
   profile: CliHarnessProfile;
   mode: CliSessionMode;
   prompt?: string;
@@ -495,11 +614,14 @@ export interface StartCliSessionOptions {
   offlineMode?: boolean;
   extraEnv?: Record<string, string>;
   resolvedExecutable?: string;
+  cols?: number;
+  rows?: number;
 }
 
 interface LiveSessionRecord {
   session: CliSession;
   child: ChildProcess;
+  ptyCtrlStream: Writable | null;
   exitedRef: { exited: boolean };
   turns: CliTurnCard[];
   rawLog: string;
@@ -507,14 +629,27 @@ interface LiveSessionRecord {
   rows: number;
 }
 
-const CLOUD_KEY_ENV_NAMES = [
+const CLOUD_KEY_ENV_NAMES = new Set([
   "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
   "OPENAI_API_KEY",
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
   "OPENROUTER_API_KEY",
   "DEEPSEEK_API_KEY",
-];
+  "AZURE_OPENAI_API_KEY",
+  "GROQ_API_KEY",
+  "MISTRAL_API_KEY",
+  "XAI_API_KEY",
+  "HF_TOKEN",
+  "HUGGING_FACE_HUB_TOKEN",
+]);
+
+function resolvePython3ForPty(): string | null {
+  if (process.platform === "win32") return null;
+  return resolveExecutableOnPath("python3");
+}
 
 /**
  * Supervises active Layer-1 (structured JSON-stream Turn Cards) and Layer-2 (interactive PTY/pipe)
@@ -553,25 +688,67 @@ export class ExternalCliSupervisor {
       }
     }
 
-    const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(opts.extraEnv ?? {}) };
-    if (opts.offlineMode) {
-      for (const k of CLOUD_KEY_ENV_NAMES) {
-        delete childEnv[k];
+    const allowlist = new Set(opts.profile.envAllowlist ?? []);
+    const mergedRawEnv: NodeJS.ProcessEnv = { ...process.env, ...(opts.extraEnv ?? {}) };
+    const childEnv: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(mergedRawEnv)) {
+      if (v === undefined) continue;
+      if (CLOUD_KEY_ENV_NAMES.has(k)) {
+        if (opts.offlineMode) continue;
+        if (allowlist.size > 0 && !allowlist.has(k)) continue;
       }
+      childEnv[k] = v;
+    }
+    if (opts.offlineMode) {
       childEnv.GAOLDA_OFFLINE_MODE = "1";
     }
-    childEnv.GAOLDA_BUS_DIR = path.join(cwd, ".gaolda", "bus");
+    childEnv.GAOLDA_BUS_DIR = opts.busDir
+      ? path.resolve(opts.busDir)
+      : path.join(cwd, ".gaolda", "bus");
+    childEnv.TERM = childEnv.TERM || "xterm-256color";
+    childEnv.COLORTERM = childEnv.COLORTERM || "truecolor";
 
+    const initialCols = Math.max(20, Math.min(400, Math.floor(opts.cols ?? 120)));
+    const initialRows = Math.max(5, Math.min(200, Math.floor(opts.rows ?? 32)));
     const executable = opts.resolvedExecutable ?? opts.profile.command;
     const isWindows = process.platform === "win32";
-    const child = spawn(executable, args, {
-      cwd,
-      shell: false,
-      detached: !isWindows,
-      windowsHide: true,
-      env: childEnv,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const pythonPty = opts.mode === "pty" ? resolvePython3ForPty() : null;
+
+    let child: ChildProcess;
+    let ptyCtrlStream: Writable | null = null;
+    if (opts.mode === "pty" && pythonPty) {
+      child = spawn(
+        pythonPty,
+        [
+          "-u",
+          "-c",
+          PYTHON_POSIX_PTY_BRIDGE,
+          String(initialCols),
+          String(initialRows),
+          executable,
+          ...args,
+        ],
+        {
+          cwd,
+          shell: false,
+          detached: true,
+          windowsHide: true,
+          env: childEnv,
+          stdio: ["pipe", "pipe", "pipe", "pipe"],
+        },
+      );
+      const ctrl = child.stdio[3];
+      ptyCtrlStream = ctrl && "write" in ctrl ? (ctrl as Writable) : null;
+    } else {
+      child = spawn(executable, args, {
+        cwd,
+        shell: false,
+        detached: !isWindows,
+        windowsHide: true,
+        env: childEnv,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    }
 
     const session: CliSession = CliSessionSchema.parse({
       id,
@@ -592,11 +769,12 @@ export class ExternalCliSupervisor {
     const record: LiveSessionRecord = {
       session,
       child,
+      ptyCtrlStream,
       exitedRef: { exited: false },
       turns: [],
       rawLog: "",
-      cols: 120,
-      rows: 32,
+      cols: initialCols,
+      rows: initialRows,
     };
 
     if (opts.prompt) {
@@ -715,6 +893,13 @@ export class ExternalCliSupervisor {
     if (!rec) return false;
     rec.cols = Math.max(20, Math.min(400, Math.floor(cols)));
     rec.rows = Math.max(5, Math.min(200, Math.floor(rows)));
+    if (rec.ptyCtrlStream && !rec.exitedRef.exited && rec.ptyCtrlStream.writable) {
+      try {
+        rec.ptyCtrlStream.write(`R ${rec.cols} ${rec.rows}\n`);
+      } catch {
+        // Ignore broken pipe on racing exit
+      }
+    }
     return true;
   }
 

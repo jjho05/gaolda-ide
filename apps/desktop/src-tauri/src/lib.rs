@@ -1,4 +1,6 @@
 pub mod commands;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod pty;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -255,6 +257,12 @@ pub fn run() {
             commands::get_daemon_connection,
             commands::pick_folder_dialog,
             commands::pick_file_dialog,
+            pty::pty_spawn,
+            pty::pty_write,
+            pty::pty_resize,
+            pty::pty_buffer,
+            pty::pty_list,
+            pty::pty_kill,
         ])
         .build(tauri::generate_context!())
     {
@@ -296,6 +304,8 @@ pub fn run() {
             is_quitting.store(true, Ordering::SeqCst);
         }
         RunEvent::Exit => {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            pty::shutdown_all_ptys();
             commands::shutdown_daemon_if_running();
         }
         _ => {}

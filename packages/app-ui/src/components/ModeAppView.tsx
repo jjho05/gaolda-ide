@@ -1,4 +1,4 @@
-import type { DockTabId } from "@gaolda/contracts";
+import type { DockTabId, ThemeId } from "@gaolda/contracts";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type {
@@ -8,12 +8,15 @@ import type {
   Project,
 } from "../services/daemonClient.js";
 import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
+import { MultiTerminalDeck } from "./MultiTerminalDeck.js";
 import { SpecGraphView } from "./SpecGraphView.js";
 import { WorktreeFleetPanel } from "./WorktreeFleetPanel.js";
 
 export interface ModeAppViewProps {
   client?: DaemonClient;
+  theme?: ThemeId;
   offlineMode?: boolean;
+  activeModelCtxSize?: number | null;
   isActive?: boolean;
   renderAgentIframe?: boolean;
   agentHibernatedByUser?: boolean;
@@ -44,7 +47,9 @@ export interface ModeAppViewProps {
  */
 export function ModeAppView({
   client,
+  theme = "gaolda-dark",
   offlineMode = false,
+  activeModelCtxSize = null,
   isActive = true,
   renderAgentIframe = true,
   agentHibernatedByUser = false,
@@ -358,7 +363,17 @@ export function ModeAppView({
             style={{ flexBasis: `${dockWidth}px`, width: `${dockWidth}px` }}
           >
             <div className="gaolda-ide-dock-header">
-              <span className="gaolda-ide-dock-title">{toolTabMeta[activeToolTab]}</span>
+              <div className="gaolda-ide-dock-title-group">
+                <span className="gaolda-ide-dock-title">{toolTabMeta[activeToolTab]}</span>
+                <span
+                  className="gaolda-context-meter-pill"
+                  title={messages.ide.contextAutoCompactTooltip}
+                >
+                  {activeModelCtxSize
+                    ? `Ctx ${activeModelCtxSize >= 1024 ? `${Math.round(activeModelCtxSize / 1024)}K` : activeModelCtxSize} · ${messages.ide.contextAutoCompactLabel}`
+                    : messages.ide.contextAutoCompactLabel}
+                </span>
+              </div>
               <div className="gaolda-ide-dock-quick-actions">
                 {onToggleDock && (
                   <button
@@ -374,7 +389,20 @@ export function ModeAppView({
               </div>
             </div>
             <div className="gaolda-ide-agent-dock-body">
-              {activeToolTab === "preview" ? (
+              {activeToolTab === "terminals" ? (
+                <div className="gaolda-ide-dock-scroll gaolda-ide-dock-scroll--flush">
+                  <MultiTerminalDeck
+                    client={client}
+                    activeProject={activeProject}
+                    theme={theme}
+                    offlineMode={offlineMode}
+                    {...(onPromotedWorktreeToIde
+                      ? { onPromotedToIde: onPromotedWorktreeToIde }
+                      : {})}
+                    messages={messages}
+                  />
+                </div>
+              ) : activeToolTab === "preview" ? (
                 <div className="gaolda-ide-dock-scroll gaolda-ide-dock-scroll--flush">
                   <BrowserPreviewPanel
                     client={client}

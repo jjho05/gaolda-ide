@@ -197,6 +197,7 @@ export interface RpcMethodResultMap {
   "mcp.remove": { removed: boolean };
   "mcp.importConfigs": McpImportResult;
   "mcp.listTools": { serverId: string; tools: McpToolInfo[] };
+  "mcp.callTool": { serverId: string; toolName: string; content: unknown[]; isError: boolean };
   "skills.list": SkillEntry[];
   "clis.discover": CliAvailability[];
   "clis.sessions": CliSession[];

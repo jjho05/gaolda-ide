@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   BrowserLaunchParamsSchema,
   BrowserNavigateParamsSchema,
+  type CliSession,
   type ResourceProfile,
   type RpcMethod,
   SpecCreateParamsSchema,
@@ -37,6 +38,14 @@ export interface Milestone4ContextOptions {
   getActiveProfile: () => ResourceProfile;
   broadcastEvent: (event: { method: string; params: unknown }) => void;
   ensureTaskWorktree?: (opts: { projectId: string; taskId: string }) => Promise<WorktreeEntry>;
+  spawnSpecWorker?: (opts: {
+    projectId: string;
+    worktreeId: string | null;
+    cwd: string;
+    prompt: string;
+    cliId?: string;
+    onFinished?: (session: CliSession) => void;
+  }) => Promise<CliSession | null>;
   browserOptions?: BrowserPreviewControllerOptions;
 }
 
@@ -201,9 +210,16 @@ export function createMilestone4Context(opts: Milestone4ContextOptions): Milesto
         const dispatched: string[] = [];
         const isGitRepo = fs.existsSync(path.join(repoPath, ".git"));
 
+        const requestedCliId =
+          typeof params.cliId === "string" && params.cliId.trim().length > 0
+            ? params.cliId.trim()
+            : undefined;
+        const dryRun = params.dryRun === true;
+
         for (const nodeId of readyIds) {
           let worktreeBranch = `gaolda/${nodeId}`;
           let worktreeId: string | null = null;
+          let workerCwd = repoPath;
           if (isGitRepo) {
             try {
               const wt = opts.ensureTaskWorktree
@@ -215,6 +231,7 @@ export function createMilestone4Context(opts: Milestone4ContextOptions): Milesto
                   });
               worktreeBranch = wt.branch;
               worktreeId = wt.id;
+              workerCwd = wt.path;
             } catch {
               // If branch/worktree already exists or repo has unborn HEAD, continue tracking branch ref
             }
@@ -227,13 +244,75 @@ export function createMilestone4Context(opts: Milestone4ContextOptions): Milesto
           });
 
           const runId = `run-${crypto.randomBytes(6).toString("hex")}`;
+          let cliSessionId: string | null = null;
+          if (!dryRun && opts.spawnSpecWorker) {
+            try {
+              const { node: fullNode, body } = readSpecNode(repoPath, nodeId);
+              const workerPrompt = `Execute specification "${fullNode.title}" (${fullNode.id}).\n\n${body}`;
+              const spawned = await opts.spawnSpecWorker({
+                projectId,
+                worktreeId,
+                cwd: workerCwd,
+                prompt: workerPrompt,
+                ...(requestedCliId !== undefined ? { cliId: requestedCliId } : {}),
+                onFinished: (finishedSession) => {
+                  const succeeded = finishedSession.status === "exited";
+                  const nextStatus = succeeded ? "review" : "failed";
+                  try {
+                    updateSpecNode(repoPath, { nodeId, status: nextStatus });
+                    const liveDb = opts.getDb();
+                    if (liveDb.isOpen) {
+                      liveDb.execute(
+                        `UPDATE spec_graph_runs
+                         SET status = ?, finished_at = ?, error = ?
+                         WHERE id = ?`,
+                        nextStatus,
+                        new Date().toISOString(),
+                        succeeded
+                          ? null
+                          : `Worker exited with code ${finishedSession.exitCode ?? 1}`,
+                        runId,
+                      );
+                    }
+                    publishBusMessage(repoPath, {
+                      projectId,
+                      worktreeId,
+                      sender: `spec-worker:${finishedSession.cliId}`,
+                      topic: succeeded ? "spec.completed" : "spec.failed",
+                      payload: {
+                        nodeId,
+                        runId,
+                        sessionId: finishedSession.id,
+                        exitCode: finishedSession.exitCode,
+                      },
+                    });
+                    const updatedSnap = loadSpecGraph({
+                      projectId,
+                      repoPath,
+                      mode: getPlanMode(opts.getDb(), projectId),
+                      profile: opts.getActiveProfile(),
+                    });
+                    opts.broadcastEvent({ method: "specs.updated", params: updatedSnap });
+                  } catch {
+                    // non-fatal during shutdown or deleted repo
+                  }
+                },
+              });
+              cliSessionId = spawned?.id ?? null;
+            } catch {
+              // Graceful fallback if no CLI worker can be spawned
+              cliSessionId = null;
+            }
+          }
+
           db.execute(
             `INSERT INTO spec_graph_runs (id, project_id, node_id, status, worktree_id, cli_session_id, started_at, finished_at, error)
-             VALUES (?, ?, ?, 'running', ?, NULL, ?, NULL, NULL)`,
+             VALUES (?, ?, ?, 'running', ?, ?, ?, NULL, NULL)`,
             runId,
             projectId,
             nodeId,
             worktreeId,
+            cliSessionId,
             new Date().toISOString(),
           );
 
@@ -243,7 +322,7 @@ export function createMilestone4Context(opts: Milestone4ContextOptions): Milesto
               worktreeId,
               sender: "spec-dag",
               topic: "spec.dispatched",
-              payload: { nodeId, worktree: worktreeBranch, runId },
+              payload: { nodeId, worktree: worktreeBranch, runId, cliSessionId },
             });
           } catch {
             // non-fatal if bus cannot be written

@@ -635,6 +635,8 @@ describe("gaolda CLI models and providers headless commands (Task 5)", () => {
         "codex",
         "pi",
         "gemini",
+        "agy",
+        "shell",
       ]);
 
       const wtList = await runCli(["worktrees", "list", projectId, "--json"], { runDir });

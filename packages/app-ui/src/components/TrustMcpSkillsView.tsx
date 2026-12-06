@@ -41,6 +41,8 @@ export function TrustMcpSkillsView({
   const [mcpName, setMcpName] = useState("");
   const [mcpTransport, setMcpTransport] = useState<"stdio" | "http" | "sse">("stdio");
   const [mcpTarget, setMcpTarget] = useState("");
+  const [mcpArgs, setMcpArgs] = useState("");
+  const [mcpEnvKeys, setMcpEnvKeys] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -127,6 +129,15 @@ export function TrustMcpSkillsView({
     setBusy(true);
     setErrorMessage(null);
     try {
+      const parsedArgs = mcpArgs
+        .trim()
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parsedEnvKeys = mcpEnvKeys
+        .split(/[,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const payload =
         mcpTransport === "stdio"
           ? {
@@ -134,8 +145,8 @@ export function TrustMcpSkillsView({
               name: mcpName.trim(),
               transport: "stdio",
               command: mcpTarget.trim(),
-              args: [],
-              envKeys: [],
+              args: parsedArgs,
+              envKeys: parsedEnvKeys,
               enabled: true,
               source: "gaolda",
             }
@@ -144,13 +155,15 @@ export function TrustMcpSkillsView({
               name: mcpName.trim(),
               transport: mcpTransport,
               url: mcpTarget.trim(),
-              envKeys: [],
+              envKeys: parsedEnvKeys,
               enabled: true,
               source: "gaolda",
             };
       await client.call("mcp.save", payload);
       setMcpName("");
       setMcpTarget("");
+      setMcpArgs("");
+      setMcpEnvKeys("");
       await refreshAll();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -320,6 +333,24 @@ export function TrustMcpSkillsView({
             placeholder={mcpTransport === "stdio" ? "npx" : "http://127.0.0.1:9000/mcp"}
             value={mcpTarget}
             onChange={(e) => setMcpTarget(e.target.value)}
+          />
+          {mcpTransport === "stdio" && (
+            <input
+              type="text"
+              className="gaolda-input"
+              aria-label={t.mcpArgsLabel}
+              placeholder={t.mcpArgsPlaceholder}
+              value={mcpArgs}
+              onChange={(e) => setMcpArgs(e.target.value)}
+            />
+          )}
+          <input
+            type="text"
+            className="gaolda-input"
+            aria-label={t.mcpEnvKeysLabel}
+            placeholder={t.mcpEnvKeysPlaceholder}
+            value={mcpEnvKeys}
+            onChange={(e) => setMcpEnvKeys(e.target.value)}
           />
           <button
             type="button"

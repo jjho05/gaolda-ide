@@ -259,6 +259,8 @@ describe("daemon Milestone 3 end-to-end RPC integration", () => {
       "codex",
       "pi",
       "gemini",
+      "agy",
+      "shell",
     ]);
 
     await rpc(baseUrl, discovery.token, "bus.publish", {

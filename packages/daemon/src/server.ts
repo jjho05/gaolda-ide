@@ -607,6 +607,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
         }
       }
     },
+    resolveCliEnvSecrets: (allowlist) => modelHub.resolveCliEnvSecrets(allowlist),
     resolveFimRoute: async () => {
       if (opts.fimRouteResolver) {
         return opts.fimRouteResolver();
@@ -653,6 +654,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     getActiveProfile: () => getPersistedProfile() ?? "eco",
     broadcastEvent,
     ensureTaskWorktree: (taskOpts) => milestone3.ensureTaskWorktree(taskOpts),
+    spawnSpecWorker: (workerOpts) => milestone3.startSpecWorkerSession(workerOpts),
     ...(opts.browserOptions !== undefined ? { browserOptions: opts.browserOptions } : {}),
   });
 
@@ -1466,14 +1468,23 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     if (stopping) {
       throw new Error("Daemon is shutting down");
     }
+    const customSkillDirs = milestone3.getTrustedSkillDirs(resolvedProjectId);
+    const enabledMcps = milestone3.listEnabledMcpSummary(resolvedProjectId);
+    const mcpEnvOverlay: Record<string, string> =
+      enabledMcps.length > 0 ? { GAOLDA_MCP_SERVERS_JSON: JSON.stringify(enabledMcps) } : {};
+
     const ensurePromise = agentController.ensureRunning(workspacePath, {
       ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
       locale: prefs.locale,
       theme: prefs.theme,
       offlineMode: prefs.offlineMode,
       maxOldSpaceMb,
-      customSkillDirs: [effectiveUserSkillsDir],
+      customSkillDirs,
       ...dshProviderConfig,
+      providerEnv: {
+        ...(dshProviderConfig.providerEnv ?? {}),
+        ...mcpEnvOverlay,
+      },
     });
     const initiatedStatus = AgentHostStatusSchema.parse(agentController.status());
     broadcastEvent({

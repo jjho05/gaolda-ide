@@ -204,6 +204,8 @@ export const ExternalCliKindSchema = z.enum([
   "codex",
   "pi",
   "gemini",
+  "agy",
+  "shell",
   "custom",
 ]);
 export type ExternalCliKind = z.infer<typeof ExternalCliKindSchema>;

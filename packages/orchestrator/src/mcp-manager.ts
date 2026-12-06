@@ -251,55 +251,141 @@ export interface ProbeMcpToolsOptions {
   fetchImpl?: typeof fetch;
 }
 
-/**
- * Probes an MCP server (`stdio` JSON-RPC over stdin/stdout OR `http`/`sse` JSON-RPC POST)
- * for its declared tool list (`tools/list`).
- * Enforces Repository Trust Grant for project-scoped servers and Offline Mode for non-loopback URLs.
- */
-export async function listMcpServerTools(opts: ProbeMcpToolsOptions): Promise<McpToolInfo[]> {
-  const { server } = opts;
-  if (!server.enabled) {
-    throw new Error(`MCP server "${server.name}" is disabled.`);
+export interface CallMcpToolOptions extends ProbeMcpToolsOptions {
+  toolName: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface McpToolCallResult {
+  content: unknown[];
+  isError: boolean;
+  raw?: unknown;
+}
+
+function killStdioProcessGroup(child: ReturnType<typeof spawn>): void {
+  const pid = child.pid;
+  if (pid && pid > 0 && process.platform !== "win32") {
+    try {
+      process.kill(-pid, "SIGKILL");
+      return;
+    } catch {
+      // fall back to direct kill
+    }
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // already dead
+  }
+}
+
+async function runHttpOrSseMcpRpc(opts: {
+  server: McpServerConfig;
+  offlineMode: boolean;
+  timeoutMs: number;
+  fetchImpl: typeof fetch;
+  method: string;
+  params: Record<string, unknown>;
+}): Promise<Record<string, unknown>> {
+  const { server, offlineMode, timeoutMs, fetchImpl, method, params } = opts;
+  if (!server.url) {
+    throw new Error(`MCP server "${server.name}" has no URL configured.`);
+  }
+  const url = validateMcpUrl(server.url, offlineMode);
+
+  // Real SSE transport: discover message endpoint via `event: endpoint` when transport === "sse",
+  // falling back gracefully to direct JSON-RPC POST if the server responds directly with JSON.
+  let postUrl = url.toString();
+  if (server.transport === "sse") {
+    try {
+      const sseController = new AbortController();
+      const sseTimer = setTimeout(() => sseController.abort(), Math.min(2500, timeoutMs));
+      sseTimer.unref?.();
+      try {
+        const sseRes = await fetchImpl(url.toString(), {
+          method: "GET",
+          headers: { Accept: "text/event-stream" },
+          signal: sseController.signal,
+        });
+        const contentType = sseRes.headers.get("content-type")?.toLowerCase() ?? "";
+        if (sseRes.ok && contentType.includes("text/event-stream") && sseRes.body) {
+          const reader = sseRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          let eventType = "";
+          for (let i = 0; i < 16; i++) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const lines = buf.split(/\r?\n/);
+            buf = lines.pop() ?? "";
+            let foundEndpoint: string | null = null;
+            for (const line of lines) {
+              if (line.startsWith("event:")) {
+                eventType = line.slice(6).trim();
+              } else if (line.startsWith("data:") && eventType === "endpoint") {
+                const candidate = line.slice(5).trim();
+                if (candidate) {
+                  foundEndpoint = new URL(candidate, url).toString();
+                  break;
+                }
+              }
+            }
+            if (foundEndpoint) {
+              validateMcpUrl(foundEndpoint, offlineMode);
+              postUrl = foundEndpoint;
+              break;
+            }
+          }
+          await reader.cancel().catch(() => undefined);
+        }
+      } finally {
+        clearTimeout(sseTimer);
+        sseController.abort();
+      }
+    } catch {
+      // Fallback to direct POST against server.url for JSON-over-HTTP SSE endpoints
+    }
   }
 
-  if (server.projectId && opts.repoPath) {
-    assertRepositoryTrusted(
-      server.projectId,
-      opts.repoPath,
-      opts.storedTrustApproval ?? null,
-      `mcp.listTools(${server.name})`,
-    );
+  const res = await fetchImpl(postUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    throw new Error(`MCP HTTP server "${server.name}" responded with HTTP ${res.status}`);
   }
-
-  const timeoutMs = opts.timeoutMs ?? 8_000;
-
-  if (server.transport === "http" || server.transport === "sse") {
-    if (!server.url) {
-      throw new Error(`MCP server "${server.name}" has no URL configured.`);
+  const resType = res.headers.get("content-type")?.toLowerCase() ?? "";
+  let payload: { result?: Record<string, unknown>; error?: { message?: string } };
+  if (resType.includes("text/event-stream")) {
+    const text = await res.text();
+    const dataLine = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.startsWith("data:"));
+    if (!dataLine) {
+      throw new Error(`MCP SSE server "${server.name}" returned empty event stream`);
     }
-    const url = validateMcpUrl(server.url, opts.offlineMode ?? false);
-    const fetchFn = opts.fetchImpl ?? fetch;
-    const res = await fetchFn(url.toString(), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      throw new Error(`MCP HTTP server "${server.name}" responded with HTTP ${res.status}`);
-    }
-    const payload = (await res.json()) as {
-      result?: { tools?: unknown[] };
-      error?: { message?: string };
-    };
-    if (payload.error) {
-      throw new Error(payload.error.message ?? `MCP server "${server.name}" returned an error`);
-    }
-    const tools = Array.isArray(payload.result?.tools) ? payload.result.tools : [];
-    return tools.map((t) => McpToolInfoSchema.parse(t));
+    payload = JSON.parse(dataLine.slice(5).trim()) as typeof payload;
+  } else {
+    payload = (await res.json()) as typeof payload;
   }
+  if (payload.error) {
+    throw new Error(payload.error.message ?? `MCP server "${server.name}" returned an error`);
+  }
+  return payload.result ?? {};
+}
 
-  // stdio transport: spawn with explicit args (shell: false), filtered env, newline JSON-RPC
+async function runStdioMcpRpc(opts: {
+  server: McpServerConfig;
+  repoPath?: string | null;
+  timeoutMs: number;
+  method: string;
+  params: Record<string, unknown>;
+}): Promise<Record<string, unknown>> {
+  const { server, repoPath, timeoutMs, method, params } = opts;
   if (!server.command) {
     throw new Error(`MCP stdio server "${server.name}" has no command configured.`);
   }
@@ -318,26 +404,24 @@ export async function listMcpServerTools(opts: ProbeMcpToolsOptions): Promise<Mc
     }
   }
 
-  return new Promise<McpToolInfo[]>((resolve, reject) => {
+  return new Promise<Record<string, unknown>>((resolve, reject) => {
     const child = spawn(server.command as string, server.args, {
-      cwd: opts.repoPath ? path.resolve(opts.repoPath) : undefined,
+      cwd: repoPath ? path.resolve(repoPath) : undefined,
       shell: false,
+      detached: process.platform !== "win32",
       windowsHide: true,
       env: safeEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
     let settled = false;
+    let initialized = false;
     let buffer = "";
     let stderr = "";
 
     const cleanup = () => {
       clearTimeout(timer);
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // already dead
-      }
+      killStdioProcessGroup(child);
     };
 
     const fail = (err: Error) => {
@@ -347,11 +431,11 @@ export async function listMcpServerTools(opts: ProbeMcpToolsOptions): Promise<Mc
       reject(err);
     };
 
-    const succeed = (tools: McpToolInfo[]) => {
+    const succeed = (result: Record<string, unknown>) => {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve(tools);
+      resolve(result);
     };
 
     const timer = setTimeout(() => {
@@ -375,16 +459,36 @@ export async function listMcpServerTools(opts: ProbeMcpToolsOptions): Promise<Mc
         try {
           const msg = JSON.parse(trimmed) as {
             id?: number | string;
-            result?: { tools?: unknown[] };
+            result?: Record<string, unknown>;
             error?: { message?: string };
           };
-          if (msg.id === 2) {
+          // Step 1: Wait for `initialize` response (id=1), then send `notifications/initialized` + target method (id=2)
+          if (msg.id === 1 && !initialized) {
             if (msg.error) {
-              fail(new Error(msg.error.message ?? "MCP tools/list error"));
+              fail(new Error(msg.error.message ?? "MCP initialize error"));
               return;
             }
-            const rawTools = Array.isArray(msg.result?.tools) ? msg.result.tools : [];
-            succeed(rawTools.map((t) => McpToolInfoSchema.parse(t)));
+            initialized = true;
+            const initializedNotif = JSON.stringify({
+              jsonrpc: "2.0",
+              method: "notifications/initialized",
+              params: {},
+            });
+            const req = JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              method,
+              params,
+            });
+            child.stdin?.write(`${initializedNotif}\n${req}\n`);
+            continue;
+          }
+          if (msg.id === 2) {
+            if (msg.error) {
+              fail(new Error(msg.error.message ?? `MCP ${method} error`));
+              return;
+            }
+            succeed(msg.result ?? {});
             return;
           }
         } catch {
@@ -398,7 +502,7 @@ export async function listMcpServerTools(opts: ProbeMcpToolsOptions): Promise<Mc
       if (!settled) {
         fail(
           new Error(
-            `MCP stdio server "${server.name}" exited (code=${code ?? "null"}) before returning tools${stderr ? `: ${stderr.trim()}` : ""}`,
+            `MCP stdio server "${server.name}" exited (code=${code ?? "null"}) before returning ${method}${stderr ? `: ${stderr.trim()}` : ""}`,
           ),
         );
       }
@@ -414,12 +518,97 @@ export async function listMcpServerTools(opts: ProbeMcpToolsOptions): Promise<Mc
         clientInfo: { name: "gaolda-ide", version: "0.1.0" },
       },
     });
-    const listReq = JSON.stringify({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/list",
-      params: {},
-    });
-    child.stdin?.write(`${initReq}\n${listReq}\n`);
+    child.stdin?.write(`${initReq}\n`);
   });
+}
+
+/**
+ * Probes an MCP server (`stdio` with full initialize → notifications/initialized → tools/list
+ * handshake OR `http`/`sse`) for its declared tool list.
+ * Enforces Repository Trust Grant for project-scoped servers and Offline Mode for non-loopback URLs.
+ */
+export async function listMcpServerTools(opts: ProbeMcpToolsOptions): Promise<McpToolInfo[]> {
+  const { server } = opts;
+  if (!server.enabled) {
+    throw new Error(`MCP server "${server.name}" is disabled.`);
+  }
+
+  if (server.projectId && opts.repoPath) {
+    assertRepositoryTrusted(
+      server.projectId,
+      opts.repoPath,
+      opts.storedTrustApproval ?? null,
+      `mcp.listTools(${server.name})`,
+    );
+  }
+
+  const timeoutMs = opts.timeoutMs ?? 8_000;
+  const result =
+    server.transport === "http" || server.transport === "sse"
+      ? await runHttpOrSseMcpRpc({
+          server,
+          offlineMode: opts.offlineMode ?? false,
+          timeoutMs,
+          fetchImpl: opts.fetchImpl ?? fetch,
+          method: "tools/list",
+          params: {},
+        })
+      : await runStdioMcpRpc({
+          server,
+          repoPath: opts.repoPath,
+          timeoutMs,
+          method: "tools/list",
+          params: {},
+        });
+
+  const tools = Array.isArray(result.tools) ? result.tools : [];
+  return tools.map((t) => McpToolInfoSchema.parse(t));
+}
+
+/**
+ * Invokes an MCP tool (`tools/call`) on a trusted & enabled `stdio`, `http`, or `sse` MCP server.
+ */
+export async function callMcpServerTool(opts: CallMcpToolOptions): Promise<McpToolCallResult> {
+  const { server, toolName } = opts;
+  if (!server.enabled) {
+    throw new Error(`MCP server "${server.name}" is disabled.`);
+  }
+  if (!toolName || toolName.trim().length === 0) {
+    throw new Error("toolName must not be blank.");
+  }
+
+  if (server.projectId && opts.repoPath) {
+    assertRepositoryTrusted(
+      server.projectId,
+      opts.repoPath,
+      opts.storedTrustApproval ?? null,
+      `mcp.callTool(${server.name}:${toolName})`,
+    );
+  }
+
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  const params = { name: toolName.trim(), arguments: opts.arguments ?? {} };
+  const result =
+    server.transport === "http" || server.transport === "sse"
+      ? await runHttpOrSseMcpRpc({
+          server,
+          offlineMode: opts.offlineMode ?? false,
+          timeoutMs,
+          fetchImpl: opts.fetchImpl ?? fetch,
+          method: "tools/call",
+          params,
+        })
+      : await runStdioMcpRpc({
+          server,
+          repoPath: opts.repoPath,
+          timeoutMs,
+          method: "tools/call",
+          params,
+        });
+
+  return {
+    content: Array.isArray(result.content) ? result.content : [],
+    isError: result.isError === true,
+    raw: result,
+  };
 }

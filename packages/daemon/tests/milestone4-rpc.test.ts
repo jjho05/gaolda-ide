@@ -153,6 +153,7 @@ describe("daemon Milestone 4 end-to-end RPC integration (Dual Spec Graph + Brows
 
     const dispatched = await callRpc<SpecDispatchResult>(info, "specs.dispatchReady", {
       projectId: project.id,
+      dryRun: true,
     });
     expect(dispatched.dispatchedNodeIds).toEqual(["spec-api"]);
     expect(dispatched.snapshot.nodes.find((n) => n.id === "spec-api")?.status).toBe("running");
@@ -223,5 +224,146 @@ describe("daemon Milestone 4 end-to-end RPC integration (Dual Spec Graph + Brows
     await activeServer.stop();
     activeServer = null;
     expect(killBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it("Sprint 3: specs.dispatchReady spawns real worker CLI inside isolated worktree, auto-transitions to review/failed, and publishes .gaolda/bus/ events", async () => {
+    const runDir = makeTempDir("gaolda-m4-worker-run-");
+    const repoDir = makeTempDir("gaolda-m4-worker-repo-");
+
+    activeServer = createDaemonServer({
+      runDir,
+      dbPath: path.join(runDir, "gaolda.sqlite"),
+      theiaSettingsPath: path.join(runDir, ".theia", "settings.json"),
+      homeDir: runDir,
+    });
+    const info = await activeServer.start();
+
+    await defaultGitRunner(repoDir, ["init", "-b", "main"]);
+    await defaultGitRunner(repoDir, ["config", "user.email", "test@gaolda.local"]);
+    await defaultGitRunner(repoDir, ["config", "user.name", "Gaolda Test"]);
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Worker Repo\n", "utf8");
+
+    // Deterministic worker harness scripts (exit 0 vs exit 1)
+    const workerOkScript = path.join(runDir, "worker-ok.mjs");
+    fs.writeFileSync(
+      workerOkScript,
+      `console.log(JSON.stringify({ type: "assistant", text: "Completed in " + process.cwd() }));\nprocess.exit(0);\n`,
+      "utf8",
+    );
+    const workerFailScript = path.join(runDir, "worker-fail.mjs");
+    fs.writeFileSync(
+      workerFailScript,
+      `console.error("simulated worker failure");\nprocess.exit(1);\n`,
+      "utf8",
+    );
+
+    const harnessesDir = path.join(repoDir, ".gaolda", "harnesses");
+    fs.mkdirSync(harnessesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(harnessesDir, "mock-ok.json"),
+      JSON.stringify({
+        id: "mock-ok",
+        kind: "custom",
+        displayName: "Mock OK Worker",
+        command: process.execPath,
+        structuredArgs: [workerOkScript],
+        promptArgFlag: null,
+        resumeArgFlag: null,
+        ptyArgs: [],
+        protocol: "ndjson",
+        envAllowlist: [],
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(harnessesDir, "mock-fail.json"),
+      JSON.stringify({
+        id: "mock-fail",
+        kind: "custom",
+        displayName: "Mock Fail Worker",
+        command: process.execPath,
+        structuredArgs: [workerFailScript],
+        promptArgFlag: null,
+        resumeArgFlag: null,
+        ptyArgs: [],
+        protocol: "ndjson",
+        envAllowlist: [],
+      }),
+      "utf8",
+    );
+
+    await defaultGitRunner(repoDir, ["add", "."]);
+    await defaultGitRunner(repoDir, ["commit", "-m", "init with harnesses"]);
+
+    const project = await callRpc<{ id: string }>(info, "projects.register", {
+      path: repoDir,
+      name: "worker-m4",
+    });
+    await callRpc(info, "trust.grant", { projectId: project.id });
+
+    await callRpc<SpecGraphSnapshot>(info, "specs.create", {
+      projectId: project.id,
+      id: "spec-ok",
+      title: "Succeeding Spec",
+      status: "ready",
+      body: "Verify auto-transition to review.",
+    });
+    await callRpc<SpecGraphSnapshot>(info, "specs.setMode", {
+      projectId: project.id,
+      mode: "dag",
+    });
+
+    const dispatchedOk = await callRpc<SpecDispatchResult>(info, "specs.dispatchReady", {
+      projectId: project.id,
+      cliId: "mock-ok",
+    });
+    expect(dispatchedOk.dispatchedNodeIds).toEqual(["spec-ok"]);
+
+    // Wait for worker exit -> automatic transition to "review" + bus event
+    const deadlineOk = Date.now() + 5_000;
+    let statusOk = "running";
+    while (statusOk === "running" && Date.now() < deadlineOk) {
+      const snap = await callRpc<SpecGraphSnapshot>(info, "specs.load", { projectId: project.id });
+      statusOk = snap.nodes.find((n) => n.id === "spec-ok")?.status ?? "running";
+      if (statusOk === "running") {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    }
+    expect(statusOk).toBe("review");
+
+    // Failing worker auto-transitions to "failed" + publishes spec.failed
+    await callRpc<SpecGraphSnapshot>(info, "specs.create", {
+      projectId: project.id,
+      id: "spec-fail",
+      title: "Failing Spec",
+      status: "ready",
+      body: "Verify auto-transition to failed.",
+    });
+    await callRpc<SpecDispatchResult>(info, "specs.dispatchReady", {
+      projectId: project.id,
+      cliId: "mock-fail",
+    });
+    const deadlineFail = Date.now() + 5_000;
+    let statusFail = "running";
+    while (statusFail === "running" && Date.now() < deadlineFail) {
+      const snap = await callRpc<SpecGraphSnapshot>(info, "specs.load", { projectId: project.id });
+      statusFail = snap.nodes.find((n) => n.id === "spec-fail")?.status ?? "running";
+      if (statusFail === "running") {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    }
+    expect(statusFail).toBe("failed");
+
+    const bus = await callRpc<Array<{ topic: string; payload: Record<string, unknown> }>>(
+      info,
+      "bus.list",
+      { projectId: project.id },
+    );
+    expect(bus.some((m) => m.topic === "spec.completed" && m.payload.nodeId === "spec-ok")).toBe(
+      true,
+    );
+    expect(bus.some((m) => m.topic === "spec.failed" && m.payload.nodeId === "spec-fail")).toBe(
+      true,
+    );
   });
 });

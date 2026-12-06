@@ -343,6 +343,7 @@ export function App({
   const [showAddRepoForm, setShowAddRepoForm] = useState<boolean>(false);
   const [ideHibernatedByUser, setIdeHibernatedByUser] = useState<boolean>(false);
   const [agentHibernatedByUser, setAgentHibernatedByUser] = useState<boolean>(false);
+  const [activeModelCtxSize, setActiveModelCtxSize] = useState<number | null>(null);
 
   const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -407,14 +408,16 @@ export function App({
       const hydrateIdeSeq = ideMutationSeqRef.current;
       const hydrateAgentSeq = agentMutationSeqRef.current;
       const hydrateEdSeq = editorSettingsSeqRef.current;
-      const [hwRes, projRes, ideRes, agentRes, settingsRes, editorRes] = await Promise.allSettled([
-        client.call("hardware.snapshot", {}),
-        client.call("projects.list", {}),
-        client.call("ide.status", {}),
-        client.call("agent.status", {}),
-        client.call("settings.get", {}),
-        client.call("editorSettings.get", {}),
-      ]);
+      const [hwRes, projRes, ideRes, agentRes, settingsRes, editorRes, activeModelRes] =
+        await Promise.allSettled([
+          client.call("hardware.snapshot", {}),
+          client.call("projects.list", {}),
+          client.call("ide.status", {}),
+          client.call("agent.status", {}),
+          client.call("settings.get", {}),
+          client.call("editorSettings.get", {}),
+          client.call("models.activeStatus", {}),
+        ]);
 
       if (!active) return;
 
@@ -520,6 +523,17 @@ export function App({
       if (agentRes.status === "fulfilled" && agentMutationSeqRef.current === hydrateAgentSeq) {
         setAgentStatus(normalizeAgentStatus(agentRes.value));
       }
+
+      if (
+        activeModelRes.status === "fulfilled" &&
+        activeModelRes.value &&
+        typeof activeModelRes.value === "object" &&
+        "ctxSize" in activeModelRes.value &&
+        typeof (activeModelRes.value as { ctxSize?: unknown }).ctxSize === "number" &&
+        ((activeModelRes.value as { ctxSize: number }).ctxSize ?? 0) > 0
+      ) {
+        setActiveModelCtxSize((activeModelRes.value as { ctxSize: number }).ctxSize);
+      }
     }
 
     void hydrate();
@@ -536,6 +550,13 @@ export function App({
         setAgentStatus(nextAgent);
         if (nextAgent.state !== "hibernated") {
           setAgentHibernatedByUser(false);
+        }
+      } else if (event.method === "model.status") {
+        const params = event.params as { ctxSize?: unknown } | null | undefined;
+        if (params && typeof params.ctxSize === "number" && params.ctxSize > 0) {
+          setActiveModelCtxSize(params.ctxSize);
+        } else {
+          setActiveModelCtxSize(null);
         }
       }
     });
@@ -1583,7 +1604,9 @@ export function App({
             >
               <ModeAppView
                 client={client}
+                theme={theme}
                 offlineMode={offlineMode}
+                activeModelCtxSize={activeModelCtxSize}
                 isActive={!settingsOpen && mode === "app"}
                 renderAgentIframe={mode === "app"}
                 agentHibernatedByUser={agentHibernatedByUser}
@@ -1625,6 +1648,7 @@ export function App({
               <LazyIdeFrame
                 client={client}
                 offlineMode={offlineMode}
+                activeModelCtxSize={activeModelCtxSize}
                 isActive={!settingsOpen && ideModeActive}
                 allowAgentDock={mode === "ide"}
                 ideHibernatedByUser={ideHibernatedByUser}

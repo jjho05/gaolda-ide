@@ -1,6 +1,8 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  type CliSession,
   ComposerFileChangeSchema,
   FimRequestSchema,
   type IdeHostStatus,
@@ -31,6 +33,7 @@ import {
 import {
   ExternalCliSupervisor,
   buildMcpServerConfig,
+  callMcpServerTool,
   createGitWorktree,
   discardGitWorktree,
   discoverAvailableClis,
@@ -80,6 +83,14 @@ const CliStartParamsSchema = z.object({
   mode: z.enum(["structured", "pty"]).default("structured"),
   prompt: z.string().optional(),
   resumeToken: z.string().nullable().optional(),
+  cols: z.number().int().min(20).max(400).optional(),
+  rows: z.number().int().min(5).max(200).optional(),
+});
+
+const McpCallToolParamsSchema = z.object({
+  id: z.string().min(1),
+  toolName: z.string().trim().min(1),
+  arguments: z.record(z.string(), z.unknown()).default({}),
 });
 
 const CliSendInputParamsSchema = z.object({
@@ -157,6 +168,7 @@ export interface Milestone3ContextOptions {
     worktreeBranch: string,
   ) => Promise<IdeHostStatus>;
   onWorktreeRemoved?: (worktreePath: string) => Promise<void>;
+  resolveCliEnvSecrets?: (allowlist: readonly string[]) => Promise<Record<string, string>>;
   resolveFimRoute: () => Promise<FimRouteTarget | null>;
   resolveChatCompletionEndpoint: () => Promise<{
     baseUrl: string;
@@ -183,6 +195,24 @@ export interface Milestone3Context {
     taskId: string;
     baseBranch?: string;
   }): Promise<WorktreeEntry>;
+  startSpecWorkerSession(opts: {
+    projectId: string;
+    worktreeId: string | null;
+    cwd: string;
+    prompt: string;
+    cliId?: string;
+    onFinished?: (session: CliSession) => void;
+  }): Promise<CliSession | null>;
+  getTrustedSkillDirs(projectId?: string): string[];
+  listEnabledMcpSummary(projectId?: string): Array<{
+    id: string;
+    name: string;
+    transport: string;
+    command: string | null;
+    args: string[];
+    url: string | null;
+    envKeys: string[];
+  }>;
   getActivePromotedWorktree(): { id: string; branch: string; path: string } | null;
   clearPromotedWorktree(): void;
   clearFimCache(): void;
@@ -207,6 +237,8 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
     return project;
   };
 
+  const cliExitListeners = new Map<string, (session: CliSession) => void>();
+
   const cliSupervisor = new ExternalCliSupervisor({
     onTurnCard: (card) => {
       opts.broadcastEvent({ method: "cli.turn", params: card });
@@ -223,6 +255,17 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         }
       }
       opts.broadcastEvent({ method: "cli.status", params: session });
+      if (session.status === "exited" || session.status === "error") {
+        const listener = cliExitListeners.get(session.id);
+        if (listener) {
+          cliExitListeners.delete(session.id);
+          try {
+            listener(session);
+          } catch {
+            // non-fatal listener error
+          }
+        }
+      }
     },
   });
 
@@ -341,6 +384,124 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         baseBranch: taskOpts.baseBranch,
         reuseExisting: true,
       });
+    },
+
+    async startSpecWorkerSession(workerOpts): Promise<CliSession | null> {
+      if (!store) return null;
+      const project = opts.getRegistry().getById(workerOpts.projectId);
+      if (!project) return null;
+      const repoTrusted =
+        evaluateTrustGrant(project.id, project.path, store.getTrustRecord(project.id)).status ===
+        "trusted";
+      const profiles = loadCliProfiles({ repoPath: project.path, repoTrusted });
+      const preferredOrder = workerOpts.cliId
+        ? [workerOpts.cliId]
+        : ["claude", "opencode", "codex", "pi", "gemini"];
+      let chosenProfile: (typeof profiles)[number]["profile"] | null = null;
+      let resolvedExe: string | null = null;
+      for (const candidateId of preferredOrder) {
+        const match = profiles.find((p) => p.profile.id === candidateId);
+        if (!match) continue;
+        const exe = resolveExecutableOnPath(match.profile.command);
+        if (exe) {
+          chosenProfile = match.profile;
+          resolvedExe = exe;
+          break;
+        }
+      }
+      if (!chosenProfile || !resolvedExe) {
+        return null;
+      }
+
+      const offlineMode = opts.getUiPreferences().offlineMode;
+      const extraEnv =
+        !offlineMode && opts.resolveCliEnvSecrets
+          ? await opts.resolveCliEnvSecrets(chosenProfile.envAllowlist).catch(() => ({}))
+          : {};
+
+      const session = cliSupervisor.startSession({
+        projectId: project.id,
+        worktreeId: workerOpts.worktreeId,
+        cwd: workerOpts.cwd,
+        busDir: path.join(project.path, ".gaolda", "bus"),
+        profile: chosenProfile,
+        mode: chosenProfile.protocol === "pty" ? "pty" : "structured",
+        prompt: workerOpts.prompt,
+        offlineMode,
+        extraEnv,
+        resolvedExecutable: resolvedExe,
+      });
+      if (workerOpts.onFinished) {
+        cliExitListeners.set(session.id, workerOpts.onFinished);
+      }
+      store.upsertCliSession(session);
+      return session;
+    },
+
+    getTrustedSkillDirs(projectId?: string): string[] {
+      const dirs: string[] = [];
+      const userDir =
+        opts.userSkillsDir ?? path.join(opts.homeDir ?? os.homedir(), ".gaolda", "skills");
+      dirs.push(userDir);
+      if (projectId && store) {
+        const project = opts.getRegistry().getById(projectId);
+        if (project) {
+          const trust = evaluateTrustGrant(
+            project.id,
+            project.path,
+            store.getTrustRecord(project.id),
+          );
+          if (trust.status === "trusted") {
+            const repoSkills = path.join(project.path, ".gaolda", "skills");
+            if (fs.existsSync(repoSkills)) {
+              dirs.push(repoSkills);
+            }
+          }
+        }
+      }
+      return Array.from(new Set(dirs));
+    },
+
+    listEnabledMcpSummary(projectId?: string) {
+      if (!store) return [];
+      const all = store.listMcpServers(projectId);
+      const offline = opts.getUiPreferences().offlineMode;
+      return all
+        .filter((srv) => {
+          if (!srv.enabled) return false;
+          if (srv.projectId && projectId && srv.projectId === projectId) {
+            const project = opts.getRegistry().getById(projectId);
+            if (project) {
+              const trust = evaluateTrustGrant(
+                project.id,
+                project.path,
+                store?.getTrustRecord(project.id) ?? null,
+              );
+              if (trust.status !== "trusted") return false;
+            }
+          }
+          if (offline && srv.url) {
+            try {
+              const u = new URL(srv.url);
+              const h = u.hostname.toLowerCase();
+              if (h !== "127.0.0.1" && h !== "localhost" && h !== "::1" && h !== "[::1]") {
+                return false;
+              }
+            } catch {
+              return false;
+            }
+          }
+          return true;
+        })
+        .map((srv) => ({
+          id: srv.id,
+          name: srv.name,
+          transport: srv.transport,
+          command: srv.command,
+          args: srv.args,
+          url: srv.url,
+          envKeys: srv.envKeys,
+        }));
     },
 
     getActivePromotedWorktree(): { id: string; branch: string; path: string } | null {
@@ -519,6 +680,29 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         return { serverId: server.id, tools };
       });
 
+      register("mcp.callTool", async (params) => {
+        const parsed = McpCallToolParamsSchema.parse(params);
+        const server = requireStore().getMcpServer(parsed.id);
+        if (!server) throw new Error(`Unknown MCP server id: ${parsed.id}`);
+        const project = server.projectId ? opts.getRegistry().getById(server.projectId) : null;
+        const trustApproval = project ? requireStore().getTrustRecord(project.id) : null;
+        const result = await callMcpServerTool({
+          server,
+          toolName: parsed.toolName,
+          arguments: parsed.arguments,
+          repoPath: project?.path ?? null,
+          storedTrustApproval: trustApproval,
+          offlineMode: opts.getUiPreferences().offlineMode,
+          fetchImpl: fetchFn,
+        });
+        return {
+          serverId: server.id,
+          toolName: parsed.toolName,
+          content: result.content,
+          isError: result.isError,
+        };
+      });
+
       // --- Portable SKILL.md ---
       register("skills.list", (params) => {
         const projectId =
@@ -565,7 +749,7 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         return [...live, ...persisted];
       });
 
-      register("clis.start", (params) => {
+      register("clis.start", async (params) => {
         const parsed = CliStartParamsSchema.parse(params);
         const project = requireProject(parsed.projectId);
         const repoTrusted =
@@ -592,16 +776,26 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
           cwd = wt.path;
         }
 
+        const offlineMode = opts.getUiPreferences().offlineMode;
+        const extraEnv =
+          !offlineMode && opts.resolveCliEnvSecrets
+            ? await opts.resolveCliEnvSecrets(found.profile.envAllowlist).catch(() => ({}))
+            : {};
+
         const session = cliSupervisor.startSession({
           projectId: project.id,
           worktreeId: parsed.worktreeId ?? null,
           cwd,
+          busDir: path.join(project.path, ".gaolda", "bus"),
           profile: found.profile,
           mode: parsed.mode,
           ...(parsed.prompt !== undefined ? { prompt: parsed.prompt } : {}),
           resumeToken: parsed.resumeToken ?? null,
-          offlineMode: opts.getUiPreferences().offlineMode,
+          offlineMode,
+          extraEnv,
           resolvedExecutable: resolvedExe,
+          ...(parsed.cols !== undefined ? { cols: parsed.cols } : {}),
+          ...(parsed.rows !== undefined ? { rows: parsed.rows } : {}),
         });
         requireStore().upsertCliSession(session);
         return session;

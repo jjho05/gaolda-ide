@@ -61,6 +61,7 @@ export const RPC_METHODS = [
   "mcp.remove",
   "mcp.importConfigs",
   "mcp.listTools",
+  "mcp.callTool",
   "skills.list",
   "clis.discover",
   "clis.sessions",

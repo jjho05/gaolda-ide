@@ -299,6 +299,7 @@ export interface ModelHubContext {
   resolveRouteForRole(
     role: "chat" | "agent" | "fim",
   ): Promise<{ route: ResolvedModelRoute; apiKey: string | null } | null>;
+  resolveCliEnvSecrets(allowlist: readonly string[]): Promise<Record<string, string>>;
   getActiveLlamaPid(): number | null;
   syncAgentProviders(): Promise<void>;
   registerHandlers(
@@ -919,6 +920,38 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
         }
         throw err;
       }
+    },
+
+    async resolveCliEnvSecrets(allowlist: readonly string[]): Promise<Record<string, string>> {
+      if (!dbRef || !dbRef.isOpen || !store || allowlist.length === 0) {
+        return {};
+      }
+      if (opts.getUiPreferences().offlineMode === true) {
+        return {};
+      }
+      const allowed = new Set(allowlist);
+      const envMap: Record<string, string> = {};
+      const kindToEnv: Record<CloudProviderKind, string[]> = {
+        anthropic: ["ANTHROPIC_API_KEY"],
+        openai: ["OPENAI_API_KEY"],
+        gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        deepseek: ["DEEPSEEK_API_KEY"],
+        openrouter: ["OPENROUTER_API_KEY"],
+        custom: [],
+      };
+      for (const provider of store.listProviders()) {
+        if (!provider.enabled) continue;
+        const targetVars = (kindToEnv[provider.provider] ?? []).filter(
+          (v) => allowed.has(v) && !envMap[v],
+        );
+        if (targetVars.length === 0) continue;
+        const secret = await secretStore.getSecret(provider.id).catch(() => null);
+        if (!secret) continue;
+        for (const v of targetVars) {
+          envMap[v] = secret;
+        }
+      }
+      return envMap;
     },
 
     getActiveLlamaPid(): number | null {

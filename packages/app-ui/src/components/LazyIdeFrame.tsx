@@ -11,6 +11,7 @@ import type { Messages } from "../i18n/messages.js";
 import type { DaemonClient, IdeHostStatus, Project } from "../services/daemonClient.js";
 import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
 import { CamaraAbiertaMark } from "./CamaraAbiertaMark.js";
+import { MultiTerminalDeck } from "./MultiTerminalDeck.js";
 import type { SettingsSection } from "./SettingsView.js";
 import { SpecGraphView } from "./SpecGraphView.js";
 import { WorktreeFleetPanel } from "./WorktreeFleetPanel.js";
@@ -92,6 +93,7 @@ function normalizeComparablePath(rawPath: string): string {
 export interface LazyIdeFrameProps {
   client?: DaemonClient;
   offlineMode?: boolean;
+  activeModelCtxSize?: number | null;
   isActive?: boolean;
   allowAgentDock?: boolean;
   ideHibernatedByUser?: boolean;
@@ -127,6 +129,7 @@ export interface LazyIdeFrameProps {
 export function LazyIdeFrame({
   client,
   offlineMode = false,
+  activeModelCtxSize = null,
   isActive = true,
   allowAgentDock = true,
   ideHibernatedByUser = false,
@@ -767,9 +770,22 @@ export function LazyIdeFrame({
               >
                 {client && (
                   <div className="gaolda-ide-dock-header">
-                    <span className="gaolda-ide-dock-title">
-                      {dockMeta[activeDockTab].shortTitle}
-                    </span>
+                    <div className="gaolda-ide-dock-title-group">
+                      <span className="gaolda-ide-dock-title">
+                        {dockMeta[activeDockTab].shortTitle}
+                      </span>
+                      {activeDockTab === "agents" && (
+                        <span
+                          className="gaolda-context-meter-pill"
+                          title={messages.ide.contextAutoCompactTooltip}
+                          data-testid="context-meter-pill"
+                        >
+                          {activeModelCtxSize
+                            ? `Ctx ${activeModelCtxSize >= 1024 ? `${Math.round(activeModelCtxSize / 1024)}K` : activeModelCtxSize} · ${messages.ide.contextAutoCompactLabel}`
+                            : messages.ide.contextAutoCompactLabel}
+                        </span>
+                      )}
+                    </div>
                     <div className="gaolda-ide-dock-quick-actions">
                       <button
                         type="button"
@@ -937,6 +953,19 @@ export function LazyIdeFrame({
                           )}
                       </div>
                     )
+                  ) : activeDockTab === "terminals" ? (
+                    <div className="gaolda-ide-dock-scroll gaolda-ide-dock-scroll--flush">
+                      <MultiTerminalDeck
+                        client={client}
+                        activeProject={activeProject}
+                        theme={theme}
+                        offlineMode={offlineMode}
+                        {...(onPromotedWorktreeToIde
+                          ? { onPromotedToIde: onPromotedWorktreeToIde }
+                          : {})}
+                        messages={messages}
+                      />
+                    </div>
                   ) : activeDockTab === "preview" ? (
                     <div className="gaolda-ide-dock-scroll gaolda-ide-dock-scroll--flush">
                       <BrowserPreviewPanel

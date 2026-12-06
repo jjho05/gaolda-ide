@@ -3552,4 +3552,247 @@ describe("Desktop Auto-Updater & Settings UI", () => {
       expect(screen.getByText(/Tu modelo local ya está instalado/i)).toBeInTheDocument();
     });
   });
+
+  it("Sprint 3: renders Context Meter pill, MultiTerminalDeck with auto-detected CLIs, worktree isolation, 2x2 split, Shared Bus, and MCP args/envKeys form", async () => {
+    const project = {
+      id: "proj-deck",
+      name: "deck-repo",
+      path: "/tmp/deck-repo",
+      createdAt: "2026-12-06T12:00:00.000Z",
+    };
+    const sessions: Array<Record<string, unknown>> = [];
+    const worktrees: Array<Record<string, unknown>> = [];
+    const busMessages: Array<Record<string, unknown>> = [];
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [project];
+      if (method === "ide.status" || method === "ide.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49911",
+          workspacePath: project.path,
+          pid: 7001,
+        };
+      }
+      if (method === "agent.status" || method === "agent.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49912",
+          workspacePath: project.path,
+          pid: 7002,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "models.activeStatus") {
+        return {
+          state: "ready",
+          modelId: "qwen-7b",
+          modelName: "Qwen 7B",
+          port: 49920,
+          baseUrl: "http://127.0.0.1:49920",
+          pid: 7003,
+          ctxSize: 8192,
+          estimatedRamMb: 4800,
+          tokensPerSec: 32,
+          lastUsedAt: "2026-12-06T12:00:00.000Z",
+        };
+      }
+      if (method === "settings.get") {
+        return {
+          locale: "es",
+          theme: "gaolda-dark",
+          startupMode: "ide",
+          offlineMode: false,
+          onboardingCompleted: true,
+        };
+      }
+      if (method === "settings.set") return { ...params };
+      if (method === "clis.discover") {
+        return [
+          {
+            id: "shell",
+            kind: "shell",
+            displayName: "Terminal",
+            command: "/bin/zsh",
+            installed: true,
+            resolvedPath: "/bin/zsh",
+            source: "builtin",
+          },
+          {
+            id: "opencode",
+            kind: "opencode",
+            displayName: "OpenCode",
+            command: "opencode",
+            installed: true,
+            resolvedPath: "/usr/local/bin/opencode",
+            source: "builtin",
+          },
+          {
+            id: "agy",
+            kind: "agy",
+            displayName: "Antigravity CLI",
+            command: "agy",
+            installed: true,
+            resolvedPath: "/usr/local/bin/agy",
+            source: "builtin",
+          },
+        ];
+      }
+      if (method === "clis.sessions") return [...sessions];
+      if (method === "worktrees.list") return [...worktrees];
+      if (method === "bus.list") return [...busMessages];
+      if (method === "worktrees.create") {
+        const wt = {
+          id: `wt-${worktrees.length + 1}`,
+          projectId: project.id,
+          taskId: String(params?.taskId ?? "task"),
+          branch: `gaolda/${String(params?.taskId ?? "task")}`,
+          baseBranch: "main",
+          path: `/tmp/deck-repo/.gaolda/worktrees/${String(params?.taskId ?? "task")}`,
+          status: "active",
+          promotedToIde: false,
+          createdAt: "2026-12-06T12:00:00.000Z",
+        };
+        worktrees.push(wt);
+        return wt;
+      }
+      if (method === "clis.start") {
+        const sess = {
+          id: `sess-${sessions.length + 1}`,
+          projectId: project.id,
+          worktreeId: params?.worktreeId ?? null,
+          cliId: String(params?.cliId ?? "shell"),
+          mode: "pty",
+          status: "running",
+          cwd: project.path,
+          pid: 8000 + sessions.length,
+          resumeToken: null,
+          startedAt: "2026-12-06T12:00:00.000Z",
+          finishedAt: null,
+        };
+        sessions.push(sess);
+        return sess;
+      }
+      if (method === "clis.logs") {
+        return { session: sessions[0] ?? null, turns: [], rawLog: "PTY_READY\n" };
+      }
+      if (method === "bus.publish") {
+        const msg = {
+          id: `bus-${busMessages.length + 1}`,
+          projectId: project.id,
+          sender: String(params?.sender ?? "user"),
+          topic: String(params?.topic ?? "coordination.note"),
+          worktreeId: null,
+          payload: params?.payload ?? {},
+          createdAt: "2026-12-06T12:00:00.000Z",
+        };
+        busMessages.push(msg);
+        return msg;
+      }
+      if (method === "trust.status") {
+        return {
+          projectId: project.id,
+          repoPath: project.path,
+          status: "trusted",
+          currentHash: "h1",
+          approvedHash: "h1",
+          approvedAt: "2026-12-06T12:00:00.000Z",
+          artifacts: [],
+        };
+      }
+      if (method === "extensions.listVsix") return [];
+      if (method === "mcp.list") return [];
+      if (method === "skills.list") return [];
+      if (method === "mcp.save") return { id: "mcp-1", ...params };
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+
+    // Context Meter pill displays live ctx size + Auto-compact in Agents dock header
+    const ctxPill = await screen.findByTestId("context-meter-pill");
+    expect(ctxPill).toHaveTextContent(/Ctx 8K · Auto-compact/i);
+
+    // Switch right dock rail to Multi-Terminal & Multi-CLI Deck
+    fireEvent.click(screen.getByRole("tab", { name: /Terminales \/ CLIs/i }));
+    const deck = await screen.findByTestId("multi-terminal-deck");
+    expect(within(deck).getByRole("button", { name: /\+ OpenCode/i })).toBeInTheDocument();
+    expect(within(deck).getByRole("button", { name: /\+ Antigravity CLI/i })).toBeInTheDocument();
+
+    // Enable 1-click isolated worktree toggle and launch OpenCode
+    fireEvent.click(within(deck).getByLabelText(/Rama aislada/i));
+    fireEvent.click(within(deck).getByRole("button", { name: /\+ OpenCode/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "worktrees.create",
+        expect.objectContaining({ projectId: project.id }),
+      );
+      expect(call).toHaveBeenCalledWith(
+        "clis.start",
+        expect.objectContaining({
+          projectId: project.id,
+          cliId: "opencode",
+          worktreeId: "wt-1",
+          mode: "pty",
+        }),
+      );
+    });
+
+    // Switch layout to 2x2 and publish to Shared Bus drawer
+    fireEvent.click(within(deck).getByRole("button", { name: "2x2" }));
+    expect(within(deck).getByRole("button", { name: "2x2" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(within(deck).getByRole("button", { name: /Bus compartido/i }));
+    const busDrawer = await screen.findByTestId("shared-bus-drawer");
+    fireEvent.change(within(busDrawer).getByRole("textbox"), {
+      target: { value: "Sincronizar migración DB" },
+    });
+    fireEvent.click(within(busDrawer).getByRole("button", { name: /Publicar/i }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "bus.publish",
+        expect.objectContaining({
+          projectId: project.id,
+          topic: "coordination.note",
+          payload: { message: "Sincronizar migración DB" },
+        }),
+      );
+      expect(busDrawer).toHaveTextContent(/Sincronizar migración DB/i);
+    });
+
+    // Open Settings -> Trust, MCP & Skills and verify args + envKeys inputs wire to mcp.save
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /avanzad/i })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /avanzad/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /MCP, Skills y Extensiones/i }));
+
+    const nameInput = await screen.findByLabelText(/Nombre del servidor MCP/i);
+    fireEvent.change(nameInput, { target: { value: "pg-mcp" } });
+    fireEvent.change(screen.getByLabelText(/Comando o URL MCP/i), { target: { value: "npx" } });
+    fireEvent.change(screen.getByLabelText(/Argumentos MCP/i), {
+      target: { value: "-y @modelcontextprotocol/server-postgres" },
+    });
+    fireEvent.change(screen.getByLabelText(/Variables de entorno/i), {
+      target: { value: "DATABASE_URL, PGSSLMODE" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar MCP/i }));
+
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "mcp.save",
+        expect.objectContaining({
+          name: "pg-mcp",
+          command: "npx",
+          args: ["-y", "@modelcontextprotocol/server-postgres"],
+          envKeys: ["DATABASE_URL", "PGSSLMODE"],
+        }),
+      );
+    });
+  });
 });

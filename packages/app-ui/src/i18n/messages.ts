@@ -116,6 +116,8 @@ export interface Messages {
     agentDockLabel: string;
     agentDockTitle: string;
     terminalsDockTitle: string;
+    contextAutoCompactLabel: string;
+    contextAutoCompactTooltip: string;
     expandAgents: string;
     closeAgentDock: string;
   };
@@ -584,6 +586,10 @@ export interface Messages {
       mcpNamePlaceholder: string;
       mcpTransportLabel: string;
       mcpTargetLabel: string;
+      mcpArgsLabel: string;
+      mcpArgsPlaceholder: string;
+      mcpEnvKeysLabel: string;
+      mcpEnvKeysPlaceholder: string;
       addMcpBtn: string;
       emptyMcp: string;
       probeToolsBtn: string;
@@ -621,6 +627,26 @@ export interface Messages {
       applyFileBtn: string;
       appliedBadge: string;
       appliedFilePrefix: string;
+    };
+    terminalDeck: {
+      noProjectHint: string;
+      newShellBtn: string;
+      notInstalledHint: string;
+      isolateBranchToggle: string;
+      layoutLabel: string;
+      sharedBusBtn: string;
+      offlineNote: string;
+      emptyState: string;
+      cleanDiff: string;
+      diffBtn: string;
+      mergeBtn: string;
+      resumeBtn: string;
+      stopBtn: string;
+      closePaneBtn: string;
+      sendInputPlaceholder: string;
+      emptyBus: string;
+      busInputPlaceholder: string;
+      busSendBtn: string;
     };
   };
   onboarding: {
@@ -860,6 +886,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       agentDockLabel: "Panel lateral de Gaolda Agents",
       agentDockTitle: "Agents",
       terminalsDockTitle: "Terminales / CLIs",
+      contextAutoCompactLabel: "Auto-compact",
+      contextAutoCompactTooltip:
+        "Compactación proporcional automática activa: resume turnos viejos antes de llenar el contexto del modelo.",
       expandAgents: "Abrir Agents a pantalla completa",
       closeAgentDock: "Ocultar panel de agentes",
     },
@@ -1362,6 +1391,10 @@ export const MESSAGES: Record<Locale, Messages> = {
         mcpNamePlaceholder: "github-tools",
         mcpTransportLabel: "Transporte MCP",
         mcpTargetLabel: "Comando o URL MCP",
+        mcpArgsLabel: "Argumentos MCP (opcional)",
+        mcpArgsPlaceholder: "-y @modelcontextprotocol/server-filesystem .",
+        mcpEnvKeysLabel: "Variables de entorno (solo nombres)",
+        mcpEnvKeysPlaceholder: "GITHUB_TOKEN, API_KEY",
         addMcpBtn: "Agregar MCP",
         emptyMcp: "No hay servidores MCP registrados todavía.",
         probeToolsBtn: "Listar herramientas",
@@ -1400,6 +1433,27 @@ export const MESSAGES: Record<Locale, Messages> = {
         applyFileBtn: "Aplicar archivo",
         appliedBadge: "Aplicado",
         appliedFilePrefix: "Archivo actualizado:",
+      },
+      terminalDeck: {
+        noProjectHint: "Abre o registra una carpeta para lanzar terminales y CLIs paralelos.",
+        newShellBtn: "Terminal",
+        notInstalledHint: "No instalado en PATH",
+        isolateBranchToggle: "Rama aislada (Worktree)",
+        layoutLabel: "Distribución de terminales",
+        sharedBusBtn: "Bus compartido",
+        offlineNote: "Modo Offline activo: claves API cloud limpiadas del entorno de terminales.",
+        emptyState:
+          "Lanza una terminal interactiva o cualquier CLI detectado (OpenCode, Claude, Codex, Gemini, Pi, AGY) en 1 clic.",
+        cleanDiff: "Sin cambios pendientes en este worktree.",
+        diffBtn: "Diff",
+        mergeBtn: "Merge",
+        resumeBtn: "Reanudar",
+        stopBtn: "Detener",
+        closePaneBtn: "Cerrar panel",
+        sendInputPlaceholder: "Enviar comando a esta terminal…",
+        emptyBus: "Sin mensajes en .gaolda/bus/messages.jsonl todavía.",
+        busInputPlaceholder: "Publicar nota de coordinación al bus compartido…",
+        busSendBtn: "Publicar",
       },
     },
     onboarding: {
@@ -1647,6 +1701,9 @@ export const MESSAGES: Record<Locale, Messages> = {
       agentDockLabel: "Gaolda Agents side panel",
       agentDockTitle: "Agents",
       terminalsDockTitle: "Terminals / CLIs",
+      contextAutoCompactLabel: "Auto-compact",
+      contextAutoCompactTooltip:
+        "Automatic proportional context compaction is active: summarizes older turns before hitting the model's context limit.",
       expandAgents: "Open Agents full screen",
       closeAgentDock: "Hide agent panel",
     },
@@ -2146,6 +2203,10 @@ export const MESSAGES: Record<Locale, Messages> = {
         mcpNamePlaceholder: "github-tools",
         mcpTransportLabel: "MCP transport",
         mcpTargetLabel: "MCP command or URL",
+        mcpArgsLabel: "MCP arguments (optional)",
+        mcpArgsPlaceholder: "-y @modelcontextprotocol/server-filesystem .",
+        mcpEnvKeysLabel: "Env var names (keys only)",
+        mcpEnvKeysPlaceholder: "GITHUB_TOKEN, API_KEY",
         addMcpBtn: "Add MCP",
         emptyMcp: "No MCP servers configured yet.",
         probeToolsBtn: "List Tools",
@@ -2184,6 +2245,27 @@ export const MESSAGES: Record<Locale, Messages> = {
         applyFileBtn: "Apply File",
         appliedBadge: "Applied",
         appliedFilePrefix: "Updated file:",
+      },
+      terminalDeck: {
+        noProjectHint: "Open or register a folder to launch parallel terminals and CLIs.",
+        newShellBtn: "Terminal",
+        notInstalledHint: "Not installed on PATH",
+        isolateBranchToggle: "Isolated branch (Worktree)",
+        layoutLabel: "Terminal pane layout",
+        sharedBusBtn: "Shared Bus",
+        offlineNote: "Offline Mode active: cloud API keys scrubbed from terminal environments.",
+        emptyState:
+          "Launch an interactive shell or any detected CLI (OpenCode, Claude, Codex, Gemini, Pi, AGY) in 1 click.",
+        cleanDiff: "No pending changes in this worktree.",
+        diffBtn: "Diff",
+        mergeBtn: "Merge",
+        resumeBtn: "Resume",
+        stopBtn: "Stop",
+        closePaneBtn: "Close pane",
+        sendInputPlaceholder: "Send input to this terminal…",
+        emptyBus: "No coordination messages in .gaolda/bus/messages.jsonl yet.",
+        busInputPlaceholder: "Publish coordination note to shared bus…",
+        busSendBtn: "Publish",
       },
     },
     onboarding: {
