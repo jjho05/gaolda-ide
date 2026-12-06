@@ -37,7 +37,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZCODYzMUI4QjQxNzE1QkYKUldTL0ZSZTB1REdHYTd6dDRoNmw0Q015L0lUdWZFc0pwWG1YZytTUzZxTERIV2dBM0RPYk10TTYK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCMTI3RUIyQjMxQkY2OTgKUldTWTlodXpzbjRTcXdsVTRiemhFTlhOV2xmbEJhTE9KcVpNTnVUSE1jWHBxbERLS3dHWXhoaTMK",
       "endpoints": ["https://github.com/jjho05/gaolda-ide/releases/latest/download/latest.json"],
       "windows": {
         "installMode": "passive"
