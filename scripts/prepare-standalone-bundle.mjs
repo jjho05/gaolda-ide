@@ -96,27 +96,135 @@ export function checkSelfContainedNodeBinary(nodeBinaryPath, targetTriple) {
   return { ok: true, reason: null };
 }
 
+const TARGET_PLATFORM_PREBUILDS = Object.freeze({
+  "aarch64-apple-darwin": new Set(["darwin-arm64", "darwin-universal"]),
+  "x86_64-apple-darwin": new Set(["darwin-x64", "darwin-universal"]),
+  "x86_64-unknown-linux-gnu": new Set(["linux-x64"]),
+  "aarch64-unknown-linux-gnu": new Set(["linux-arm64"]),
+  "x86_64-pc-windows-msvc": new Set(["win32-x64"]),
+  "aarch64-pc-windows-msvc": new Set(["win32-arm64"]),
+});
+
+const PLATFORM_ARCH_ENTRY_RE =
+  /^(?:darwin|win32|linux|linuxmusl|android|ios)[-_](?:arm64(?:-simulator)?|arm|ia32|x64(?:-simulator)?|x86_64|universal)(?:\.node)?$/i;
+const DOC_OR_TEST_DIR_NAMES = new Set([
+  "__tests__",
+  "tests",
+  "test",
+  "docs",
+  "example",
+  "examples",
+]);
+const DOC_MARKDOWN_RE =
+  /^(?:readme|changelog|history|contributing|authors|security)(?:\.[^.]+)?\.md$/i;
+const DSH_ASSET_SEGMENT_RE = /(?:^|[/\\])(?:assets|skills|references|devtools)(?:[/\\]|$)/i;
+
+function shouldPreserveTypeDeclaration(fullPath) {
+  // Monaco Editor's worker can inspect bundled TypeScript lib definitions at runtime.
+  const normalized = fullPath.replace(/\\/g, "/");
+  return normalized.includes("/monaco-editor-core/esm/");
+}
+
+function isPrebuildContainer(dirPath) {
+  const normalized = dirPath.replace(/\\/g, "/");
+  return /(?:^|\/)(?:prebuilds|native\/bin)$/.test(normalized);
+}
+
 /**
- * Removes symlinks (.bin shims) and non-runtime build caches (.turbo) from staged dependencies
- * so Tauri's resource copier and macOS codesign handle the bundle cleanly across all OSes.
+ * Removes symlinks (.bin shims), pnpm store locks, source maps, type declarations,
+ * foreign-target native prebuilds, and non-runtime docs/tests from staged dependencies
+ * so standalone bundles stay lean and codesign cleanly across all OSes.
  *
  * @param {string} rootDir
+ * @param {string} [targetTriple]
  */
-function stripNonRuntimeArtifacts(rootDir) {
+export function stripNonRuntimeArtifacts(rootDir, targetTriple = detectHostTargetTriple()) {
   if (!fs.existsSync(rootDir)) return;
-  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
-    const fullPath = path.join(rootDir, entry.name);
-    if (entry.name === ".bin" || entry.name === ".turbo") {
-      fs.rmSync(fullPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-      continue;
-    }
-    const stat = fs.lstatSync(fullPath);
-    if (stat.isSymbolicLink()) {
-      fs.rmSync(fullPath, { force: true });
-    } else if (stat.isDirectory()) {
-      stripNonRuntimeArtifacts(fullPath);
+  const keepPrebuilds = TARGET_PLATFORM_PREBUILDS[targetTriple] ?? new Set();
+  const rootNormalized = path.resolve(rootDir);
+
+  function walk(dir) {
+    const inPrebuildDir = isPrebuildContainer(dir);
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      const relPosix = path.relative(rootNormalized, fullPath).replace(/\\/g, "/");
+
+      if (entry.name === ".bin" || entry.name === ".turbo" || entry.name === ".pnpm") {
+        fs.rmSync(fullPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        continue;
+      }
+
+      if (inPrebuildDir && PLATFORM_ARCH_ENTRY_RE.test(entry.name)) {
+        const normalizedArch = entry.name
+          .toLowerCase()
+          .replace(/\.node$/, "")
+          .replace(/_/g, "-");
+        if (keepPrebuilds.size > 0 && !keepPrebuilds.has(normalizedArch)) {
+          fs.rmSync(fullPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+          continue;
+        }
+      }
+
+      const stat = fs.lstatSync(fullPath);
+      if (stat.isSymbolicLink()) {
+        fs.rmSync(fullPath, { force: true });
+        continue;
+      }
+
+      if (stat.isDirectory()) {
+        const inGaoldaPkg = /(?:^|\/)node_modules\/@gaolda\/[^/]+$/.test(
+          path.dirname(fullPath).replace(/\\/g, "/"),
+        );
+        if (
+          inGaoldaPkg &&
+          (entry.name === "src" || entry.name === "tests" || entry.name === "__tests__")
+        ) {
+          fs.rmSync(fullPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+          continue;
+        }
+        if (
+          relPosix.includes("node_modules/") &&
+          !relPosix.includes("@deepseek-ai/") &&
+          DOC_OR_TEST_DIR_NAMES.has(entry.name)
+        ) {
+          fs.rmSync(fullPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+          continue;
+        }
+        walk(fullPath);
+        continue;
+      }
+
+      if (!stat.isFile()) continue;
+
+      if (entry.name.endsWith(".map") || entry.name.endsWith(".tsbuildinfo")) {
+        fs.rmSync(fullPath, { force: true });
+        continue;
+      }
+
+      if (/\.d\.[cm]?ts$/.test(entry.name) && !shouldPreserveTypeDeclaration(fullPath)) {
+        fs.rmSync(fullPath, { force: true });
+        continue;
+      }
+
+      if (
+        relPosix.includes("node_modules/") &&
+        DOC_MARKDOWN_RE.test(entry.name) &&
+        !DSH_ASSET_SEGMENT_RE.test(relPosix)
+      ) {
+        fs.rmSync(fullPath, { force: true });
+        continue;
+      }
+
+      if (
+        entry.name === "tsconfig.json" &&
+        /(?:^|\/)node_modules\/@gaolda\/[^/]+\//.test(relPosix)
+      ) {
+        fs.rmSync(fullPath, { force: true });
+      }
     }
   }
+
+  walk(rootNormalized);
 }
 
 /**
@@ -205,22 +313,18 @@ export function prepareStandaloneBundle(options = {}) {
     }
 
     const hasWorkspace = fs.existsSync(path.join(repoRoot, "pnpm-workspace.yaml"));
-    const stageDirs = [
-      ...(hasWorkspace ? [] : [["packages/daemon/dist", "packages/daemon/dist"]]),
-      ["packages/theia-ide/dist", "packages/theia-ide/dist"],
-      ["packages/theia-ide/lib", "packages/theia-ide/lib"],
-      ["packages/agent-harness/dist", "packages/agent-harness/dist"],
-    ];
-    for (const [srcRel, dstRel] of stageDirs) {
-      const srcAbs = path.join(repoRoot, srcRel);
-      if (fs.existsSync(srcAbs)) {
-        fs.cpSync(srcAbs, path.join(resourcesDir, dstRel), { recursive: true, force: true });
-      }
-    }
-
-    // Deploy production node_modules alongside bundled daemon when staging a real workspace.
-    // Force hoisted linker so Tauri resource bundler copies real directories instead of .pnpm symlinks.
     if (hasWorkspace) {
+      // Production node_modules deployed below already includes @gaolda/theia-ide & @gaolda/agent-harness;
+      // drop any stale Resources/packages copy to avoid shipping ~86 MiB twice.
+      fs.rmSync(path.join(resourcesDir, "packages"), {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 50,
+      });
+
+      // Deploy production node_modules alongside bundled daemon when staging a real workspace.
+      // Force hoisted linker so Tauri resource bundler copies real directories instead of .pnpm symlinks.
       const daemonBundleDir = path.join(resourcesDir, "daemon");
       fs.rmSync(daemonBundleDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       execFileSync(
@@ -236,7 +340,21 @@ export function prepareStandaloneBundle(options = {}) {
         ],
         { cwd: repoRoot, stdio: "inherit", shell: process.platform === "win32" },
       );
-      stripNonRuntimeArtifacts(daemonBundleDir);
+      stripNonRuntimeArtifacts(daemonBundleDir, targetTriple);
+    } else {
+      const stageDirs = [
+        ["packages/daemon/dist", "packages/daemon/dist"],
+        ["packages/theia-ide/dist", "packages/theia-ide/dist"],
+        ["packages/theia-ide/lib", "packages/theia-ide/lib"],
+        ["packages/agent-harness/dist", "packages/agent-harness/dist"],
+      ];
+      for (const [srcRel, dstRel] of stageDirs) {
+        const srcAbs = path.join(repoRoot, srcRel);
+        if (fs.existsSync(srcAbs)) {
+          fs.cpSync(srcAbs, path.join(resourcesDir, dstRel), { recursive: true, force: true });
+        }
+      }
+      stripNonRuntimeArtifacts(path.join(resourcesDir, "packages"), targetTriple);
     }
 
     fs.writeFileSync(manifestDestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");

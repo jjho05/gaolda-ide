@@ -7,6 +7,7 @@ import {
   detectHostTargetTriple,
   prepareStandaloneBundle,
   resolveSidecarFilename,
+  stripNonRuntimeArtifacts,
 } from "../prepare-standalone-bundle.mjs";
 import { applyReleaseVersion, parseReleaseVersion } from "../set-release-version.mjs";
 import { runStress8gbOfflineSuite } from "../stress-8gb-offline.mjs";
@@ -141,6 +142,63 @@ describe("Milestone 4 standalone packaging & 8 GB Eco stress scripts", () => {
         "utf8",
       );
       assert.match(cargoToml, /version = "0\.2\.5"/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it("prunes source maps, foreign prebuilds, non-runtime docs/src while keeping Monaco libs and dsh skills", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-prune-test-"));
+    try {
+      const keepFiles = [
+        "dist/index.js",
+        "node_modules/@gaolda/theia-ide/dist/index.js",
+        "node_modules/@gaolda/theia-ide/lib/backend/main.js",
+        "node_modules/better-sqlite3/prebuilds/darwin-arm64.node",
+        "node_modules/node-pty/prebuilds/darwin-arm64/pty.node",
+        "node_modules/@deepseek-ai/dsh-experimental-cua-macos/native/bin/darwin-arm64/helper",
+        "node_modules/@theia/monaco-editor-core/esm/vs/editor/editor.api.d.ts",
+        "node_modules/@deepseek-ai/dsh-skill-office/assets/office-xlsx/SKILL.md",
+        "node_modules/@deepseek-ai/dsh/docs/locate-docs.md",
+        "node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools/models/issues/issue.md",
+        "node_modules/some-pkg/index.js",
+      ];
+      const dropFiles = [
+        "dist/index.js.map",
+        "dist/index.d.ts",
+        "node_modules/.pnpm/lock.yaml",
+        "node_modules/.bin/tsc",
+        "node_modules/@gaolda/theia-ide/src/index.ts",
+        "node_modules/@gaolda/theia-ide/tests/index.test.ts",
+        "node_modules/@gaolda/theia-ide/tsconfig.json",
+        "node_modules/better-sqlite3/prebuilds/win32-x64.node",
+        "node_modules/better-sqlite3/prebuilds/linux-x64.node",
+        "node_modules/better-sqlite3/prebuilds/linuxmusl-x64.node",
+        "node_modules/node-pty/prebuilds/win32-x64/conpty.node",
+        "node_modules/node-pty/prebuilds/darwin-x64/pty.node",
+        "node_modules/bare-fs/prebuilds/android-arm64/bare-fs.bare",
+        "node_modules/@deepseek-ai/dsh-experimental-cua-macos/native/bin/darwin-x64/helper",
+        "node_modules/openai/index.d.mts",
+        "node_modules/openai/README.md",
+        "node_modules/some-pkg/docs/guide.md",
+        "node_modules/some-pkg/__tests__/unit.test.js",
+        "node_modules/some-pkg/dist/index.js.map",
+      ];
+
+      for (const rel of [...keepFiles, ...dropFiles]) {
+        const full = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, `stub:${rel}\n`, "utf8");
+      }
+
+      stripNonRuntimeArtifacts(tmp, "aarch64-apple-darwin");
+
+      for (const rel of keepFiles) {
+        assert.equal(fs.existsSync(path.join(tmp, rel)), true, `expected kept file: ${rel}`);
+      }
+      for (const rel of dropFiles) {
+        assert.equal(fs.existsSync(path.join(tmp, rel)), false, `expected pruned file: ${rel}`);
+      }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
