@@ -221,7 +221,7 @@ export function installLocalVsix(opts: {
     throw new InvalidVsixError("Invalid .vsix manifest identifiers");
   }
 
-  const id = `${publisher}.${name}`;
+  const id = `${publisher}.${name}`.toLowerCase();
   const managedRoot = path.resolve(opts.pluginsDir);
   const installPath = path.resolve(managedRoot, `${id}-${version}`);
   const relRoot = path.relative(managedRoot, installPath);

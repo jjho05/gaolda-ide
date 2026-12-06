@@ -413,7 +413,7 @@ export function SpecGraphView({
             className="gaolda-btn gaolda-btn--compact"
             onClick={() => setShowCreateForm((prev) => !prev)}
           >
-            {showCreateForm ? "×" : `+ ${t.createNodeBtn}`}
+            {showCreateForm ? "×" : t.createNodeBtn}
           </button>
           <button
             type="button"
@@ -502,7 +502,7 @@ export function SpecGraphView({
               className="gaolda-btn gaolda-btn--compact"
               onClick={() => setShowCreateForm(true)}
             >
-              + {t.createNodeBtn}
+              {t.createNodeBtn}
             </button>
           </div>
         </div>

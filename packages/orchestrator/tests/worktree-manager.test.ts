@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  WorktreeGitError,
   createGitWorktree,
   defaultGitRunner,
   discardGitWorktree,
@@ -101,5 +102,41 @@ describe("Multi-Repo Git Worktree Manager (Review Focus #2)", () => {
     await discardGitWorktree({ repoPath: repo, worktree: wt });
     expect(fs.existsSync(wt.path)).toBe(false);
     expect(fs.existsSync(path.join(repo, "scratch.txt"))).toBe(false);
+  });
+
+  it("Sprint 4: guards non-Git dirs, 0-commit repos, dirty main trees, and auto-aborts merge conflicts", async () => {
+    const nonGit = makeTempDir("gaolda-wt-nongit-");
+    await expect(
+      createGitWorktree({ projectId: "p1", repoPath: nonGit, taskId: "feat-1" }),
+    ).rejects.toMatchObject({ code: "NOT_A_GIT_REPO" });
+
+    const unborn = makeTempDir("gaolda-wt-unborn-");
+    await defaultGitRunner(unborn, ["init", "-b", "main"]);
+    await expect(
+      createGitWorktree({ projectId: "p1", repoPath: unborn, taskId: "feat-1" }),
+    ).rejects.toMatchObject({ code: "NO_COMMITS" });
+
+    const repo = await initTempGitRepo();
+    const wt = await createGitWorktree({ projectId: "p1", repoPath: repo, taskId: "conflict-t" });
+    fs.writeFileSync(path.join(wt.path, "README.md"), "# Worktree Version\n", "utf8");
+
+    // Dirty main tree blocks merge cleanly
+    fs.writeFileSync(path.join(repo, "dirty.txt"), "unsaved\n", "utf8");
+    await expect(
+      mergeGitWorktree({ repoPath: repo, worktree: wt, strategy: "squash" }),
+    ).rejects.toThrow(WorktreeGitError);
+    fs.rmSync(path.join(repo, "dirty.txt"));
+
+    // Conflict on main triggers automatic rollback leaving main clean
+    fs.writeFileSync(path.join(repo, "README.md"), "# Main Conflict Version\n", "utf8");
+    await defaultGitRunner(repo, ["add", "README.md"]);
+    await defaultGitRunner(repo, ["commit", "-m", "main conflict"]);
+
+    await expect(
+      mergeGitWorktree({ repoPath: repo, worktree: wt, strategy: "merge" }),
+    ).rejects.toMatchObject({ code: "MERGE_CONFLICT" });
+    const { stdout: statusAfter } = await defaultGitRunner(repo, ["status", "--porcelain"]);
+    expect(statusAfter.trim()).toBe("");
+    await discardGitWorktree({ repoPath: repo, worktree: wt });
   });
 });

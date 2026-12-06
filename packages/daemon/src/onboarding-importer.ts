@@ -700,7 +700,7 @@ export function importExternalEditor(
 
         if (opts.store) {
           const record = InstalledVsixSchema.parse({
-            id: ext.id,
+            id: ext.id.toLowerCase(),
             publisher: ext.publisher,
             name: ext.name,
             version: ext.version,

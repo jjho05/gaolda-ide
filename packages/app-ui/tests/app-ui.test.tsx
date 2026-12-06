@@ -3795,4 +3795,171 @@ describe("Desktop Auto-Updater & Settings UI", () => {
       );
     });
   });
+
+  it("Sprint 4: pre-fills CursorOverlay from editor context bridge, supports Cancel & Apply All, allows clearing numeric settings, and shows Settings empty search state", async () => {
+    const project = {
+      id: "proj-s4",
+      name: "s4-repo",
+      path: "/tmp/s4-repo",
+      createdAt: "2026-12-06T12:00:00.000Z",
+    };
+    let resolvePendingInline!: (val: unknown) => void;
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "hardware.snapshot") return makeEcoHardware();
+      if (method === "projects.list") return [project];
+      if (method === "ide.status" || method === "ide.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49921",
+          workspacePath: project.path,
+          pid: 7101,
+        };
+      }
+      if (method === "agent.status" || method === "agent.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49922",
+          workspacePath: project.path,
+          pid: 7102,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "settings.get") {
+        return {
+          locale: "es",
+          theme: "gaolda-dark",
+          startupMode: "ide",
+          offlineMode: false,
+          onboardingCompleted: true,
+        };
+      }
+      if (method === "editorSettings.get") {
+        return { "editor.fontSize": 13, "files.autoSaveDelay": 1000 };
+      }
+      if (method === "editorSettings.set") {
+        return { "editor.fontSize": 13, "files.autoSaveDelay": 1000, ...params };
+      }
+      if (method === "projects.listFiles") {
+        return { projectId: project.id, files: ["src/a.ts", "src/b.ts"], truncated: false };
+      }
+      if (method === "cursor.getEditorContext") {
+        return {
+          filePath: "src/b.ts",
+          startLine: 12,
+          endLine: 28,
+          selectedText: "export const x = 1;",
+          updatedAt: "2026-12-06T12:00:00.000Z",
+        };
+      }
+      if (method === "cursor.inlineEdit") {
+        return new Promise((resolve) => {
+          resolvePendingInline = resolve;
+        });
+      }
+      if (method === "cursor.composer") {
+        return {
+          id: "cmp-1",
+          projectId: project.id,
+          prompt: String(params?.prompt ?? ""),
+          summary: "Update 2 files",
+          contextItems: [],
+          changes: [
+            {
+              filePath: "src/a.ts",
+              baseHash: "h1",
+              action: "modify",
+              proposedContent: "export const a = 2;\n",
+              diffPreview: "@@ -1,1 +1,1 @@\n-a=1\n+a=2",
+              status: "pending",
+            },
+            {
+              filePath: "src/b.ts",
+              baseHash: "h2",
+              action: "modify",
+              proposedContent: "export const b = 2;\n",
+              diffPreview: "@@ -1,1 +1,1 @@\n-b=1\n+b=2",
+              status: "pending",
+            },
+          ],
+          modelUsed: "mock",
+          createdAt: "2026-12-06T12:00:00.000Z",
+        };
+      }
+      if (method === "cursor.applyComposerChange") {
+        return { applied: true, newHash: "h-new" };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} />);
+
+    await waitFor(() => expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument());
+
+    // Open CursorOverlay (Cmd+Alt+K) -> auto-prefilled from cursor.getEditorContext!
+    fireEvent.keyDown(window, { key: "k", code: "KeyK", metaKey: true, altKey: true });
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(within(dialog).getByLabelText(/Ruta relativa del archivo/i)).toHaveValue("src/b.ts");
+      expect(within(dialog).getByLabelText(/Línea inicio/i)).toHaveValue(12);
+      expect(within(dialog).getByLabelText(/Línea fin/i)).toHaveValue(28);
+    });
+
+    // Start Inline Edit and click Cancel before resolution -> unlocks UI cleanly
+    fireEvent.change(within(dialog).getByLabelText(/Instrucción de edición/i), {
+      target: { value: "Refactor" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Generar diff/i }));
+    const cancelBtn = await within(dialog).findByRole("button", { name: /^Cancelar$/i });
+    fireEvent.click(cancelBtn);
+    resolvePendingInline({
+      id: "ie-stale",
+      filePath: "src/b.ts",
+      baseHash: "h",
+      instruction: "Refactor",
+      startLine: 12,
+      endLine: 28,
+      hunks: [],
+      modelUsed: "mock",
+      createdAt: "2026-12-06T12:00:00.000Z",
+    });
+
+    // Switch to Composer -> Run -> Apply All applies both files sequentially
+    fireEvent.click(within(dialog).getByRole("tab", { name: /Composer/i }));
+    fireEvent.change(within(dialog).getByLabelText(/Instrucción de Composer/i), {
+      target: { value: "Update @file:src/a.ts and @file:src/b.ts" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Generar plan/i }));
+    const applyAllBtn = await within(dialog).findByRole("button", {
+      name: /Aplicar bloques aceptados/i,
+    });
+    fireEvent.click(applyAllBtn);
+    await waitFor(() => {
+      expect(call.mock.calls.filter(([m]) => m === "cursor.applyComposerChange")).toHaveLength(2);
+    });
+
+    // Escape closes CursorOverlay
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    // Settings numeric input clearing + searchNoResults empty state
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() => expect(screen.getByPlaceholderText(/Buscar ajustes/i)).toBeInTheDocument());
+
+    const searchInput = screen.getByPlaceholderText(/Buscar ajustes/i);
+    fireEvent.change(searchInput, { target: { value: "zzzz_nonexistent_setting_xyz" } });
+    expect(await screen.findByTestId("settings-search-empty")).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /avanzad/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Editor de texto/i }));
+    const fontSizeInput = (await screen.findByLabelText(/Font Size/i)) as HTMLInputElement;
+    // User can clear the numeric field completely while typing a new value
+    fireEvent.change(fontSizeInput, { target: { value: "" } });
+    expect(fontSizeInput.value).toBe("");
+    fireEvent.change(fontSizeInput, { target: { value: "16" } });
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("editorSettings.set", { "editor.fontSize": 16 }),
+    );
+  });
 });

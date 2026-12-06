@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
+import dns from "node:dns/promises";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
@@ -46,6 +48,113 @@ function safeResolveInsideRepo(repoRoot: string, relTarget: string): string {
     throw new Error(`Context path "${relTarget}" escapes repository root`);
   }
   return resolved;
+}
+
+function readBoundedTextFile(
+  absPath: string,
+  maxBytes: number,
+): { text: string; truncated: boolean } {
+  const stat = fs.statSync(absPath);
+  const limit = Math.max(1024, Math.floor(maxBytes));
+  if (stat.size <= limit) {
+    return { text: fs.readFileSync(absPath, "utf8"), truncated: false };
+  }
+  const buf = Buffer.allocUnsafe(limit);
+  const fd = fs.openSync(absPath, "r");
+  try {
+    const bytesRead = fs.readSync(fd, buf, 0, limit, 0);
+    return { text: buf.subarray(0, bytesRead).toString("utf8"), truncated: true };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function isBlockedPrivateIp(ip: string): boolean {
+  const normalized = ip
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split(".").map((n) => Number.parseInt(n, 10));
+    const [a = 0, b = 0] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // Cloud metadata / link-local
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // multicast/reserved
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    if (normalized === "::" || normalized === "::1") return true;
+    if (normalized.startsWith("::ffff:")) {
+      return isBlockedPrivateIp(normalized.slice(7));
+    }
+    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // ULA fc00::/7
+    if (
+      normalized.startsWith("fe8") ||
+      normalized.startsWith("fe9") ||
+      normalized.startsWith("fea") ||
+      normalized.startsWith("feb")
+    ) {
+      return true; // link-local fe80::/10
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Validates that a remote `@web:` / `@docs:` URL does not target loopback, RFC1918 private LAN,
+ * link-local, or cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`, etc.).
+ */
+export async function validateSafeRemoteContextUrl(
+  rawUrl: string,
+  opts: { skipDnsLookup?: boolean } = {},
+): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid remote context URL: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Unsupported URL protocol "${parsed.protocol}" for remote context`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Remote context URL must not contain embedded credentials");
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    hostname === "metadata.google.internal" ||
+    isBlockedPrivateIp(hostname)
+  ) {
+    throw new Error(`SSRF blocked: private or metadata host "${hostname}" is not allowed`);
+  }
+
+  if (!opts.skipDnsLookup && net.isIP(hostname) === 0) {
+    try {
+      const addresses = await dns.lookup(hostname, { all: true });
+      for (const addr of addresses) {
+        if (isBlockedPrivateIp(addr.address)) {
+          throw new Error(
+            `SSRF blocked: host "${hostname}" resolved to private/link-local IP "${addr.address}"`,
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("SSRF blocked:")) {
+        throw err;
+      }
+      // Unresolvable host will fail cleanly in fetch()
+    }
+  }
+  return parsed;
 }
 
 function truncateToTokens(
@@ -149,8 +258,13 @@ export async function resolveContextMentions(
       if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
         throw new Error(`Referenced file not found: ${mention.target}`);
       }
-      const raw = fs.readFileSync(abs, "utf8");
-      const { text, truncated } = truncateToTokens(raw, perItemBudget);
+      const bounded = readBoundedTextFile(abs, Math.max(16_384, perItemBudget * 5));
+      const truncatedResult = truncateToTokens(bounded.text, perItemBudget);
+      const text =
+        bounded.truncated && !truncatedResult.truncated
+          ? `${truncatedResult.text}\n... [truncated to fit context budget]`
+          : truncatedResult.text;
+      const truncated = bounded.truncated || truncatedResult.truncated;
       const tokens = estimateTokens(text);
       remainingTokens -= tokens;
       resolved.push(
@@ -249,7 +363,10 @@ export async function resolveContextMentions(
       if (mention.kind === "docs" && !isRemoteUrl && mention.target) {
         // Local markdown doc inside repo works 100% offline
         const abs = safeResolveInsideRepo(repoRoot, mention.target);
-        const raw = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : "";
+        const raw =
+          fs.existsSync(abs) && fs.statSync(abs).isFile()
+            ? readBoundedTextFile(abs, Math.max(16_384, perItemBudget * 5)).text
+            : "";
         const { text, truncated } = truncateToTokens(raw || "(doc not found)", perItemBudget);
         const tokens = estimateTokens(text);
         remainingTokens -= tokens;
@@ -275,8 +392,13 @@ export async function resolveContextMentions(
         throw new Error(`@${mention.kind} requires a valid http(s) URL`);
       }
 
+      await validateSafeRemoteContextUrl(mention.target, {
+        skipDnsLookup: opts.fetchImpl !== undefined,
+      });
+
       const res = await fetchFn(mention.target, {
         method: "GET",
+        redirect: "error",
         signal: AbortSignal.timeout(8_000),
       });
       if (!res.ok) {

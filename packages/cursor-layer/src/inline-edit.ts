@@ -28,10 +28,47 @@ function stripMarkdownCodeFence(text: string): string {
   return match?.[1] !== undefined ? match[1] : trimmed;
 }
 
+const MAX_LCS_CELLS = 4_000_000;
+const MAX_ROLLBACK_FILES = 25;
+
+/**
+ * Writes a pre-write rollback snapshot under `<repoRoot>/.gaolda/rollback/` before
+ * mutating a user file on disk so every AI edit can be recovered cleanly.
+ */
+export function writeRollbackSnapshot(
+  repoPath: string,
+  relFilePath: string,
+  originalContent: string,
+): string | null {
+  try {
+    const rollbackDir = path.join(path.resolve(repoPath), ".gaolda", "rollback");
+    fs.mkdirSync(rollbackDir, { recursive: true });
+    const safeName = relFilePath.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-80);
+    const stamp = `${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+    const snapPath = path.join(rollbackDir, `${stamp}-${safeName}.bak`);
+    fs.writeFileSync(snapPath, originalContent, "utf8");
+
+    // Bound rollback history to avoid unbounded disk growth
+    const entries = fs
+      .readdirSync(rollbackDir)
+      .filter((name) => name.endsWith(".bak"))
+      .sort();
+    while (entries.length > MAX_ROLLBACK_FILES) {
+      const oldest = entries.shift();
+      if (oldest) {
+        fs.rmSync(path.join(rollbackDir, oldest), { force: true });
+      }
+    }
+    return snapPath;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Computes line-level diff hunks between `originalLines` (starting at 1-based `startLine`)
- * and `proposedLines` using an exact LCS alignment so each changed block can be independently
- * accepted or rejected.
+ * and `proposedLines`. Uses exact LCS alignment for normal edits and switches to an O(m + n)
+ * prefix/suffix trimmed block diff when `m * n > 4_000_000` (protecting against OOM/freeze on huge files).
  */
 export function computeLineHunks(
   originalLines: readonly string[],
@@ -40,6 +77,38 @@ export function computeLineHunks(
 ): InlineEditHunk[] {
   const m = originalLines.length;
   const n = proposedLines.length;
+
+  // Big-doc guard (Chaos QA C01): prevent O(m*n) heap blowup on huge files (> ~2,000x2,000 lines)
+  if (m * n > MAX_LCS_CELLS) {
+    let prefix = 0;
+    while (prefix < m && prefix < n && originalLines[prefix] === proposedLines[prefix]) {
+      prefix++;
+    }
+    let suffix = 0;
+    while (
+      suffix < m - prefix &&
+      suffix < n - prefix &&
+      originalLines[m - 1 - suffix] === proposedLines[n - 1 - suffix]
+    ) {
+      suffix++;
+    }
+    const origSlice = originalLines.slice(prefix, m - suffix);
+    const propSlice = proposedLines.slice(prefix, n - suffix);
+    if (origSlice.length === 0 && propSlice.length === 0) {
+      return [];
+    }
+    return [
+      {
+        id: "hunk-1",
+        startLine: startLine + prefix,
+        endLine: startLine + Math.max(prefix, m - suffix - 1),
+        originalLines: [...origSlice],
+        proposedLines: [...propSlice],
+        status: "pending",
+      },
+    ];
+  }
+
   const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
 
   for (let i = m - 1; i >= 0; i--) {
@@ -199,6 +268,7 @@ export function applyInlineEditHunks(opts: {
   }
 
   const updatedContent = lines.join("\n");
+  writeRollbackSnapshot(opts.repoPath, opts.proposal.filePath, currentContent);
   const tmpPath = `${absPath}.gaolda-edit-${crypto.randomBytes(4).toString("hex")}.tmp`;
   fs.writeFileSync(tmpPath, updatedContent, "utf8");
   fs.renameSync(tmpPath, absPath);

@@ -110,6 +110,56 @@ function matchesQuery(query: string, ...fields: string[]): boolean {
   return fields.some((field) => field.toLowerCase().includes(q));
 }
 
+function NumericSettingInput({
+  id,
+  value,
+  min,
+  max,
+  step,
+  onCommit,
+}: {
+  id: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  return (
+    <input
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      className="gaolda-input gaolda-input--number"
+      value={draft}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const val = Number.parseInt(raw, 10);
+        if (Number.isInteger(val) && val >= min && val <= max) {
+          onCommit(val);
+        }
+      }}
+      onBlur={() => {
+        const val = Number.parseInt(draft, 10);
+        if (Number.isInteger(val) && val >= min && val <= max) {
+          onCommit(val);
+        } else {
+          setDraft(String(value));
+        }
+      }}
+    />
+  );
+}
+
 export function SettingsView({
   client,
   pickFile,
@@ -327,16 +377,73 @@ export function SettingsView({
   }
 
   const isSearching = searchQuery.trim().length > 0;
-  const showGeneral = isSearching || activeSection === "general";
-  const showEditor = isSearching || activeSection === "editor";
-  const showFiles = isSearching || activeSection === "files";
-  const showModelos = !isSearching && activeSection === "modelos";
-  const showAgentes = !isSearching && activeSection === "agentes";
-  const showExtensiones = !isSearching && activeSection === "extensiones";
-  const showSpecGraph = !isSearching && activeSection === "spec-graph";
-  const showBrowserPreview = !isSearching && activeSection === "browser-preview";
-  const showRendimiento = !isSearching && activeSection === "rendimiento";
-  const showPrivacidad = isSearching || activeSection === "privacidad";
+  const showModelos =
+    (!isSearching && activeSection === "modelos") ||
+    (isSearching &&
+      matchesQuery(
+        searchQuery,
+        "modelos",
+        "models",
+        "model hub",
+        "gguf",
+        "ollama",
+        "lm studio",
+        "llama",
+        "cloud",
+        "api key",
+        "router",
+        t.categories.modelos,
+      ));
+  const showAgentes =
+    (!isSearching && activeSection === "agentes") ||
+    (isSearching &&
+      matchesQuery(
+        searchQuery,
+        "agentes",
+        "agents",
+        "dsh",
+        "deepseek",
+        "worktree",
+        "worktrees",
+        t.categories.agentes,
+        t.agentes.title,
+      ));
+  const showExtensiones =
+    (!isSearching && activeSection === "extensiones") ||
+    (isSearching &&
+      matchesQuery(
+        searchQuery,
+        "mcp",
+        "skills",
+        "trust",
+        "confianza",
+        "vsix",
+        "extensions",
+        "extensiones",
+        t.categories.extensiones,
+      ));
+  const showSpecGraph =
+    (!isSearching && activeSection === "spec-graph") ||
+    (isSearching && matchesQuery(searchQuery, "spec", "dag", "graph", t.categories.specGraph));
+  const showBrowserPreview =
+    (!isSearching && activeSection === "browser-preview") ||
+    (isSearching &&
+      matchesQuery(searchQuery, "browser", "preview", "cdp", t.categories.browserPreview));
+  const showRendimiento =
+    (!isSearching && activeSection === "rendimiento") ||
+    (isSearching &&
+      matchesQuery(
+        searchQuery,
+        "ram",
+        "eco",
+        "balanced",
+        "performance",
+        "rendimiento",
+        "hibernate",
+        "hibernar",
+        t.categories.rendimiento,
+        t.rendimiento.title,
+      ));
 
   const showAutoSave = matchesQuery(
     searchQuery,
@@ -445,6 +552,38 @@ export function SettingsView({
     "feria",
     t.privacidad.offlineLabel,
   );
+  const showGeneral =
+    (!isSearching && activeSection === "general") ||
+    (isSearching && (showLocale || showTheme || showStartup));
+  const showEditor =
+    (!isSearching && activeSection === "editor") ||
+    (isSearching &&
+      (showFontFamily ||
+        showFontSize ||
+        showFontLigatures ||
+        showTabSize ||
+        showInsertSpaces ||
+        showWordWrap ||
+        showFormatOnSave ||
+        showMinimap ||
+        showLineNumbers ||
+        showCursorStyle));
+  const showFiles = (!isSearching && activeSection === "files") || (isSearching && showAutoSave);
+  const showPrivacidad =
+    (!isSearching && activeSection === "privacidad") || (isSearching && showOffline);
+  const hasAnySearchMatch =
+    !isSearching ||
+    showGeneral ||
+    showEditor ||
+    showFiles ||
+    showModelos ||
+    showAgentes ||
+    showExtensiones ||
+    showSpecGraph ||
+    showBrowserPreview ||
+    showRendimiento ||
+    showPrivacidad ||
+    showAbout;
 
   return (
     <section className="gaolda-settings-layout" aria-label={t.regionLabel}>
@@ -861,18 +1000,13 @@ export function SettingsView({
                     </label>
                     <p className="gaolda-setting-desc">{t.editor.fontSizeDesc}</p>
                   </div>
-                  <input
+                  <NumericSettingInput
                     id="gaolda-ed-fontsize"
-                    type="number"
                     min={8}
                     max={36}
-                    className="gaolda-input gaolda-input--number"
                     value={editorSettings["editor.fontSize"]}
-                    onChange={(e) => {
-                      const val = Number.parseInt(e.target.value, 10);
-                      if (Number.isInteger(val) && val >= 8 && val <= 36) {
-                        void onChangeEditorSettings({ "editor.fontSize": val });
-                      }
+                    onCommit={(val) => {
+                      void onChangeEditorSettings({ "editor.fontSize": val });
                     }}
                   />
                 </div>
@@ -1149,19 +1283,14 @@ export function SettingsView({
                       </label>
                       <p className="gaolda-setting-desc">{t.files.autoSaveDelayDesc}</p>
                     </div>
-                    <input
+                    <NumericSettingInput
                       id="gaolda-files-delay"
-                      type="number"
                       min={100}
                       max={60000}
                       step={100}
-                      className="gaolda-input gaolda-input--number"
                       value={editorSettings["files.autoSaveDelay"]}
-                      onChange={(e) => {
-                        const val = Number.parseInt(e.target.value, 10);
-                        if (Number.isInteger(val) && val >= 100 && val <= 60000) {
-                          void onChangeEditorSettings({ "files.autoSaveDelay": val });
-                        }
+                      onCommit={(val) => {
+                        void onChangeEditorSettings({ "files.autoSaveDelay": val });
                       }}
                     />
                   </div>
@@ -1174,18 +1303,13 @@ export function SettingsView({
                       </label>
                       <p className="gaolda-setting-desc">{t.files.terminalFontSizeDesc}</p>
                     </div>
-                    <input
+                    <NumericSettingInput
                       id="gaolda-term-fontsize"
-                      type="number"
                       min={8}
                       max={32}
-                      className="gaolda-input gaolda-input--number"
                       value={editorSettings["terminal.integrated.fontSize"]}
-                      onChange={(e) => {
-                        const val = Number.parseInt(e.target.value, 10);
-                        if (Number.isInteger(val) && val >= 8 && val <= 32) {
-                          void onChangeEditorSettings({ "terminal.integrated.fontSize": val });
-                        }
+                      onCommit={(val) => {
+                        void onChangeEditorSettings({ "terminal.integrated.fontSize": val });
                       }}
                     />
                   </div>
@@ -1704,6 +1828,12 @@ export function SettingsView({
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {!hasAnySearchMatch && (
+          <div className="gaolda-settings-empty" data-testid="settings-search-empty">
+            <p className="gaolda-setting-desc">{t.searchNoResults}</p>
           </div>
         )}
       </div>

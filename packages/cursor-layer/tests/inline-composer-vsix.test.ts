@@ -8,10 +8,12 @@ import {
   applyComposerFileChange,
   applyInlineEditHunks,
   buildStoredZipBuffer,
+  computeLineHunks,
   generateInlineEditProposal,
   installLocalVsix,
   removeInstalledVsix,
   runComposerPlan,
+  validateSafeRemoteContextUrl,
 } from "../src/index.js";
 
 const tempDirs: string[] = [];
@@ -104,6 +106,74 @@ describe("Inline Edit Cmd/Ctrl+K & Composer (Review Focus #4)", () => {
     }
     expect(fs.readFileSync(path.join(repo, "app.ts"), "utf8")).toContain("v = 2");
     expect(fs.readFileSync(path.join(repo, "notes.txt"), "utf8")).toContain("v2 ready");
+  });
+
+  it("Sprint 4: uses O(m+n) fast diff fallback for huge files, tracks '+' hunk line offset drift, saves rollback snapshots, and blocks SSRF URLs", async () => {
+    const repo = makeTempDir("gaolda-s4-cursor-");
+    const target = path.join(repo, "multi.ts");
+    fs.writeFileSync(
+      target,
+      ["line1", "line2", "line3", "line4", "line5", "line6"].join("\n"),
+      "utf8",
+    );
+
+    // Multi-hunk diff checks cumulative '+' line offset drift
+    const plan = await runComposerPlan({
+      projectId: "proj-s4",
+      repoPath: repo,
+      prompt: "Edit @file:multi.ts",
+      offlineMode: true,
+      generator: async () => ({
+        summary: "Insert lines in hunk 1 and edit hunk 2",
+        modelUsed: "mock",
+        edits: [
+          {
+            filePath: "multi.ts",
+            action: "modify",
+            content: [
+              "line1",
+              "extraA",
+              "extraB",
+              "line2",
+              "line3",
+              "line4",
+              "line5",
+              "line6_mod",
+            ].join("\n"),
+          },
+        ],
+      }),
+    });
+
+    // First hunk inserts 2 lines (+2 offset); second hunk at original line 6 must show +8,1
+    expect(plan.changes[0]?.diffPreview).toContain("@@ -6,1 +8,1 @@");
+
+    // Apply saves rollback backup in .gaolda/rollback/
+    const firstChange = plan.changes[0];
+    expect(firstChange).toBeDefined();
+    if (firstChange) {
+      applyComposerFileChange({ repoPath: repo, change: firstChange });
+    }
+    const rollbacks = fs.readdirSync(path.join(repo, ".gaolda", "rollback"));
+    expect(rollbacks.length).toBeGreaterThanOrEqual(1);
+
+    // Huge file (> 4M cells) completes fast via trimmed single-block fallback
+    const hugeOrig = Array.from({ length: 2500 }, (_, i) => `row-${i}`);
+    const hugeProp = [...hugeOrig];
+    hugeProp[1200] = "row-1200-edited";
+    const hunks = computeLineHunks(hugeOrig, hugeProp, 1);
+    expect(hunks).toHaveLength(1);
+    expect(hunks[0]?.startLine).toBe(1201);
+
+    // Anti-SSRF blocks cloud metadata & private LAN hosts
+    await expect(
+      validateSafeRemoteContextUrl("http://169.254.169.254/latest/meta-data/", {
+        skipDnsLookup: true,
+      }),
+    ).rejects.toThrow(/SSRF blocked/i);
+    await expect(
+      validateSafeRemoteContextUrl("http://10.0.0.5/secret", { skipDnsLookup: true }),
+    ).rejects.toThrow(/SSRF blocked/i);
   });
 });
 

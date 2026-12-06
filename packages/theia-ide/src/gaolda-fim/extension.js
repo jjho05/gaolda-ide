@@ -37,6 +37,35 @@ function readDaemonConnection() {
   }
 }
 
+function sendDaemonRpcFireAndForget(conn, method, params) {
+  try {
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method,
+      params,
+    });
+    const req = http.request({
+      hostname: conn.host,
+      port: conn.port,
+      path: "/rpc",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(body),
+        Authorization: `Bearer ${conn.token}`,
+      },
+      timeout: 2000,
+    });
+    req.on("error", () => {});
+    req.on("timeout", () => req.destroy());
+    req.write(body);
+    req.end();
+  } catch {
+    // non-fatal bridge sync
+  }
+}
+
 function requestFimCompletion(conn, params, signal) {
   return new Promise((resolve) => {
     if (signal.aborted) {
@@ -205,7 +234,50 @@ function activate(context) {
   };
 
   const reg = vscode.languages.registerInlineCompletionItemProvider({ pattern: "**" }, provider);
-  context.subscriptions.push(toggleCmd, reg);
+
+  // Editor Context Bridge: sync active file path + selected line range to gaolda-daemon
+  // so Cmd+Alt+K / Cmd+Alt+I pre-fills the exact file & selection without manual typing.
+  let ctxTimer = null;
+  const syncEditorContext = (editor) => {
+    if (ctxTimer) clearTimeout(ctxTimer);
+    ctxTimer = setTimeout(() => {
+      ctxTimer = null;
+      const conn = readDaemonConnection();
+      if (!conn) return;
+      if (!editor || !editor.document || editor.document.uri.scheme !== "file") {
+        return;
+      }
+      const fsPath = editor.document.uri.fsPath || editor.document.fileName;
+      const rootFolder = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+      const relPath =
+        rootFolder && fsPath.startsWith(rootFolder)
+          ? path.relative(rootFolder, fsPath).replaceAll("\\", "/")
+          : fsPath;
+      const sel = editor.selection;
+      const startLine = sel ? sel.start.line + 1 : 1;
+      const endLine = sel ? Math.max(startLine, sel.end.line + 1) : startLine;
+      const selectedText =
+        sel && !sel.isEmpty ? editor.document.getText(sel).slice(0, 16000) : null;
+      sendDaemonRpcFireAndForget(conn, "cursor.setEditorContext", {
+        filePath: relPath,
+        startLine,
+        endLine,
+        selectedText,
+      });
+    }, 250);
+  };
+
+  const activeEditorSub = vscode.window.onDidChangeActiveTextEditor((editor) =>
+    syncEditorContext(editor),
+  );
+  const selectionSub = vscode.window.onDidChangeTextEditorSelection((ev) =>
+    syncEditorContext(ev.textEditor),
+  );
+  if (vscode.window.activeTextEditor) {
+    syncEditorContext(vscode.window.activeTextEditor);
+  }
+
+  context.subscriptions.push(toggleCmd, reg, activeEditorSub, selectionSub);
 }
 
 function deactivate() {}

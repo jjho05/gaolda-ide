@@ -238,6 +238,28 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
   };
 
   const cliExitListeners = new Map<string, (session: CliSession) => void>();
+  let latestEditorContext: {
+    filePath: string | null;
+    startLine: number | null;
+    endLine: number | null;
+    selectedText: string | null;
+    updatedAt: string | null;
+  } = {
+    filePath: null,
+    startLine: null,
+    endLine: null,
+    selectedText: null,
+    updatedAt: null,
+  };
+
+  function resolveLatestTerminalTail(projectId: string): string | undefined {
+    const sessions = cliSupervisor.listSessions(projectId);
+    const active = sessions.find((s) => s.status === "running") ?? sessions[0];
+    if (!active) return undefined;
+    const raw = cliSupervisor.getLogs(active.id).rawLog.trim();
+    if (!raw) return undefined;
+    return raw.slice(-4_000);
+  }
 
   const cliSupervisor = new ExternalCliSupervisor({
     onTurnCard: (card) => {
@@ -855,15 +877,41 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         const parsed = ResolveContextParamsSchema.parse(params);
         const project = requireProject(parsed.projectId);
         const mentions = parseContextMentions(parsed.prompt);
+        const autoTerminal = parsed.terminalOutput ?? resolveLatestTerminalTail(project.id);
         return resolveContextMentions({
           repoPath: project.path,
           mentions,
           ...(parsed.maxTotalTokens !== undefined ? { maxTotalTokens: parsed.maxTotalTokens } : {}),
           offlineMode: opts.getUiPreferences().offlineMode,
-          ...(parsed.terminalOutput !== undefined ? { terminalOutput: parsed.terminalOutput } : {}),
+          ...(autoTerminal !== undefined ? { terminalOutput: autoTerminal } : {}),
           fetchImpl: fetchFn,
         });
       });
+
+      register("cursor.setEditorContext", (params) => {
+        const parsed = z
+          .object({
+            filePath: z.string().nullable().optional(),
+            startLine: z.number().int().positive().nullable().optional(),
+            endLine: z.number().int().positive().nullable().optional(),
+            selectedText: z.string().max(32_000).nullable().optional(),
+          })
+          .parse(params);
+        const updatedAt = new Date().toISOString();
+        latestEditorContext = {
+          filePath: parsed.filePath ?? null,
+          startLine: parsed.startLine ?? null,
+          endLine: parsed.endLine ?? null,
+          selectedText: parsed.selectedText ?? null,
+          updatedAt,
+        };
+        return {
+          ...latestEditorContext,
+          updatedAt,
+        };
+      });
+
+      register("cursor.getEditorContext", () => ({ ...latestEditorContext }));
 
       register("cursor.inlineEdit", async (params) => {
         const parsed = InlineEditParamsSchema.parse(params);
@@ -891,6 +939,7 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
       register("cursor.composer", async (params) => {
         const parsed = ComposerParamsSchema.parse(params);
         const project = requireProject(parsed.projectId);
+        const autoTerminal = parsed.terminalOutput ?? resolveLatestTerminalTail(project.id);
         return runComposerPlan({
           projectId: project.id,
           repoPath: project.path,
@@ -899,7 +948,7 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
             ? { maxContextTokens: parsed.maxContextTokens }
             : {}),
           offlineMode: opts.getUiPreferences().offlineMode,
-          ...(parsed.terminalOutput !== undefined ? { terminalOutput: parsed.terminalOutput } : {}),
+          ...(autoTerminal !== undefined ? { terminalOutput: autoTerminal } : {}),
           fetchImpl: fetchFn,
           generator: opts.composerGenerator ?? defaultComposerGenerator,
         });

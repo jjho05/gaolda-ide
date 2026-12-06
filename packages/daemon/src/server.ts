@@ -392,7 +392,11 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     ? path.resolve(opts.theiaSettingsPath)
     : resolveDefaultTheiaSettingsPath();
   const allowedOrigins = [...(opts.allowedOrigins ?? DEFAULT_SERVER_ALLOWED_ORIGINS)];
-  const ideController: IdeHostController = opts.ideController ?? new LazyIdeHostController();
+  const ideController: IdeHostController =
+    opts.ideController ??
+    new LazyIdeHostController({
+      theiaConfigDir: path.dirname(theiaSettingsPath),
+    });
   const agentController: AgentHostController =
     opts.agentController ??
     new LazyAgentHostController({
@@ -717,6 +721,14 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     } catch (err) {
       if (err instanceof RpcParamsError) {
         return makeRpcError(id, err.code, err.message, err.data);
+      }
+      if (err instanceof z.ZodError) {
+        return makeRpcError(
+          id,
+          JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+          "Invalid RPC parameters",
+          err.flatten(),
+        );
       }
       const domainErr = mapModelHubRpcError(err);
       if (domainErr) {
@@ -1130,7 +1142,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return { removed };
   });
 
-  handlers.set("projects.listFiles", (params) => {
+  handlers.set("projects.listFiles", async (params) => {
     const projectId =
       typeof params.projectId === "string" && params.projectId.trim().length > 0
         ? params.projectId.trim()
@@ -1145,6 +1157,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     const rawQuery = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
     const rawLimit = typeof params.limit === "number" ? params.limit : 200;
     const limit = Math.max(1, Math.min(500, Math.floor(rawLimit)));
+    const MAX_SCANNED_ENTRIES = 20_000;
 
     const IGNORED_DIRS = new Set([
       ".git",
@@ -1164,25 +1177,30 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
 
     const files: string[] = [];
     let truncated = false;
+    let scanned = 0;
     const repoRoot = path.resolve(project.path);
 
-    const walk = (dir: string, depth: number): void => {
+    const walk = async (dir: string, depth: number): Promise<void> => {
       if (truncated || depth > 8) return;
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
       } catch {
         return;
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         if (truncated) return;
+        if (++scanned > MAX_SCANNED_ENTRIES) {
+          truncated = true;
+          return;
+        }
         if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
         const rel = path.relative(repoRoot, full).replaceAll("\\", "/");
         if (entry.isDirectory()) {
           if (IGNORED_DIRS.has(entry.name) || rel === ".gaolda/worktrees") continue;
-          walk(full, depth + 1);
+          await walk(full, depth + 1);
         } else if (entry.isFile()) {
           if (rawQuery.length === 0 || rel.toLowerCase().includes(rawQuery)) {
             if (files.length >= limit) {
@@ -1196,7 +1214,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     };
 
     if (fs.existsSync(repoRoot)) {
-      walk(repoRoot, 0);
+      await walk(repoRoot, 0);
     }
 
     return { projectId: project.id, files, truncated };
@@ -1340,6 +1358,28 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
       throw new Error("Daemon is shutting down");
     }
 
+    // Chaos QA C11 guard: if real host is launching on a deleted/renamed directory, fail cleanly & hibernate
+    if (!opts.ideController) {
+      let dirExists = false;
+      try {
+        dirExists = fs.existsSync(workspacePath) && fs.statSync(workspacePath).isDirectory();
+      } catch {
+        dirExists = false;
+      }
+      if (!dirExists) {
+        if (ideController.status().state !== "hibernated") {
+          await ideController.hibernate().catch(() => undefined);
+          broadcastEvent({
+            method: "ide.status",
+            params: IdeHostStatusSchema.parse(ideController.status()),
+          });
+        }
+        throw new Error(
+          `Workspace directory no longer exists on disk: "${workspacePath}". Re-open or remove this repository.`,
+        );
+      }
+    }
+
     const { locale, theme, offlineMode } = getPersistedUiPreferences();
     const maxOldSpaceMb = resolveProfileHeapMb(getPersistedProfile() ?? "eco");
     const targetColorTheme = theme === "gaolda-light" ? "Gaolda Light" : "Gaolda Dark";
@@ -1460,6 +1500,28 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
 
     if (stopping) {
       throw new Error("Daemon is shutting down");
+    }
+
+    // Chaos QA C11 guard for agent workspace
+    if (!opts.agentController && workspacePath) {
+      let dirExists = false;
+      try {
+        dirExists = fs.existsSync(workspacePath) && fs.statSync(workspacePath).isDirectory();
+      } catch {
+        dirExists = false;
+      }
+      if (!dirExists) {
+        if (agentController.status().state !== "hibernated") {
+          await agentController.hibernate().catch(() => undefined);
+          broadcastEvent({
+            method: "agent.status",
+            params: AgentHostStatusSchema.parse(agentController.status()),
+          });
+        }
+        throw new Error(
+          `Workspace directory no longer exists on disk: "${workspacePath}". Re-open or remove this repository.`,
+        );
+      }
     }
 
     const prefs = getPersistedUiPreferences();

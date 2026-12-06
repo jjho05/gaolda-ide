@@ -54,6 +54,22 @@ import {
 } from "@gaolda/contracts";
 
 const DEFAULT_RPC_TIMEOUT_MS = 5000;
+const METHOD_DEFAULT_TIMEOUTS_MS: Partial<Record<RpcMethod, number>> = {
+  "models.download": 600_000,
+  "models.installRuntime": 300_000,
+  "models.importLocal": 180_000,
+  "models.load": 120_000,
+  "ide.ensure": 120_000,
+  "agent.ensure": 120_000,
+  "worktrees.runTests": 180_000,
+  "worktrees.merge": 60_000,
+  "cursor.inlineEdit": 90_000,
+  "cursor.composer": 120_000,
+};
+
+function formatHostForUrl(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
 
 /**
  * Typed return value mapping for Ring 2 JSON-RPC 2.0 methods.
@@ -138,6 +154,20 @@ export interface RpcMethodResultMap {
   "cursor.applyInlineEdit": { appliedCount: number; newHash: string; updatedContent: string };
   "cursor.composer": ComposerPlan;
   "cursor.applyComposerChange": { applied: boolean; newHash: string | null };
+  "cursor.setEditorContext": {
+    filePath: string | null;
+    startLine: number | null;
+    endLine: number | null;
+    selectedText: string | null;
+    updatedAt: string;
+  };
+  "cursor.getEditorContext": {
+    filePath: string | null;
+    startLine: number | null;
+    endLine: number | null;
+    selectedText: string | null;
+    updatedAt: string | null;
+  };
   "extensions.listVsix": InstalledVsix[];
   "extensions.installVsix": InstalledVsix;
   "extensions.removeVsix": { removed: boolean };
@@ -250,7 +280,8 @@ export class GaoldaRpcClient {
       throw new GaoldaRpcError("RPC client is closed");
     }
 
-    const effectiveTimeoutMs = callOpts?.timeoutMs ?? this.timeoutMs;
+    const effectiveTimeoutMs =
+      callOpts?.timeoutMs ?? METHOD_DEFAULT_TIMEOUTS_MS[method] ?? this.timeoutMs;
     const controller = new AbortController();
     this.activeControllers.add(controller);
     let timedOut = false;
@@ -259,7 +290,7 @@ export class GaoldaRpcClient {
       controller.abort();
     }, effectiveTimeoutMs);
 
-    const url = `http://${this.discovery.host}:${this.discovery.port}/rpc`;
+    const url = `http://${formatHostForUrl(this.discovery.host)}:${this.discovery.port}/rpc`;
     const requestId = this.nextId++;
 
     try {

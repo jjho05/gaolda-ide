@@ -8,7 +8,12 @@ import {
   type ResolvedContextItem,
 } from "@gaolda/contracts";
 import { parseContextMentions, resolveContextMentions } from "./context-resolver.js";
-import { StaleFileBaseError, computeLineHunks, sha256Text } from "./inline-edit.js";
+import {
+  StaleFileBaseError,
+  computeLineHunks,
+  sha256Text,
+  writeRollbackSnapshot,
+} from "./inline-edit.js";
 
 export type ComposerLlmGenerator = (params: {
   prompt: string;
@@ -33,6 +38,8 @@ function resolveRepoFile(repoPath: string, relPath: string): string {
   return abs;
 }
 
+const MAX_DIFF_PREVIEW_BYTES = 250 * 1024;
+
 function buildDiffPreview(
   filePath: string,
   original: string | null,
@@ -40,23 +47,34 @@ function buildDiffPreview(
   action: "create" | "modify" | "delete",
 ): string {
   if (action === "delete") {
+    if ((original ?? "").length > MAX_DIFF_PREVIEW_BYTES) {
+      return `--- a/${filePath}\n+++ /dev/null\n@@ (large file delete: ${original?.length ?? 0} bytes) @@`;
+    }
     const origLines = (original ?? "").split("\n");
     return `--- a/${filePath}\n+++ /dev/null\n${origLines.map((l) => `-${l}`).join("\n")}`;
   }
   if (action === "create" || original === null) {
+    if (proposed.length > MAX_DIFF_PREVIEW_BYTES) {
+      return `--- /dev/null\n+++ b/${filePath}\n@@ (large file create: ${proposed.length} bytes) @@`;
+    }
     const propLines = proposed.split("\n");
     return `--- /dev/null\n+++ b/${filePath}\n${propLines.map((l) => `+${l}`).join("\n")}`;
   }
+  if (original.length > MAX_DIFF_PREVIEW_BYTES || proposed.length > MAX_DIFF_PREVIEW_BYTES) {
+    return `--- a/${filePath}\n+++ b/${filePath}\n@@ (large file diff summary: ${original.length} -> ${proposed.length} bytes) @@`;
+  }
   const hunks = computeLineHunks(original.split("\n"), proposed.split("\n"), 1);
   if (hunks.length === 0) return "(no changes)";
+  let lineOffset = 0;
   return hunks
-    .map(
-      (h) =>
-        `@@ -${h.startLine},${h.originalLines.length} +${h.startLine},${h.proposedLines.length} @@\n${[
-          ...h.originalLines.map((l) => `-${l}`),
-          ...h.proposedLines.map((l) => `+${l}`),
-        ].join("\n")}`,
-    )
+    .map((h) => {
+      const targetStart = Math.max(1, h.startLine + lineOffset);
+      lineOffset += h.proposedLines.length - h.originalLines.length;
+      return `@@ -${h.startLine},${h.originalLines.length} +${targetStart},${h.proposedLines.length} @@\n${[
+        ...h.originalLines.map((l) => `-${l}`),
+        ...h.proposedLines.map((l) => `+${l}`),
+      ].join("\n")}`;
+    })
     .join("\n");
 }
 
@@ -131,7 +149,8 @@ export function applyComposerFileChange(opts: {
 }): { applied: true; newHash: string | null } {
   const absPath = resolveRepoFile(opts.repoPath, opts.change.filePath);
   const exists = fs.existsSync(absPath) && fs.statSync(absPath).isFile();
-  const currentHash = exists ? sha256Text(fs.readFileSync(absPath, "utf8")) : null;
+  const currentContent = exists ? fs.readFileSync(absPath, "utf8") : null;
+  const currentHash = currentContent !== null ? sha256Text(currentContent) : null;
 
   if (opts.change.action === "modify" || opts.change.action === "delete") {
     if (opts.change.baseHash && currentHash !== opts.change.baseHash) {
@@ -139,6 +158,10 @@ export function applyComposerFileChange(opts: {
     }
   } else if (opts.change.action === "create" && exists && currentHash !== opts.change.baseHash) {
     throw new StaleFileBaseError(opts.change.filePath);
+  }
+
+  if (currentContent !== null) {
+    writeRollbackSnapshot(opts.repoPath, opts.change.filePath, currentContent);
   }
 
   if (opts.change.action === "delete") {

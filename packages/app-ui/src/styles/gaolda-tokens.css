@@ -3412,3 +3412,66 @@ textarea:focus-visible,
   border: 1px solid var(--gaolda-border-subtle);
   font-size: 11px;
 }
+
+/* Sprint 4: Unified Banner Tokens, Inline Forms, Modal Contrast & Settings Empty State */
+.gaolda-banner {
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  border: 1px solid var(--gaolda-border-subtle);
+  background: var(--gaolda-bg-elevated);
+  color: var(--gaolda-text-primary);
+}
+
+.gaolda-banner--error {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.12);
+  color: var(--gaolda-danger, #f87171);
+}
+
+[data-theme="gaolda-light"] .gaolda-banner--error {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.08);
+  color: #b91c1c;
+}
+
+.gaolda-banner--info {
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--gaolda-text-primary);
+}
+
+[data-theme="gaolda-light"] .gaolda-banner--info {
+  border-color: rgba(2, 132, 199, 0.35);
+  background: rgba(2, 132, 199, 0.08);
+  color: #0369a1;
+}
+
+.gaolda-inline-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gaolda-inline-form .gaolda-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.gaolda-input--narrow {
+  flex: 0 0 78px !important;
+  width: 78px;
+}
+
+.gaolda-settings-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 16px;
+  text-align: center;
+  border-radius: 8px;
+  border: 1px dashed var(--gaolda-border-subtle);
+  background: var(--gaolda-bg-canvas);
+}

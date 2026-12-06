@@ -9,13 +9,16 @@ import {
 } from "@gaolda/contracts";
 
 /**
- * Resolves the user-level Eclipse Theia / VS Code `settings.json` path.
- * Honors `$THEIA_CONFIG_DIR` when configured, falling back to `~/.theia/settings.json`.
+ * Resolves Gaolda's isolated Eclipse Theia / VS Code `settings.json` path.
+ * Honors `$THEIA_CONFIG_DIR` when configured, otherwise isolates under `~/.gaolda/theia-config/settings.json`
+ * so standalone Eclipse Theia configurations in `~/.theia` are never mutated.
  */
 export function resolveDefaultTheiaSettingsPath(): string {
   const envDir = process.env.THEIA_CONFIG_DIR?.trim();
   const baseDir =
-    envDir && envDir.length > 0 ? path.resolve(envDir) : path.join(os.homedir(), ".theia");
+    envDir && envDir.length > 0
+      ? path.resolve(envDir)
+      : path.join(os.homedir(), ".gaolda", "theia-config");
   return path.join(baseDir, "settings.json");
 }
 

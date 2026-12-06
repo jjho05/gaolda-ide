@@ -214,6 +214,20 @@ export interface RpcMethodResultMap {
   "cursor.applyInlineEdit": { appliedCount: number; newHash: string; updatedContent: string };
   "cursor.composer": ComposerPlan;
   "cursor.applyComposerChange": { applied: boolean; newHash: string | null };
+  "cursor.setEditorContext": {
+    filePath: string | null;
+    startLine: number | null;
+    endLine: number | null;
+    selectedText: string | null;
+    updatedAt: string;
+  };
+  "cursor.getEditorContext": {
+    filePath: string | null;
+    startLine: number | null;
+    endLine: number | null;
+    selectedText: string | null;
+    updatedAt: string | null;
+  };
   "extensions.listVsix": InstalledVsix[];
   "extensions.installVsix": InstalledVsix;
   "extensions.removeVsix": { removed: boolean };
@@ -390,6 +404,7 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   let activeWs: WebSocketLike | null = null;
   let disposeActiveWs: (() => void) | null = null;
   let wsConnecting = false;
+  let wsOpen = false;
   let wsClosedIntentional = false;
   let suspendedForUpdate = false;
   let wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -522,6 +537,12 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
 
       const onOpen = () => {
         openedAtMs = Date.now();
+        wsOpen = true;
+        // WebSocket push stream is live — pause redundant HTTP polling until disconnect
+        if (pollTimer !== null) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
       };
 
       const onMessage = (ev: { data?: unknown }) => {
@@ -560,10 +581,12 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
         if (activeWs === socket) {
           activeWs = null;
         }
+        wsOpen = false;
         if (openedAtMs !== null && Date.now() - openedAtMs >= WS_MIN_UPTIME_MS) {
           wsReconnectAttempts = 0;
         }
         if (!wsClosedIntentional && listeners.size > 0) {
+          ensurePollLoop();
           scheduleWsReconnect(true);
         }
       };
@@ -580,6 +603,7 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
         if (activeWs === socket) {
           activeWs = null;
         }
+        wsOpen = false;
         try {
           socket.close();
         } catch {
@@ -645,7 +669,13 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
   }
 
   function ensurePollLoop(): void {
-    if (!enablePolling || suspendedForUpdate || pollTimer !== null || listeners.size === 0) {
+    if (
+      !enablePolling ||
+      suspendedForUpdate ||
+      wsOpen ||
+      pollTimer !== null ||
+      listeners.size === 0
+    ) {
       return;
     }
     pollTimer = setInterval(() => {
@@ -711,7 +741,7 @@ export function createDaemonClient(opts: CreateDaemonClientOptions = {}): Daemon
     method: string,
     params: Record<string, unknown>,
   ): Promise<Response> {
-    const endpoint = `http://${conn.host}:${conn.port}/rpc`;
+    const endpoint = `http://${formatWsHost(conn.host)}:${conn.port}/rpc`;
     return fetchImpl(endpoint, {
       method: "POST",
       headers: {

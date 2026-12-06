@@ -38,8 +38,14 @@ os.close(slave)
 def _fwd(signum, frame):
     try: os.killpg(proc.pid, signum)
     except OSError: pass
+    try:
+        proc.wait(timeout=0.3)
+    except subprocess.TimeoutExpired:
+        try: os.killpg(proc.pid, signal.SIGKILL)
+        except OSError: pass
 signal.signal(signal.SIGTERM, _fwd)
 signal.signal(signal.SIGINT, _fwd)
+signal.signal(signal.SIGHUP, _fwd)
 ctrl_fd = 3
 try: os.fstat(ctrl_fd)
 except OSError: ctrl_fd = -1
@@ -574,10 +580,14 @@ async function terminateChildTree(
 
     const isDone = () => exitedRef.exited && !isPosixGroupAlive(pid);
 
+    const onExit = () => {
+      if (isDone()) finish();
+    };
+    child.once("exit", onExit);
+
     pollTimer = setInterval(() => {
       if (isDone()) finish();
     }, POSIX_GROUP_POLL_MS);
-    pollTimer.unref?.();
 
     graceTimer = setTimeout(() => {
       if (isDone()) {
@@ -586,9 +596,7 @@ async function terminateChildTree(
       }
       signalGroup("SIGKILL");
       failsafeTimer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
-      failsafeTimer.unref?.();
     }, STOP_GRACE_MS);
-    graceTimer.unref?.();
 
     signalGroup("SIGTERM");
     if (isDone()) finish();
@@ -623,6 +631,7 @@ interface LiveSessionRecord {
   child: ChildProcess;
   ptyCtrlStream: Writable | null;
   exitedRef: { exited: boolean };
+  stoppedByUser: boolean;
   turns: CliTurnCard[];
   rawLog: string;
   cols: number;
@@ -771,6 +780,7 @@ export class ExternalCliSupervisor {
       child,
       ptyCtrlStream,
       exitedRef: { exited: false },
+      stoppedByUser: false,
       turns: [],
       rawLog: "",
       cols: initialCols,
@@ -850,7 +860,7 @@ export class ExternalCliSupervisor {
       }
       record.session = {
         ...record.session,
-        status: code === 0 ? "exited" : "error",
+        status: record.stoppedByUser ? "interrupted" : code === 0 ? "exited" : "error",
         exitCode: code ?? 1,
         endedAt: new Date().toISOString(),
       };
@@ -921,6 +931,7 @@ export class ExternalCliSupervisor {
   async stopSession(sessionId: string): Promise<CliSession | null> {
     const rec = this.live.get(sessionId);
     if (!rec) return null;
+    rec.stoppedByUser = true;
     await terminateChildTree(rec.child, rec.exitedRef);
     return rec.session;
   }

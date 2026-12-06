@@ -7,7 +7,7 @@ import type {
   Project,
   ProjectFilesResult,
 } from "@gaolda/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import { type DaemonClient, callTypedRpc } from "../services/daemonClient.js";
 
@@ -61,21 +61,50 @@ export function CursorOverlay({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [repoFiles, setRepoFiles] = useState<string[]>([]);
   const [activeModelLabel, setActiveModelLabel] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [onClose, open]);
 
   useEffect(() => {
     if (!open) return;
     let alive = true;
 
     const hydrateOverlayMeta = async () => {
-      const [filesRes, localRes, routerRes] = await Promise.allSettled([
+      const [filesRes, localRes, routerRes, editorCtxRes] = await Promise.allSettled([
         activeProject
           ? callTypedRpc(client, "projects.listFiles", { projectId: activeProject.id, limit: 250 })
           : Promise.resolve(null),
         callTypedRpc(client, "models.activeStatus", {}),
         callTypedRpc(client, "router.getConfig", {}),
+        callTypedRpc(client, "cursor.getEditorContext", {}),
       ]);
 
       if (!alive) return;
+
+      let bridgedFile: string | null = null;
+      if (editorCtxRes.status === "fulfilled" && editorCtxRes.value) {
+        const ctx = editorCtxRes.value;
+        if (typeof ctx.filePath === "string" && ctx.filePath.trim().length > 0) {
+          bridgedFile = ctx.filePath.trim();
+          setFilePath(bridgedFile);
+        }
+        if (typeof ctx.startLine === "number" && ctx.startLine >= 1) {
+          setStartLine(String(ctx.startLine));
+        }
+        if (typeof ctx.endLine === "number" && ctx.endLine >= 1) {
+          setEndLine(String(ctx.endLine));
+        }
+      }
 
       if (
         filesRes.status === "fulfilled" &&
@@ -84,7 +113,9 @@ export function CursorOverlay({
       ) {
         const files = (filesRes.value as ProjectFilesResult).files;
         setRepoFiles(files);
-        setFilePath((prev) => (prev.trim().length > 0 ? prev : (files[0] ?? "")));
+        if (!bridgedFile) {
+          setFilePath((prev) => (prev.trim().length > 0 ? prev : (files[0] ?? "")));
+        }
       } else {
         setRepoFiles([]);
       }
@@ -114,8 +145,15 @@ export function CursorOverlay({
 
   if (!open) return null;
 
+  function handleCancelPending() {
+    requestSeqRef.current += 1;
+    setBusy(false);
+    setNotice(messages.ide.cancelButton);
+  }
+
   async function handleGenerateInline() {
     if (!activeProject || !filePath.trim() || !instruction.trim()) return;
+    const seq = ++requestSeqRef.current;
     setBusy(true);
     setErrorMessage(null);
     setNotice(null);
@@ -127,6 +165,7 @@ export function CursorOverlay({
         endLine: Math.max(1, Number.parseInt(endLine, 10) || 1),
         instruction: instruction.trim(),
       });
+      if (requestSeqRef.current !== seq) return;
       setProposal(res);
       const initialAccept: Record<string, boolean> = {};
       for (const h of res.hunks) {
@@ -134,9 +173,12 @@ export function CursorOverlay({
       }
       setAcceptedHunks(initialAccept);
     } catch (err) {
+      if (requestSeqRef.current !== seq) return;
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (requestSeqRef.current === seq) {
+        setBusy(false);
+      }
     }
   }
 
@@ -164,6 +206,7 @@ export function CursorOverlay({
 
   async function handleRunComposer() {
     if (!activeProject || !composerPrompt.trim()) return;
+    const seq = ++requestSeqRef.current;
     setBusy(true);
     setErrorMessage(null);
     setNotice(null);
@@ -172,8 +215,36 @@ export function CursorOverlay({
         projectId: activeProject.id,
         prompt: composerPrompt.trim(),
       });
+      if (requestSeqRef.current !== seq) return;
       setComposerPlan(plan);
       setAppliedFiles({});
+    } catch (err) {
+      if (requestSeqRef.current !== seq) return;
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (requestSeqRef.current === seq) {
+        setBusy(false);
+      }
+    }
+  }
+
+  async function handleApplyAllComposerChanges() {
+    if (!activeProject || !composerPlan) return;
+    const pending = composerPlan.changes.filter((c) => !appliedFiles[c.filePath]);
+    if (pending.length === 0) return;
+    setBusy(true);
+    setErrorMessage(null);
+    let appliedCount = 0;
+    try {
+      for (const change of pending) {
+        await client.call("cursor.applyComposerChange", {
+          projectId: activeProject.id,
+          change,
+        });
+        appliedCount += 1;
+        setAppliedFiles((prev) => ({ ...prev, [change.filePath]: true }));
+      }
+      setNotice(`${t.appliedFilePrefix} ${appliedCount}`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -297,6 +368,15 @@ export function CursorOverlay({
               >
                 {t.generateBtn}
               </button>
+              {busy && (
+                <button
+                  type="button"
+                  className="gaolda-btn gaolda-btn--compact"
+                  onClick={handleCancelPending}
+                >
+                  {messages.ide.cancelButton}
+                </button>
+              )}
             </div>
 
             {proposal && (
@@ -399,6 +479,25 @@ export function CursorOverlay({
               >
                 {t.runComposerBtn}
               </button>
+              {busy && (
+                <button
+                  type="button"
+                  className="gaolda-btn gaolda-btn--compact"
+                  onClick={handleCancelPending}
+                >
+                  {messages.ide.cancelButton}
+                </button>
+              )}
+              {composerPlan?.changes.some((change) => !appliedFiles[change.filePath]) && (
+                <button
+                  type="button"
+                  className="gaolda-btn gaolda-btn--compact"
+                  disabled={busy}
+                  onClick={() => void handleApplyAllComposerChanges()}
+                >
+                  {t.applyAcceptedBtn}
+                </button>
+              )}
             </div>
 
             {composerPlan && (

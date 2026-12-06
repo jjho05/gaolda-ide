@@ -1413,8 +1413,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       cursor: {
         dialogLabel: "Edición Inline y Composer",
-        inlineTab: "Edición Inline (⌘K)",
-        composerTab: "Composer @context (⌘I)",
+        inlineTab: "Edición Inline (⌘⌥K)",
+        composerTab: "Composer @context (⌘⌥I)",
         closeBtn: "Cerrar",
         noActiveProject: "Abre o registra un repositorio primero para editar archivos.",
         filePathLabel: "Ruta relativa del archivo",
@@ -2225,8 +2225,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       },
       cursor: {
         dialogLabel: "Inline Edit & Composer",
-        inlineTab: "Inline Edit (⌘K)",
-        composerTab: "Composer @context (⌘I)",
+        inlineTab: "Inline Edit (⌘⌥K)",
+        composerTab: "Composer @context (⌘⌥I)",
         closeBtn: "Close",
         noActiveProject: "Open or register a repository first to edit files.",
         filePathLabel: "Relative file path",

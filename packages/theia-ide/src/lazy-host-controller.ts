@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -73,6 +74,7 @@ export interface LazyIdeHostControllerOptions {
   nodeExecutable?: string;
   pluginsDir?: string;
   extraPluginDirs?: readonly string[];
+  theiaConfigDir?: string;
   offlineMode?: boolean;
   maxOldSpaceMb?: number;
   bootTimeoutMs?: number;
@@ -247,6 +249,10 @@ function createDefaultSpawnHost(
   const defaultLocale = opts.locale ?? process.env.GAOLDA_LOCALE ?? "es";
   const defaultOfflineMode = opts.offlineMode ?? false;
   const defaultExtraPluginDirs = opts.extraPluginDirs ?? [];
+  const defaultTheiaConfigDir =
+    opts.theiaConfigDir ??
+    process.env.THEIA_CONFIG_DIR ??
+    path.join(os.homedir(), ".gaolda", "theia-config");
   const defaultMaxOldSpaceMb = opts.maxOldSpaceMb;
 
   const spawnOnce = async (
@@ -258,6 +264,10 @@ function createDefaultSpawnHost(
         `Gaolda IDE host bundle not found at "${backendMainPath}". Run "pnpm --filter @gaolda/theia-ide build" first.`,
       );
     }
+    if (!fs.existsSync(workspacePath) || !fs.statSync(workspacePath).isDirectory()) {
+      throw new Error(`Workspace directory does not exist on disk: "${workspacePath}"`);
+    }
+    fs.mkdirSync(defaultTheiaConfigDir, { recursive: true });
 
     const effectiveOffline = runOpts?.offlineMode ?? defaultOfflineMode;
     const effectiveExtraPluginDirs = runOpts?.extraPluginDirs ?? defaultExtraPluginDirs;
@@ -298,6 +308,7 @@ function createDefaultSpawnHost(
       ...baseProcessEnv,
       GAOLDA_THEME: defaultTheme,
       THEIA_DEFAULT_THEME: process.env.THEIA_DEFAULT_THEME ?? defaultTheme,
+      THEIA_CONFIG_DIR: defaultTheiaConfigDir,
       GAOLDA_LOCALE: effectiveLocale,
       GAOLDA_OFFLINE_MODE: effectiveOffline ? "1" : "0",
       THEIA_MINI_BROWSER_HOST_PATTERN: "{{hostname}}",

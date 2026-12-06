@@ -253,6 +253,8 @@ describe("daemon auth & discovery (Review Focus #1 & #5)", () => {
   it("validates Origins strictly (Review Focus #2) without matching spoofs", () => {
     expect(DEFAULT_ALLOWED_ORIGINS).toEqual([
       "tauri://localhost",
+      "https://tauri.localhost",
+      "http://tauri.localhost",
       "http://localhost",
       "http://127.0.0.1",
     ]);

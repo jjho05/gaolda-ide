@@ -18,6 +18,7 @@
     "audit:licenses": "node scripts/audit-licenses.mjs",
     "bench:ram": "node scripts/bench-ram.mjs",
     "stress:8gb": "node scripts/stress-8gb-offline.mjs",
+    "qa:chaos": "node scripts/chaos-qa-suite.mjs",
     "release:stage": "node scripts/prepare-standalone-bundle.mjs"
   },
   "devDependencies": {

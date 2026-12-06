@@ -10,6 +10,8 @@ import { type DaemonDiscovery, DaemonDiscoverySchema } from "@gaolda/contracts";
  */
 export const DEFAULT_ALLOWED_ORIGINS = [
   "tauri://localhost",
+  "https://tauri.localhost",
+  "http://tauri.localhost",
   "http://localhost",
   "http://127.0.0.1",
 ] as const;

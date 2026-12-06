@@ -21,6 +21,22 @@ const GIT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const DEFAULT_TEST_TIMEOUT_MS = 120_000;
 const WORKTREE_EXCLUDE_LINE = ".gaolda/worktrees/";
 
+export type WorktreeGitErrorCode =
+  | "NOT_A_GIT_REPO"
+  | "NO_COMMITS"
+  | "DIRTY_WORKING_TREE"
+  | "MERGE_CONFLICT";
+
+export class WorktreeGitError extends Error {
+  readonly code: WorktreeGitErrorCode;
+
+  constructor(code: WorktreeGitErrorCode, message: string) {
+    super(message);
+    this.name = "WorktreeGitError";
+    this.code = code;
+  }
+}
+
 export interface GitCommandResult {
   stdout: string;
   stderr: string;
@@ -82,6 +98,32 @@ export async function createGitWorktree(opts: CreateWorktreeOptions): Promise<Wo
   const taskId = SafeTaskIdSchema.parse(opts.taskId);
   const branchPrefix = opts.branchPrefix ?? "gaolda";
   const branch = `${branchPrefix}/${taskId}`;
+
+  // Chaos QA C12 guard: verify repo is an initialized Git repository with at least 1 commit
+  try {
+    const { stdout: inside } = await gitRunner(repoRoot, ["rev-parse", "--is-inside-work-tree"]);
+    if (inside.trim() !== "true") {
+      throw new WorktreeGitError(
+        "NOT_A_GIT_REPO",
+        `Cannot create worktree: "${repoRoot}" is not a Git repository. Run "git init" first.`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof WorktreeGitError) throw err;
+    throw new WorktreeGitError(
+      "NOT_A_GIT_REPO",
+      `Cannot create worktree: "${repoRoot}" is not a Git repository. Run "git init" first.`,
+    );
+  }
+
+  try {
+    await gitRunner(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+  } catch {
+    throw new WorktreeGitError(
+      "NO_COMMITS",
+      `Cannot create worktree in "${repoRoot}": repository has 0 commits (unborn HEAD). Create an initial commit first.`,
+    );
+  }
 
   // Determine base branch if not explicitly supplied
   let baseBranch = opts.baseBranch?.trim();
@@ -334,6 +376,21 @@ export async function mergeGitWorktree(opts: {
   const repoRoot = path.resolve(opts.repoPath);
   const wtPath = path.resolve(opts.worktree.path);
 
+  // Chaos QA C04 guard: refuse to merge onto a dirty main working tree (ignoring .gaolda/)
+  const { stdout: mainStatusRaw } = await gitRunner(repoRoot, ["status", "--porcelain"]);
+  const dirtyMainLines = mainStatusRaw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(
+      (line) => line.length > 0 && !line.endsWith(" .gaolda/") && !line.includes(" .gaolda/"),
+    );
+  if (dirtyMainLines.length > 0) {
+    throw new WorktreeGitError(
+      "DIRTY_WORKING_TREE",
+      `Refused to merge "${opts.worktree.branch}": main repository has uncommitted changes (${dirtyMainLines.length} file(s)). Commit or stash them first.`,
+    );
+  }
+
   // If the worktree has uncommitted edits, auto-stage & commit them before merging
   const { stdout: statusOut } = await gitRunner(wtPath, ["status", "--porcelain"]);
   if (statusOut.trim().length > 0) {
@@ -347,21 +404,32 @@ export async function mergeGitWorktree(opts: {
 
   await gitRunner(repoRoot, ["checkout", opts.worktree.baseBranch]);
 
-  if (opts.strategy === "squash") {
-    await gitRunner(repoRoot, ["merge", "--squash", opts.worktree.branch]);
-    await gitRunner(repoRoot, [
-      "commit",
-      "-m",
-      opts.commitMessage ?? `feat: squash merge ${opts.worktree.branch}`,
-    ]);
-  } else {
-    await gitRunner(repoRoot, [
-      "merge",
-      "--no-ff",
-      opts.worktree.branch,
-      "-m",
-      opts.commitMessage ?? `Merge branch '${opts.worktree.branch}'`,
-    ]);
+  try {
+    if (opts.strategy === "squash") {
+      await gitRunner(repoRoot, ["merge", "--squash", opts.worktree.branch]);
+      await gitRunner(repoRoot, [
+        "commit",
+        "-m",
+        opts.commitMessage ?? `feat: squash merge ${opts.worktree.branch}`,
+      ]);
+    } else {
+      await gitRunner(repoRoot, [
+        "merge",
+        "--no-ff",
+        opts.worktree.branch,
+        "-m",
+        opts.commitMessage ?? `Merge branch '${opts.worktree.branch}'`,
+      ]);
+    }
+  } catch (err) {
+    // Always abort half-applied merge / squash conflict so main repo never stays broken
+    await gitRunner(repoRoot, ["merge", "--abort"]).catch(() => undefined);
+    await gitRunner(repoRoot, ["reset", "--merge"]).catch(() => undefined);
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new WorktreeGitError(
+      "MERGE_CONFLICT",
+      `Merge conflict while merging "${opts.worktree.branch}" into "${opts.worktree.baseBranch}". Working tree was automatically rolled back cleanly. (${detail})`,
+    );
   }
 
   const { stdout: headSha } = await gitRunner(repoRoot, ["rev-parse", "HEAD"]);

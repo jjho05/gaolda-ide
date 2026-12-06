@@ -78,6 +78,8 @@ export const RPC_METHODS = [
   "cursor.applyInlineEdit",
   "cursor.composer",
   "cursor.applyComposerChange",
+  "cursor.setEditorContext",
+  "cursor.getEditorContext",
   "extensions.listVsix",
   "extensions.installVsix",
   "extensions.removeVsix",
