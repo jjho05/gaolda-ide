@@ -195,6 +195,10 @@ pub fn run() {
                 let _ = app_handle.emit("gaolda:menu", event.id().as_ref());
             });
 
+            if let Ok(res_dir) = app.path().resource_dir() {
+                commands::set_bundled_resource_dir(res_dir);
+            }
+
             apply_adaptive_window_geometry(app);
 
             // Ensure gaolda-daemon is alive on startup without blocking window creation

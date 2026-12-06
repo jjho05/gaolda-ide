@@ -10,6 +10,7 @@ import {
   buildDshChildProcessEnv,
   buildGaoldaDshPatchYaml,
   extractDshAuthCookiePair,
+  resolveDefaultDshEntrypoint,
   startDshLoopbackGateway,
   verifyEmbedSecret,
 } from "../src/index.js";
@@ -652,5 +653,39 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     expect(updatedYaml).not.toContain("- id: agent-default-model");
     expect(updatedYaml).not.toContain("anthropic-main");
     expect(updatedYaml).toContain("gaolda-local");
+  });
+
+  it("resolves @deepseek-ai/dsh entrypoint in both workspace and standalone hoisted node_modules layouts", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-dsh-resolve-"));
+    closeables.push(async () => {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+
+    // Standalone hoisted layout: Resources/daemon/node_modules/@gaolda/agent-harness
+    // alongside Resources/daemon/node_modules/@deepseek-ai/dsh/lib/bin.js
+    const standalonePkgRoot = path.join(tmp, "daemon", "node_modules", "@gaolda", "agent-harness");
+    const standaloneDshBin = path.join(
+      tmp,
+      "daemon",
+      "node_modules",
+      "@deepseek-ai",
+      "dsh",
+      "lib",
+      "bin.js",
+    );
+    fs.mkdirSync(standalonePkgRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(standaloneDshBin), { recursive: true });
+    fs.writeFileSync(standaloneDshBin, "// dsh\n", "utf8");
+
+    expect(resolveDefaultDshEntrypoint(standalonePkgRoot)).toBe(standaloneDshBin);
+
+    // Workspace layout: <repo>/packages/agent-harness + <repo>/node_modules/@deepseek-ai/dsh/lib/bin.js
+    const wsPkgRoot = path.join(tmp, "repo", "packages", "agent-harness");
+    const wsDshBin = path.join(tmp, "repo", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
+    fs.mkdirSync(wsPkgRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(wsDshBin), { recursive: true });
+    fs.writeFileSync(wsDshBin, "// ws-dsh\n", "utf8");
+
+    expect(resolveDefaultDshEntrypoint(wsPkgRoot)).toBe(wsDshBin);
   });
 });

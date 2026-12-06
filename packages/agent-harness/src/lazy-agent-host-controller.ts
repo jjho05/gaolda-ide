@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -309,15 +310,26 @@ function signalPosixProcessTree(child: ChildProcess, signal: NodeJS.Signals | nu
   }
 }
 
-function resolveDefaultDshEntrypoint(packageRoot: string): string {
+export function resolveDefaultDshEntrypoint(packageRoot: string): string {
   const candidates = [
     path.join(packageRoot, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+    path.resolve(packageRoot, "..", "..", "@deepseek-ai", "dsh", "lib", "bin.js"),
     path.resolve(packageRoot, "..", "..", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
     }
+  }
+  try {
+    const req = createRequire(import.meta.url);
+    const pkgPath = req.resolve("@deepseek-ai/dsh/package.json");
+    const resolvedBin = path.join(path.dirname(pkgPath), "lib", "bin.js");
+    if (fs.existsSync(resolvedBin)) {
+      return resolvedBin;
+    }
+  } catch {
+    // Fallback to default candidate path so missing-binary diagnostics stay clear
   }
   return candidates[0] as string;
 }

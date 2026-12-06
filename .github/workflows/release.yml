@@ -53,7 +53,7 @@ jobs:
             target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin --config src-tauri/tauri.standalone.conf.json"
           - label: macOS Intel (.dmg)
-            platform: macos-latest
+            platform: macos-15-intel
             target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin --config src-tauri/tauri.standalone.conf.json"
           - label: Linux x64 (.AppImage / .deb)
@@ -88,6 +88,13 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: Exclude workspace from Windows Defender for faster I/O (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:LOCALAPPDATA\pnpm"
+
       - name: Upgrade node-gyp for Visual Studio 2026 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -103,7 +110,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
 
       - name: Install Linux WebKitGTK / Tauri v2 build dependencies
         if: runner.os == 'Linux'
@@ -114,11 +121,14 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile || pnpm install
 
+      - name: Sync release version from tag
+        run: node scripts/set-release-version.mjs "${{ inputs.tag_name || github.ref_name }}"
+
       - name: Build workspace packages
         run: pnpm build
 
       - name: Stage standalone zero-Node sidecar & manifest
-        run: pnpm run release:stage -- --target=${{ matrix.target }}
+        run: node scripts/prepare-standalone-bundle.mjs --target=${{ matrix.target }}
 
       - name: Enable signed updater artifacts when signing key secret is configured
         shell: bash

@@ -8,6 +8,7 @@ import {
   prepareStandaloneBundle,
   resolveSidecarFilename,
 } from "../prepare-standalone-bundle.mjs";
+import { applyReleaseVersion, parseReleaseVersion } from "../set-release-version.mjs";
 import { runStress8gbOfflineSuite } from "../stress-8gb-offline.mjs";
 
 describe("Milestone 4 standalone packaging & 8 GB Eco stress scripts", () => {
@@ -98,5 +99,50 @@ describe("Milestone 4 standalone packaging & 8 GB Eco stress scripts", () => {
     assert.equal(report.offlineMode, true);
     assert.notEqual(report.memory.status, "fail");
     assert.ok(report.checks.every((check) => check.passed));
+  });
+
+  it("validates and syncs release SemVer tags across Tauri, Cargo, and desktop manifests", () => {
+    assert.equal(parseReleaseVersion("v0.2.0"), "0.2.0");
+    assert.equal(parseReleaseVersion("refs/tags/v1.0.0-rc.1"), "1.0.0-rc.1");
+    assert.throws(() => parseReleaseVersion("main"), /Invalid SemVer/);
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-version-sync-"));
+    try {
+      fs.mkdirSync(path.join(tmp, "apps", "desktop", "src-tauri"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmp, "package.json"),
+        `${JSON.stringify({ name: "gaolda-ide", version: "0.1.0-alpha.1" }, null, 2)}\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmp, "apps", "desktop", "package.json"),
+        `${JSON.stringify({ name: "@gaolda/desktop", version: "0.1.0-alpha.1" }, null, 2)}\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmp, "apps", "desktop", "src-tauri", "tauri.conf.json"),
+        `${JSON.stringify({ productName: "Gaolda IDE", version: "0.1.0" }, null, 2)}\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmp, "apps", "desktop", "src-tauri", "Cargo.toml"),
+        '[package]\nname = "gaolda-desktop"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1"\n',
+      );
+
+      const res = applyReleaseVersion({ repoRoot: tmp, rawVersion: "v0.2.5" });
+      assert.equal(res.ok, true);
+      assert.equal(res.version, "0.2.5");
+      assert.equal(res.updatedFiles.length, 4);
+
+      const tauriConf = JSON.parse(
+        fs.readFileSync(path.join(tmp, "apps", "desktop", "src-tauri", "tauri.conf.json"), "utf8"),
+      );
+      assert.equal(tauriConf.version, "0.2.5");
+
+      const cargoToml = fs.readFileSync(
+        path.join(tmp, "apps", "desktop", "src-tauri", "Cargo.toml"),
+        "utf8",
+      );
+      assert.match(cargoToml, /version = "0\.2\.5"/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 });

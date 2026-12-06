@@ -234,7 +234,7 @@ export function prepareStandaloneBundle(options = {}) {
           "--config.node-linker=hoisted",
           daemonBundleDir,
         ],
-        { cwd: repoRoot, stdio: "inherit" },
+        { cwd: repoRoot, stdio: "inherit", shell: process.platform === "win32" },
       );
       stripNonRuntimeArtifacts(daemonBundleDir);
     }

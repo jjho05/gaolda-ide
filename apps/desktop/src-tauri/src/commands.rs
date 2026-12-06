@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tauri_plugin_dialog::DialogExt;
 
 const DAEMON_DISCOVERY_FILE: &str = "daemon.json";
-const DAEMON_POLL_TIMEOUT_MS: u64 = 15_000;
+const DAEMON_POLL_TIMEOUT_MS: u64 = 30_000;
 const DAEMON_POLL_INTERVAL_MS: u64 = 50;
 const RPC_CONNECT_TIMEOUT_SECS: u64 = 3;
 const RPC_ENSURE_TIMEOUT_SECS: u64 = 35;
@@ -351,30 +351,42 @@ fn resolve_node_executable() -> String {
     )
 }
 
-pub fn find_daemon_entrypoint_with(
+static BUNDLED_RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_bundled_resource_dir(path: PathBuf) {
+    let _ = BUNDLED_RESOURCE_DIR.set(path);
+}
+
+pub fn find_daemon_entrypoint_with_resources(
+    bundled_resource_dir: Option<&Path>,
     exe_dir: Option<&Path>,
     workspace_search_roots: &[PathBuf],
 ) -> Option<PathBuf> {
+    let mut resource_roots: Vec<PathBuf> = Vec::new();
+    if let Some(res_dir) = bundled_resource_dir {
+        resource_roots.push(res_dir.to_path_buf());
+    }
     if let Some(dir) = exe_dir {
-        let mut resource_roots = vec![dir.to_path_buf(), dir.join("resources")];
+        resource_roots.push(dir.to_path_buf());
+        resource_roots.push(dir.join("resources"));
         if let Some(parent) = dir.parent() {
             resource_roots.push(parent.join("Resources"));
             resource_roots.push(parent.join("lib").join("Gaolda IDE"));
             resource_roots.push(parent.join("lib").join("gaolda-ide"));
         }
+    }
 
-        for root in resource_roots {
-            let candidates = [
-                root.join("packages")
-                    .join("daemon")
-                    .join("dist")
-                    .join("index.js"),
-                root.join("daemon").join("dist").join("index.js"),
-            ];
-            for candidate in candidates {
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
+    for root in resource_roots {
+        let candidates = [
+            root.join("packages")
+                .join("daemon")
+                .join("dist")
+                .join("index.js"),
+            root.join("daemon").join("dist").join("index.js"),
+        ];
+        for candidate in candidates {
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
@@ -394,6 +406,13 @@ pub fn find_daemon_entrypoint_with(
     None
 }
 
+pub fn find_daemon_entrypoint_with(
+    exe_dir: Option<&Path>,
+    workspace_search_roots: &[PathBuf],
+) -> Option<PathBuf> {
+    find_daemon_entrypoint_with_resources(None, exe_dir, workspace_search_roots)
+}
+
 fn find_workspace_daemon_entrypoint() -> Option<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
@@ -410,7 +429,8 @@ fn find_workspace_daemon_entrypoint() -> Option<PathBuf> {
         candidates.push(PathBuf::from(manifest_dir));
     }
 
-    find_daemon_entrypoint_with(exe_dir.as_deref(), &candidates)
+    let bundled_res = BUNDLED_RESOURCE_DIR.get().map(PathBuf::as_path);
+    find_daemon_entrypoint_with_resources(bundled_res, exe_dir.as_deref(), &candidates)
 }
 
 fn resolve_daemon_command(run_dir: &Path) -> (String, Vec<String>) {
@@ -1589,5 +1609,35 @@ mod tests {
         let geom_bad_scale = compute_adaptive_window_geometry(0, 0, 1280, 720, 0.0, 720.0, 520.0);
         assert_eq!(geom_bad_scale.logical_width, 1126.0);
         assert_eq!(geom_bad_scale.logical_height, 619.0);
+    }
+
+    #[test]
+    fn prefers_tauri_resource_dir_over_exe_and_workspace_paths() {
+        let base =
+            std::env::temp_dir().join(format!("gaolda-tauri-resdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // Simulate AppImage / Linux deb where Tauri resource_dir differs from standard exe_dir parent
+        let custom_res_dir = base.join("appimage_mount/usr/share/gaolda-ide");
+        let bundled_entry = custom_res_dir.join("daemon/dist/index.js");
+        fs::create_dir_all(bundled_entry.parent().unwrap()).expect("create res dir");
+        fs::write(&bundled_entry, "// bundled").expect("write bundled");
+
+        let fake_exe_dir = base.join("appimage_mount/usr/bin");
+        fs::create_dir_all(&fake_exe_dir).expect("create exe dir");
+
+        let ws_root = base.join("repo");
+        let ws_entry = ws_root.join("packages/daemon/dist/index.js");
+        fs::create_dir_all(ws_entry.parent().unwrap()).expect("create ws dir");
+        fs::write(&ws_entry, "// ws").expect("write ws");
+
+        let resolved = find_daemon_entrypoint_with_resources(
+            Some(&custom_res_dir),
+            Some(&fake_exe_dir),
+            &[ws_root],
+        );
+        assert_eq!(resolved, Some(bundled_entry));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
