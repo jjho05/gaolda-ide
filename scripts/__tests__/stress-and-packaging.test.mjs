@@ -9,7 +9,12 @@ import {
   resolveSidecarFilename,
   stripNonRuntimeArtifacts,
 } from "../prepare-standalone-bundle.mjs";
-import { applyReleaseVersion, parseReleaseVersion } from "../set-release-version.mjs";
+import {
+  applyReleaseVersion,
+  compareSemver,
+  computeNextReleaseTag,
+  parseReleaseVersion,
+} from "../set-release-version.mjs";
 import { runStress8gbOfflineSuite } from "../stress-8gb-offline.mjs";
 
 describe("Milestone 4 standalone packaging & 8 GB Eco stress scripts", () => {
@@ -202,5 +207,50 @@ describe("Milestone 4 standalone packaging & 8 GB Eco stress scripts", () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
+  });
+
+  it("computes automatic next SemVer tags across empty repos, existing tags, prereleases, and custom overrides", () => {
+    assert.ok(compareSemver("0.2.0", "0.2.0-rc.1") > 0);
+    assert.ok(compareSemver("0.2.0-rc.2", "0.2.0-rc.10") < 0);
+    assert.ok(compareSemver("0.10.0", "0.2.9") > 0);
+
+    assert.deepEqual(
+      computeNextReleaseTag({ bump: "patch", existingTags: [], fallbackBaseVersion: "0.1.0" }),
+      { tag: "v0.1.1", version: "0.1.1", baseVersion: "0.1.0" },
+    );
+    assert.deepEqual(
+      computeNextReleaseTag({ bump: "minor", existingTags: [], fallbackBaseVersion: "0.1.0" }),
+      { tag: "v0.2.0", version: "0.2.0", baseVersion: "0.1.0" },
+    );
+    assert.deepEqual(
+      computeNextReleaseTag({
+        bump: "patch",
+        existingTags: ["v0.1.0", "v0.2.9", "v0.10.0", "random-note"],
+      }),
+      { tag: "v0.10.1", version: "0.10.1", baseVersion: "0.10.0" },
+    );
+    assert.deepEqual(
+      computeNextReleaseTag({
+        bump: "patch",
+        existingTags: ["v0.2.0-rc.1"],
+      }),
+      { tag: "v0.2.0", version: "0.2.0", baseVersion: "0.2.0-rc.1" },
+    );
+    assert.deepEqual(
+      computeNextReleaseTag({
+        bump: "major",
+        existingTags: ["v0.10.3"],
+      }),
+      { tag: "v1.0.0", version: "1.0.0", baseVersion: "0.10.3" },
+    );
+    assert.deepEqual(
+      computeNextReleaseTag({
+        bump: "patch",
+        existingTags: ["v0.1.0"],
+        customTag: "0.3.0",
+      }),
+      { tag: "v0.3.0", version: "0.3.0", baseVersion: "0.3.0" },
+    );
+    assert.throws(() => computeNextReleaseTag({ bump: "nightly" }), /Invalid bump kind/);
   });
 });

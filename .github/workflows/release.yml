@@ -6,9 +6,19 @@ on:
       - "v*.*.*"
   workflow_dispatch:
     inputs:
-      tag_name:
-        description: "Release tag (e.g. v0.2.0)"
+      bump:
+        description: "Auto-increment when tag_name is blank (patch / minor / major)"
         required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      tag_name:
+        description: "Optional exact tag (e.g. v0.2.0) — leave empty for auto-bump"
+        required: false
+        default: ""
         type: string
       publish_release:
         description: "Publish release immediately (required for auto-updater latest.json)"
@@ -23,8 +33,12 @@ jobs:
   preflight:
     name: Privacy, License, Tests & 8 GB Eco Offline Rehearsal
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.resolve_tag.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -32,6 +46,22 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - name: Resolve release tag
+        id: resolve_tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BUMP_KIND: ${{ inputs.bump || 'patch' }}
+          CUSTOM_TAG: ${{ inputs.tag_name || '' }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG="$(node scripts/set-release-version.mjs --next-tag --bump="$BUMP_KIND" --custom="$CUSTOM_TAG" --print-tag)"
+          fi
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG"
       - run: node --test scripts/__tests__/audits.test.mjs scripts/__tests__/stress-and-packaging.test.mjs
       - run: pnpm audit:telemetry
       - run: pnpm audit:licenses
@@ -40,9 +70,32 @@ jobs:
       - run: pnpm typecheck && pnpm lint && pnpm test
       - run: pnpm run stress:8gb
 
+  create-release-tag:
+    name: Create Release Git Tag (Dispatch)
+    needs: preflight
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create and push release tag if absent
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
+            echo "Tag $RELEASE_TAG already exists; reusing it."
+          else
+            git tag "$RELEASE_TAG" "$TARGET_SHA"
+            git push origin "$RELEASE_TAG"
+          fi
+
   build-desktop:
     name: Package Standalone (${{ matrix.label }})
-    needs: preflight
+    needs: [preflight, create-release-tag]
+    if: always() && needs.preflight.result == 'success' && (needs.create-release-tag.result == 'success' || needs.create-release-tag.result == 'skipped')
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -122,7 +175,7 @@ jobs:
         run: pnpm install --frozen-lockfile || pnpm install
 
       - name: Sync release version from tag
-        run: node scripts/set-release-version.mjs "${{ inputs.tag_name || github.ref_name }}"
+        run: node scripts/set-release-version.mjs "${{ needs.preflight.outputs.release_tag }}"
 
       - name: Build workspace packages
         run: pnpm build
@@ -149,8 +202,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ inputs.tag_name || github.ref_name }}
-          releaseName: "Gaolda IDE ${{ inputs.tag_name || github.ref_name }}"
+          tagName: ${{ needs.preflight.outputs.release_tag }}
+          releaseName: "Gaolda IDE ${{ needs.preflight.outputs.release_tag }}"
           releaseBody: |
             ## Gaolda IDE — Standalone Multi-OS Release
 
@@ -165,6 +218,6 @@ jobs:
             - **Linux (`.AppImage` / `.deb`)**: Run `chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage` or `sudo apt install ./gaolda-ide*.deb`.
             - **Windows (`.msi` / `.exe`)**: On SmartScreen, click **More info → Run anyway**.
           releaseDraft: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release }}
-          prerelease: ${{ contains(inputs.tag_name || github.ref_name, '-') }}
+          prerelease: ${{ contains(needs.preflight.outputs.release_tag, '-') }}
           includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           args: ${{ env.TAURI_BUILD_ARGS }}
