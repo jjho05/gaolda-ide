@@ -202,20 +202,39 @@ async function probeOllamaEndpoint(
       return { ok: false };
     }
     const payload = (await res.json()) as {
-      models?: Array<{ name?: unknown; model?: unknown; id?: unknown }>;
+      models?: Array<{ name?: unknown; model?: unknown; id?: unknown; size?: unknown }>;
     };
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.models)) {
       return { ok: false };
     }
-    const models = extractUniqueStrings(
-      payload.models.map((entry) => {
-        if (!entry || typeof entry !== "object") return undefined;
-        if (typeof entry.name === "string") return entry.name;
-        if (typeof entry.model === "string") return entry.model;
-        if (typeof entry.id === "string") return entry.id;
-        return undefined;
-      }),
-    );
+    const candidates = payload.models
+      .map((entry, idx) => {
+        if (!entry || typeof entry !== "object") return null;
+        const rawName =
+          typeof entry.name === "string"
+            ? entry.name
+            : typeof entry.model === "string"
+              ? entry.model
+              : typeof entry.id === "string"
+                ? entry.id
+                : null;
+        if (!rawName || !rawName.trim()) return null;
+        const size = typeof entry.size === "number" && entry.size > 0 ? entry.size : null;
+        const isVision = /(?:^|[-_:/])(?:vision|vl|llava|bakllava|moondream)(?:$|[-_:/])/i.test(
+          rawName,
+        );
+        return { name: rawName.trim(), size, isVision, idx };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    // Prefer faster non-vision, smaller local models first (preserves original order when sizes are absent)
+    candidates.sort((a, b) => {
+      if (a.isVision !== b.isVision) return a.isVision ? 1 : -1;
+      if (a.size !== null && b.size !== null && a.size !== b.size) return a.size - b.size;
+      return a.idx - b.idx;
+    });
+
+    const models = extractUniqueStrings(candidates.map((c) => c.name));
     return {
       ok: true,
       models,

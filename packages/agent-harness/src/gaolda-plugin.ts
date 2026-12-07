@@ -2,10 +2,9 @@ import type { Context } from "@deepseek-ai/cordis";
 import { EMBED_HEADER_NAME, EMBED_QUERY_PARAM } from "./loopback-gateway.js";
 
 export const name = "gaolda-bridge";
-export const inject = {
-  required: ["webServer"],
-  optional: ["workspaceRegistry"],
-} as const;
+// Cordis v4 expects an array of required service names (or a serviceName -> config map).
+// Optional services like `workspaceRegistry` are attached inside `apply()` via `ctx.inject(...)`.
+export const inject = ["webServer"] as const;
 
 interface WorkspaceRegistryLike {
   create(dirPath: string, title?: string): Promise<unknown>;
@@ -352,19 +351,15 @@ export function apply(rawCtx: Context): void {
   });
 
   // Automatically register Gaolda's active project folder in DSH's workspaceRegistry
-  // so users never hit an empty "Choose workspace" dead end.
+  // using Cordis scoped injection (never read `ctx.workspaceRegistry` directly on the proxy).
   const workspacePath = (process.env.GAOLDA_WORKSPACE_PATH || process.cwd() || "").trim();
-  const ensureWorkspaceRegistered = (registry: WorkspaceRegistryLike | undefined) => {
-    if (!registry || !workspacePath) return;
-    void registry.create(workspacePath).catch(() => {
-      // Non-fatal: workspace may already exist or path may not be canonicalizable in test mocks
-    });
-  };
-  if (ctx.workspaceRegistry) {
-    ensureWorkspaceRegistered(ctx.workspaceRegistry);
-  } else if (typeof ctx.inject === "function") {
+  if (workspacePath && typeof ctx.inject === "function") {
     ctx.inject(["workspaceRegistry"], (scoped) => {
-      ensureWorkspaceRegistered(scoped.workspaceRegistry);
+      const registry = scoped.workspaceRegistry;
+      if (!registry) return;
+      void registry.create(workspacePath).catch(() => {
+        // Non-fatal: workspace may already exist or path may not be canonicalizable in test mocks
+      });
     });
   }
 }

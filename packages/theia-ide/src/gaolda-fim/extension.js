@@ -255,6 +255,42 @@ function activate(context) {
     terminal.sendText(command, true);
   });
 
+  const debugFileCmd = vscode.commands.registerCommand("gaolda.debugActiveFile", async () => {
+    try {
+      await vscode.commands.executeCommand("workbench.action.debug.start");
+    } catch {
+      try {
+        await vscode.commands.executeCommand("workbench.view.debug");
+      } catch {
+        vscode.window.showInformationMessage(
+          "Gaolda Debug: Configure a launch.json or install a debugger extension from Open VSX.",
+        );
+      }
+    }
+  });
+
+  const runTaskCmd = vscode.commands.registerCommand("gaolda.runTask", async () => {
+    try {
+      await vscode.commands.executeCommand("workbench.action.tasks.runTask");
+    } catch {
+      vscode.window.showInformationMessage(
+        "Gaolda Tasks: No tasks.json or package.json scripts detected in this workspace.",
+      );
+    }
+  });
+
+  const newTerminalCmd = vscode.commands.registerCommand("gaolda.newTerminal", () => {
+    const editorPath = vscode.window.activeTextEditor?.document?.uri?.fsPath;
+    const cwd =
+      vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ||
+      (editorPath ? path.dirname(editorPath) : undefined);
+    const term = vscode.window.createTerminal({
+      name: "Terminal",
+      ...(cwd ? { cwd } : {}),
+    });
+    term.show(false);
+  });
+
   const terminalCloseSub = vscode.window.onDidCloseTerminal((closed) => {
     if (closed === runnerTerminal) {
       runnerTerminal = null;
@@ -403,6 +439,9 @@ function activate(context) {
   context.subscriptions.push(
     toggleCmd,
     runFileCmd,
+    debugFileCmd,
+    runTaskCmd,
+    newTerminalCmd,
     terminalCloseSub,
     reg,
     activeEditorSub,

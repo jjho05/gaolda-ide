@@ -1,8 +1,8 @@
 {
   "name": "gaolda-fim",
   "displayName": "Gaolda Tab Autocomplete & Code Runner",
-  "description": "Local-first Fill-in-the-Middle autocomplete, editor context bridge, and 1-click cross-OS Run File wired to gaolda-daemon.",
-  "version": "0.2.0",
+  "description": "Local-first Fill-in-the-Middle autocomplete, editor context bridge, and VS Code-style Run / Debug / Task / Terminal controls wired to gaolda-daemon.",
+  "version": "0.3.0",
   "publisher": "gaolda",
   "license": "MIT",
   "engines": {
@@ -14,13 +14,32 @@
     "commands": [
       {
         "command": "gaolda.fim.toggle",
-        "title": "Gaolda: Toggle Tab Autocomplete (FIM)"
+        "title": "Toggle Tab Autocomplete (FIM)",
+        "category": "Gaolda"
       },
       {
         "command": "gaolda.runActiveFile",
-        "title": "Run Code (Gaolda)",
+        "title": "Run File in Terminal",
         "category": "Gaolda",
         "icon": "$(play)"
+      },
+      {
+        "command": "gaolda.debugActiveFile",
+        "title": "Debug Active File",
+        "category": "Gaolda",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "gaolda.runTask",
+        "title": "Run Build / Test Task…",
+        "category": "Gaolda",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "gaolda.newTerminal",
+        "title": "New Integrated Terminal",
+        "category": "Gaolda",
+        "icon": "$(terminal)"
       }
     ],
     "keybindings": [
@@ -29,14 +48,48 @@
         "key": "ctrl+alt+r",
         "mac": "cmd+alt+r",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "gaolda.newTerminal",
+        "key": "ctrl+shift+`",
+        "mac": "ctrl+shift+`"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "gaolda.editor.runMenu",
+        "label": "Run / Debug / Terminal",
+        "icon": "$(play)"
       }
     ],
     "menus": {
-      "editor/title": [
+      "gaolda.editor.runMenu": [
         {
           "command": "gaolda.runActiveFile",
+          "group": "1_run@1"
+        },
+        {
+          "command": "gaolda.debugActiveFile",
+          "group": "1_run@2"
+        },
+        {
+          "command": "gaolda.runTask",
+          "group": "2_tasks@1"
+        },
+        {
+          "command": "gaolda.newTerminal",
+          "group": "3_terminal@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "submenu": "gaolda.editor.runMenu",
           "group": "navigation@1",
           "when": "resourceScheme == file"
+        },
+        {
+          "command": "gaolda.newTerminal",
+          "group": "navigation@2"
         }
       ],
       "editor/context": [
@@ -44,6 +97,15 @@
           "command": "gaolda.runActiveFile",
           "group": "1_modification@1",
           "when": "resourceScheme == file"
+        },
+        {
+          "command": "gaolda.debugActiveFile",
+          "group": "1_modification@2",
+          "when": "resourceScheme == file"
+        },
+        {
+          "command": "gaolda.newTerminal",
+          "group": "1_modification@3"
         }
       ]
     }

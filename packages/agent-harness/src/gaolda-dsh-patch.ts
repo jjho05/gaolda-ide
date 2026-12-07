@@ -248,6 +248,10 @@ function appendProviderRoutesYaml(lines: string[], routes: readonly DshProviderR
     lines.push(`        baseURL: ${JSON.stringify(route.baseUrl)}`);
     if (route.apiKeyEnv !== undefined) {
       lines.push(`        apiKeyEnv: ${JSON.stringify(route.apiKeyEnv)}`);
+    } else if (isLoopbackUrlString(route.baseUrl)) {
+      // Local loopback models (Ollama / LM Studio / llama-server) default to fast non-thinking
+      // responses so simple turns ("hola", quick edits) complete in seconds on 8-16 GB machines.
+      lines.push('        reasoning: "off"');
     }
     if (route.cacheRetention !== undefined) {
       lines.push(`        cacheRetention: ${JSON.stringify(route.cacheRetention)}`);
@@ -307,6 +311,9 @@ function appendPresetStandardYaml(
   const prunerHeadChars = opts.minContextWindow <= 16_384 ? 2048 : 4096;
   const prunerTailChars = opts.minContextWindow <= 16_384 ? 512 : 1024;
   const isWin = opts.targetPlatform === "win32";
+  const isLocalOnly =
+    opts.effectiveRoutes.length > 0 &&
+    opts.effectiveRoutes.every((route) => !route.apiKeyEnv && isLoopbackUrlString(route.baseUrl));
 
   lines.push(
     "# Override DSH preset-standard cleanly so nested agent plugins respect Gaolda persona,",
@@ -341,8 +348,11 @@ function appendPresetStandardYaml(
     "        name: '@deepseek-ai/dsh-tool-fs-search'",
     "        config:",
     "          sampleOverCapGlobResults: false",
-    "      - id: tool-jobs",
-    "        name: '@deepseek-ai/dsh-tool-jobs'",
+  );
+  if (!isLocalOnly) {
+    lines.push("      - id: tool-jobs", "        name: '@deepseek-ai/dsh-tool-jobs'");
+  }
+  lines.push(
     "      - id: skill-filesystem",
     "        name: '@deepseek-ai/dsh-skill-filesystem'",
     "        config:",
@@ -427,53 +437,59 @@ function appendPresetStandardYaml(
     `              thresholdChars: ${prunerThresholdChars}`,
     `              headChars: ${prunerHeadChars}`,
     `              tailChars: ${prunerTailChars}`,
-    "      - id: delegation",
-    "        name: cordis:group",
-    "        group: true",
-    "        isolate:",
-    "          workflowEngine: true",
-    "        config:",
-    "          - id: tool-subagent-control",
-    "            name: '@deepseek-ai/dsh-tool-subagent-control'",
-    "            config:",
-    "              interrupt: false",
-    "          - id: tool-subagent",
-    "            name: '@deepseek-ai/dsh-tool-subagent'",
-    "            config:",
-    "              provider: spawn",
-    "              toolName: subagent",
-    "              modelSelection: true",
-    "              modelDiscovery: true",
-    "          - id: tool-subagent-fork",
-    "            name: '@deepseek-ai/dsh-tool-subagent'",
-    "            config:",
-    "              provider: fork",
-    "              toolName: subagent_fork",
-    "          - id: workflow-ptc",
-    "            name: '@deepseek-ai/dsh-workflow-ptc'",
-    "            config:",
-    "              provider: spawn",
-    "          - id: tool-workflow",
-    "            name: '@deepseek-ai/dsh-tool-workflow'",
-    "      - id: tool-ask-user",
-    "        name: '@deepseek-ai/dsh-tool-ask-user'",
-    "      - id: tool-todo",
-    "        name: '@deepseek-ai/dsh-tool-todo'",
-    "        config:",
-    "          allowParallelInProgress: true",
   );
 
-  if (!opts.offlineMode) {
+  if (!isLocalOnly) {
     lines.push(
-      "      - id: tool-web",
-      "        name: '@deepseek-ai/dsh-tool-web'",
+      "      - id: delegation",
+      "        name: cordis:group",
+      "        group: true",
+      "        isolate:",
+      "          workflowEngine: true",
       "        config:",
-      "          fetch: true",
-      "          searchTimeoutMs: 60000",
+      "          - id: tool-subagent-control",
+      "            name: '@deepseek-ai/dsh-tool-subagent-control'",
+      "            config:",
+      "              interrupt: false",
+      "          - id: tool-subagent",
+      "            name: '@deepseek-ai/dsh-tool-subagent'",
+      "            config:",
+      "              provider: spawn",
+      "              toolName: subagent",
+      "              modelSelection: true",
+      "              modelDiscovery: true",
+      "          - id: tool-subagent-fork",
+      "            name: '@deepseek-ai/dsh-tool-subagent'",
+      "            config:",
+      "              provider: fork",
+      "              toolName: subagent_fork",
+      "          - id: workflow-ptc",
+      "            name: '@deepseek-ai/dsh-workflow-ptc'",
+      "            config:",
+      "              provider: spawn",
+      "          - id: tool-workflow",
+      "            name: '@deepseek-ai/dsh-tool-workflow'",
+      "      - id: tool-ask-user",
+      "        name: '@deepseek-ai/dsh-tool-ask-user'",
+      "      - id: tool-todo",
+      "        name: '@deepseek-ai/dsh-tool-todo'",
+      "        config:",
+      "          allowParallelInProgress: true",
     );
-  }
 
-  lines.push("      - id: present", "        name: '@deepseek-ai/dsh-tool-present'", "");
+    if (!opts.offlineMode) {
+      lines.push(
+        "      - id: tool-web",
+        "        name: '@deepseek-ai/dsh-tool-web'",
+        "        config:",
+        "          fetch: true",
+        "          searchTimeoutMs: 60000",
+      );
+    }
+
+    lines.push("      - id: present", "        name: '@deepseek-ai/dsh-tool-present'");
+  }
+  lines.push("");
 }
 
 /**
