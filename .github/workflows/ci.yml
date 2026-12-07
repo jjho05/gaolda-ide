@@ -69,5 +69,31 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Test
+      - name: Build all workspace packages
+        run: pnpm build
+
+      - name: Run unit and integration tests
         run: pnpm test
+
+      - name: Run Extreme Chaos QA Suite (C01-C18)
+        run: pnpm run qa:chaos
+
+      - name: Run 8 GB Eco & 100% Offline rehearsal suite
+        run: pnpm run stress:8gb
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install Linux WebKitGTK / Tauri v2 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+
+      - name: Run Rust / Tauri desktop tests (PTY, lifecycle, single-instance)
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Reportar vulnerabilidad de seguridad (privado)
+    url: https://github.com/jjho05/gaolda-ide/security/advisories/new
+    about: Usa GitHub Security Advisories en privado para cualquier fallo de seguridad o privacidad.

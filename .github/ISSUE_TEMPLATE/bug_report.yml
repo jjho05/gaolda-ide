@@ -1,0 +1,63 @@
+name: Reporte de Bug
+description: Reporta un fallo reproducible en Gaolda IDE (desktop, daemon, editor, PTY, Model Hub o CLI).
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por reportar este problema. Si se trata de una vulnerabilidad de seguridad, usa **Security → Report a vulnerability** en lugar de un Issue público.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Resumen del problema
+      description: Describe de forma clara qué falló y qué esperabas que ocurriera.
+      placeholder: Ej. Al cambiar de Modo Agents a IDE + Agents con un worktree activo...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      placeholder: |
+        1. Abrir Gaolda IDE en ...
+        2. Ejecutar ...
+        3. Observar el error ...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Área afectada
+      options:
+        - Shell Desktop (Tauri / Rust / PTY)
+        - UI / Workbench (3 Modos / Settings / Command Palette)
+        - Eclipse Theia / Tab FIM / Cursor Layer
+        - Model Hub / llama-server / Ollama / Cloud
+        - Multi-Terminal Deck / CLIs / Worktrees
+        - Spec Graph / Browser Preview / MCP / Skills
+        - CLI Headless (gaolda)
+        - Empaquetado / Instaladores / Auto-updater
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Entorno
+      description: Sistema operativo, arquitectura, RAM y versión o commit SHA de Gaolda IDE.
+      placeholder: Ej. macOS 15.3 (Apple Silicon, 16 GB RAM) — Gaolda IDE v0.1.0 / commit e5a2fd3
+    validations:
+      required: true
+  - type: checkboxes
+    id: offline
+    attributes:
+      label: Contexto adicional
+      options:
+        - label: Ocurre en Modo Offline activado
+        - label: Ocurre con modelo local GGUF (sin Ollama / sin API keys)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Capturas (sin secretos ni API keys)
+      description: Pega trazas relevantes o salida de `gaolda status --json`. Asegúrate de redactar cualquier secreto o ruta privada.
+      render: shell

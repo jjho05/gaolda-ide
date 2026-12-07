@@ -30,8 +30,10 @@ body:
     attributes:
       label: Modo afectado
       options:
-        - Modo App (Agent Manager)
-        - Modo IDE (Eclipse Theia)
+        - IDE + Agents
+        - Solo IDE (Eclipse Theia)
+        - Modo Agents
+        - Multi-Terminal Deck (PTY / CLIs / Worktrees)
         - Model Hub / Hardware Profiler
         - gaolda CLI / Daemon
         - Instalador / Empaquetado

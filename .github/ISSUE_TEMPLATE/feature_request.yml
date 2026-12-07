@@ -1,0 +1,31 @@
+name: Propuesta de Mejora / Feature
+description: Sugiere una nueva funcionalidad o mejora de UX/rendimiento para Gaolda IDE.
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o caso de uso real
+      description: ¿Qué fricción o necesidad concreta resuelve esta propuesta?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Solución propuesta
+      description: Describe el comportamiento esperado y cómo encaja con la filosofía local-first y de bajo consumo de RAM.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas (opcional)
+      description: ¿Existe otra forma de resolverlo o algún workaround actual?
+  - type: checkboxes
+    id: alignment
+    attributes:
+      label: Alineación con principios de Gaolda IDE
+      options:
+        - label: Mantiene 0% telemetría y funciona (o degrada limpiamente) en Modo Offline
+        - label: Respeta el presupuesto de RAM para equipos Eco (8 GB)
