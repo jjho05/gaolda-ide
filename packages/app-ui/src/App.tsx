@@ -34,6 +34,7 @@ import {
   pickNativeFile,
   pickNativeFolder,
 } from "./services/daemonClient.js";
+import { THEIA_MENU_COMMAND_MAP } from "./services/menuCommandMap.js";
 import { formatShortcut } from "./utils/shortcuts.js";
 
 export interface AppProps {
@@ -1252,6 +1253,99 @@ export function App({
   }, [effectivePickFolder, handleRegisterProject]);
   openFolderRef.current = handleTopBarAddProject;
 
+  // Hybrid A+B: collapsing the rail (`⌘⌥B`) in Agents mode enters focus mode;
+  // in active IDE mode, the embedded IDE already provides the primary Activity Bar,
+  // so hiding the duplicate outer rail keeps a single unified workbench chrome.
+  const agentsFocusMode = mode === "app" && !settingsOpen && !sidebarVisible;
+  const ideModeActive = mode === "ide" || mode === "ide-only";
+  const ideUnifiedChrome =
+    ideModeActive && !settingsOpen && activeProject !== null && ideStatus.state === "ready";
+  const hideOuterRail = agentsFocusMode || ideUnifiedChrome;
+
+  const sendTheiaAction = useCallback(
+    (action: "toggle-left-sidebar" | "toggle-bottom-panel" | "focus-extensions"): boolean => {
+      if (!ideStatus.url || typeof document === "undefined") {
+        return false;
+      }
+      const iframe = document.querySelector<HTMLIFrameElement>("iframe.gaolda-ide-frame");
+      if (!iframe?.contentWindow) {
+        return false;
+      }
+      try {
+        const targetOrigin = new URL(ideStatus.url).origin;
+        iframe.contentWindow.postMessage({ type: "gaolda:theia-action", action }, targetOrigin);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [ideStatus.url],
+  );
+
+  const sendTheiaCommand = useCallback(
+    (commandId: string, fallbackCommandIds?: readonly string[]): boolean => {
+      if (!ideStatus.url || typeof document === "undefined") {
+        return false;
+      }
+      const iframe = document.querySelector<HTMLIFrameElement>("iframe.gaolda-ide-frame");
+      if (!iframe?.contentWindow) {
+        return false;
+      }
+      try {
+        const targetOrigin = new URL(ideStatus.url).origin;
+        iframe.contentWindow.postMessage(
+          {
+            type: "gaolda:theia-command",
+            commandId,
+            ...(fallbackCommandIds && fallbackCommandIds.length > 0 ? { fallbackCommandIds } : {}),
+          },
+          targetOrigin,
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [ideStatus.url],
+  );
+
+  const handleTopBarToggleSidebar = useCallback(() => {
+    if (ideUnifiedChrome && sendTheiaAction("toggle-left-sidebar")) {
+      setTheiaLeftOpen((prev) => !prev);
+      return;
+    }
+    handleToggleSidebar();
+  }, [handleToggleSidebar, ideUnifiedChrome, sendTheiaAction]);
+
+  const handleTopBarToggleBottomPanel = useCallback(() => {
+    if (ideUnifiedChrome && sendTheiaAction("toggle-bottom-panel")) {
+      setTheiaBottomOpen((prev) => !prev);
+      return;
+    }
+    if ((mode === "app" ? agentsDockOpen : agentPanelOpen) && dockTab === "terminals") {
+      handleToggleAgentPanel();
+      return;
+    }
+    handleOpenDockPanel("terminals");
+  }, [
+    agentPanelOpen,
+    agentsDockOpen,
+    dockTab,
+    handleOpenDockPanel,
+    handleToggleAgentPanel,
+    ideUnifiedChrome,
+    mode,
+    sendTheiaAction,
+  ]);
+
+  const handleTopBarOpenExtensions = useCallback(() => {
+    if (ideUnifiedChrome && sendTheiaAction("focus-extensions")) {
+      setTheiaLeftOpen(true);
+      return;
+    }
+    handleOpenSettings("extensiones");
+  }, [handleOpenSettings, ideUnifiedChrome, sendTheiaAction]);
+
   useEffect(() => {
     if (!isTauriRuntime()) {
       return;
@@ -1277,10 +1371,10 @@ export function App({
             handleCloseFolder();
           } else if (action === "file.hibernate_ide") {
             void handleHibernateIde().catch(() => undefined);
-          } else if (action === "file.onboarding") {
+          } else if (action === "file.onboarding" || action === "help.welcome") {
             setSettingsOpen(false);
             setOnboardingOpen(true);
-          } else if (action === "view.command_palette") {
+          } else if (action === "view.command_palette" || action === "help.command_palette") {
             setCommandPaletteOpen((prev) => !prev);
           } else if (action === "view.mode_ide") {
             handleSelectMode("ide");
@@ -1291,20 +1385,47 @@ export function App({
           } else if (action === "view.toggle_mode") {
             handleSelectMode(modeRef.current === "app" ? "ide" : "app");
           } else if (action === "view.toggle_sidebar") {
-            handleToggleSidebar();
+            handleTopBarToggleSidebar();
           } else if (action === "view.toggle_agent_panel") {
             handleToggleAgentPanel();
+          } else if (action === "view.toggle_panel") {
+            handleTopBarToggleBottomPanel();
+          } else if (action === "view.extensions") {
+            if (activeProject && ideStatus.url) {
+              setSettingsOpen(false);
+              if (modeRef.current === "app") {
+                handleSelectMode("ide");
+              }
+              if (!sendTheiaCommand("vsxExtensions.toggle")) {
+                sendTheiaAction("focus-extensions");
+              }
+              setTheiaLeftOpen(true);
+            } else {
+              handleOpenSettings("extensiones");
+            }
           } else if (action === "view.cursor_inline") {
             setCursorOverlayTab("inline");
             setCursorOverlayOpen(true);
           } else if (action === "view.cursor_composer") {
             setCursorOverlayTab("composer");
             setCursorOverlayOpen(true);
-          } else if (
-            action === "terminal.new" ||
-            action === "terminal.split" ||
-            action === "terminal.deck"
-          ) {
+          } else if (action === "terminal.deck") {
+            if (activeProject) {
+              handleOpenDockPanel("terminals");
+            } else {
+              handleOpenSettings("agentes");
+            }
+          } else if (action === "terminal.new" || action === "terminal.split") {
+            const spec = THEIA_MENU_COMMAND_MAP[action];
+            if (spec && activeProject && ideStatus.url) {
+              setSettingsOpen(false);
+              if (modeRef.current === "app") {
+                handleSelectMode("ide");
+              }
+              if (sendTheiaCommand(spec.commandId, spec.fallbackCommandIds)) {
+                return;
+              }
+            }
             if (activeProject) {
               handleOpenDockPanel("terminals");
             } else {
@@ -1330,6 +1451,26 @@ export function App({
             }
           } else if (action === "view.model_hub") {
             handleOpenSettings("modelos");
+          } else {
+            const spec = THEIA_MENU_COMMAND_MAP[action];
+            if (!spec) {
+              return;
+            }
+            if (activeProject && ideStatus.url) {
+              setSettingsOpen(false);
+              if (modeRef.current === "app") {
+                handleSelectMode("ide");
+              }
+              sendTheiaCommand(spec.commandId, spec.fallbackCommandIds);
+              return;
+            }
+            if (action === "file.open_file") {
+              handleTopBarAddProject();
+            } else if (action === "app.color_theme" || action === "app.icon_theme") {
+              handleOpenSettings("general");
+            } else if (activeProject) {
+              handleSelectMode("ide");
+            }
           }
         }),
       )
@@ -1362,8 +1503,12 @@ export function App({
     handleOpenSettings,
     handleSelectMode,
     handleToggleAgentPanel,
-    handleToggleSidebar,
     handleTopBarAddProject,
+    handleTopBarToggleBottomPanel,
+    handleTopBarToggleSidebar,
+    ideStatus.url,
+    sendTheiaAction,
+    sendTheiaCommand,
   ]);
 
   const paletteActions = useMemo<CommandPaletteAction[]>(() => {
@@ -1573,72 +1718,6 @@ export function App({
     projects,
     theme,
   ]);
-
-  // Hybrid A+B: collapsing the rail (`⌘⌥B`) in Agents mode enters focus mode;
-  // in active IDE mode, the embedded IDE already provides the primary Activity Bar,
-  // so hiding the duplicate outer rail keeps a single unified workbench chrome.
-  const agentsFocusMode = mode === "app" && !settingsOpen && !sidebarVisible;
-  const ideModeActive = mode === "ide" || mode === "ide-only";
-  const ideUnifiedChrome =
-    ideModeActive && !settingsOpen && activeProject !== null && ideStatus.state === "ready";
-  const hideOuterRail = agentsFocusMode || ideUnifiedChrome;
-
-  const sendTheiaAction = useCallback(
-    (action: "toggle-left-sidebar" | "toggle-bottom-panel" | "focus-extensions"): boolean => {
-      if (!ideStatus.url || typeof document === "undefined") {
-        return false;
-      }
-      const iframe = document.querySelector<HTMLIFrameElement>("iframe.gaolda-ide-frame");
-      if (!iframe?.contentWindow) {
-        return false;
-      }
-      try {
-        const targetOrigin = new URL(ideStatus.url).origin;
-        iframe.contentWindow.postMessage({ type: "gaolda:theia-action", action }, targetOrigin);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    [ideStatus.url],
-  );
-
-  const handleTopBarToggleSidebar = useCallback(() => {
-    if (ideUnifiedChrome && sendTheiaAction("toggle-left-sidebar")) {
-      setTheiaLeftOpen((prev) => !prev);
-      return;
-    }
-    handleToggleSidebar();
-  }, [handleToggleSidebar, ideUnifiedChrome, sendTheiaAction]);
-
-  const handleTopBarToggleBottomPanel = useCallback(() => {
-    if (ideUnifiedChrome && sendTheiaAction("toggle-bottom-panel")) {
-      setTheiaBottomOpen((prev) => !prev);
-      return;
-    }
-    if ((mode === "app" ? agentsDockOpen : agentPanelOpen) && dockTab === "terminals") {
-      handleToggleAgentPanel();
-      return;
-    }
-    handleOpenDockPanel("terminals");
-  }, [
-    agentPanelOpen,
-    agentsDockOpen,
-    dockTab,
-    handleOpenDockPanel,
-    handleToggleAgentPanel,
-    ideUnifiedChrome,
-    mode,
-    sendTheiaAction,
-  ]);
-
-  const handleTopBarOpenExtensions = useCallback(() => {
-    if (ideUnifiedChrome && sendTheiaAction("focus-extensions")) {
-      setTheiaLeftOpen(true);
-      return;
-    }
-    handleOpenSettings("extensiones");
-  }, [handleOpenSettings, ideUnifiedChrome, sendTheiaAction]);
 
   const effectiveTopBarSidebarVisible = ideUnifiedChrome ? theiaLeftOpen : sidebarVisible;
   const effectiveTopBarBottomOpen = ideUnifiedChrome

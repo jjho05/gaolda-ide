@@ -20,6 +20,7 @@ import {
 
 const POSIX_GROUP_POLL_MS = 20;
 const POST_SIGKILL_FAILSAFE_MS = 1_000;
+const WIN32_STOP_FAILSAFE_MS = 3_000;
 const STOP_GRACE_MS = 600;
 const MAX_RAW_LOG_CHARS = 256 * 1024;
 const MAX_TURN_CARDS = 400;
@@ -676,25 +677,48 @@ async function terminateChildTree(
   if (!pid || pid <= 0) return;
 
   if (process.platform === "win32") {
-    if (exitedRef.exited) return;
+    if (exitedRef.exited || child.exitCode !== null || child.signalCode !== null) return;
     await new Promise<void>((resolve) => {
       let settled = false;
+      const onChildExit = () => {
+        done();
+      };
       const done = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        child.off("exit", onChildExit);
+        child.off("error", onChildExit);
         resolve();
       };
-      const timer = setTimeout(done, POST_SIGKILL_FAILSAFE_MS);
+      // Register child exit listeners BEFORE spawning taskkill so we resolve only after
+      // Node delivers child's "exit" event (and ExternalCliSupervisor marks status="interrupted").
+      child.once("exit", onChildExit);
+      child.once("error", onChildExit);
+      const timer = setTimeout(done, WIN32_STOP_FAILSAFE_MS);
       timer.unref?.();
+      const fallbackKill = () => {
+        if (settled || exitedRef.exited || child.exitCode !== null || child.signalCode !== null) {
+          done();
+          return;
+        }
+        try {
+          child.kill();
+        } catch {
+          // Process already exited; wait briefly for libuv exit event or failsafe timer
+        }
+      };
       try {
         const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
           stdio: "ignore",
           windowsHide: true,
         });
-        killer.once("exit", done);
-        killer.once("error", done);
+        killer.once("exit", fallbackKill);
+        killer.once("error", fallbackKill);
       } catch {
+        fallbackKill();
+      }
+      if (exitedRef.exited || child.exitCode !== null || child.signalCode !== null) {
         done();
       }
     });
@@ -724,6 +748,7 @@ async function terminateChildTree(
     const finish = () => {
       if (settled) return;
       settled = true;
+      child.off("exit", onExit);
       if (pollTimer) clearInterval(pollTimer);
       if (graceTimer) clearTimeout(graceTimer);
       if (failsafeTimer) clearTimeout(failsafeTimer);
@@ -1021,7 +1046,7 @@ export class ExternalCliSupervisor {
         ...record.session,
         status: record.stoppedByUser ? "interrupted" : code === 0 ? "exited" : "error",
         exitCode: code ?? 1,
-        endedAt: new Date().toISOString(),
+        endedAt: record.session.endedAt ?? new Date().toISOString(),
       };
       this.events.onSessionUpdate?.(record.session);
     });
@@ -1092,6 +1117,14 @@ export class ExternalCliSupervisor {
     if (!rec) return null;
     rec.stoppedByUser = true;
     await terminateChildTree(rec.child, rec.exitedRef);
+    if (rec.session.status === "running") {
+      rec.session = {
+        ...rec.session,
+        status: "interrupted",
+        endedAt: rec.session.endedAt ?? new Date().toISOString(),
+      };
+      this.events.onSessionUpdate?.(rec.session);
+    }
     return rec.session;
   }
 

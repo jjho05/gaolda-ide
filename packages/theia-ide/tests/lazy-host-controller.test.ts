@@ -971,6 +971,9 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       expect(body).toContain('content: "\\ea76"');
       expect(body).toContain('ev.data.command !== "save"');
       expect(body).toContain('id="gaolda-antigravity-polish-layout"');
+      expect(body).toContain('d.type==="gaolda:theia-command"');
+      expect(body).toContain("window.__gaoldaCmdReg");
+      expect(body).toContain("core.toggle.bottom.panel");
     } finally {
       await bridge.close();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
