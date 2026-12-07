@@ -635,7 +635,7 @@ describe("LlamaServerController (Review Focus #3)", () => {
     const ctrl = createController({
       binaryPath: scriptPath,
       runnerExecutable: process.execPath,
-      idleUnloadMs: 140,
+      idleUnloadMs: 600,
       healthPollIntervalMs: 15,
     });
 
@@ -644,16 +644,19 @@ describe("LlamaServerController (Review Focus #3)", () => {
     const pid = ready.pid ?? 0;
     expect(isPidAlive(pid)).toBe(true);
 
-    // Touch activity halfway through -> pushes deadline out
-    await new Promise((r) => setTimeout(r, 75));
+    // Touch activity repeatedly with generous Windows CI timer headroom so total elapsed (>700ms)
+    // clearly exceeds the initial 600ms idleUnloadMs while staying well under 600ms since last touch.
+    await new Promise((r) => setTimeout(r, 250));
     ctrl.touchActivity(31.5);
-    await new Promise((r) => setTimeout(r, 85)); // total 160ms since boot, only 85ms since touch
+    await new Promise((r) => setTimeout(r, 250));
+    ctrl.touchActivity(31.5);
+    await new Promise((r) => setTimeout(r, 200)); // total ~700ms since boot, only ~200ms since touch
     expect(ctrl.status().state).toBe("ready");
     expect(isPidAlive(pid)).toBe(true);
 
     // Wait past idleUnloadMs after last touch -> auto-unloads and kills process
-    await waitForCondition(() => ctrl.status().state === "unloaded", 2_000);
-    await waitForCondition(() => !isPidAlive(pid), 2_000);
+    await waitForCondition(() => ctrl.status().state === "unloaded", 4_000);
+    await waitForCondition(() => !isPidAlive(pid), 4_000);
     expect(ctrl.status().pid).toBeNull();
   });
 
@@ -911,7 +914,7 @@ http.createServer((req, res) => {
 
     // Dynamically enable short idle auto-unload
     ctrl.setIdleUnloadMs(50);
-    await waitForCondition(() => ctrl.status().state === "unloaded", 2_000);
+    await waitForCondition(() => ctrl.status().state === "unloaded", 4_000);
     expect(kill).toHaveBeenCalledTimes(1);
   });
 
