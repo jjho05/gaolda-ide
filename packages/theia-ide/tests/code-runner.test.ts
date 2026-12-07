@@ -63,4 +63,57 @@ describe("Gaolda Theia built-in cross-OS Code Runner", () => {
       "gaolda.newTerminal",
     ]);
   });
+
+  it("bundles offline MIT TextMate syntax grammars and configures Open VSX recommendations without nag toast", () => {
+    const theiaPkgPath = path.resolve(import.meta.dirname, "../package.json");
+    const theiaPkg = JSON.parse(fs.readFileSync(theiaPkgPath, "utf8")) as {
+      theia?: {
+        frontend?: {
+          config?: {
+            preferences?: {
+              "extensions.ignoreRecommendations"?: boolean;
+              extensions?: { recommendations?: string[] };
+            };
+          };
+        };
+      };
+    };
+    const prefs = theiaPkg.theia?.frontend?.config?.preferences;
+    expect(prefs?.["extensions.ignoreRecommendations"]).toBe(true);
+    expect(prefs?.extensions?.recommendations).toContain("ms-python.python");
+    expect(prefs?.extensions?.recommendations).toContain("esbenp.prettier-vscode");
+
+    const langDir = path.resolve(import.meta.dirname, "../lib/plugins/gaolda-languages");
+    const langPkg = JSON.parse(fs.readFileSync(path.join(langDir, "package.json"), "utf8")) as {
+      license?: string;
+      contributes?: {
+        languages?: Array<{ id: string }>;
+        grammars?: Array<{ language?: string; scopeName: string; path: string }>;
+      };
+    };
+    expect(langPkg.license).toBe("MIT");
+    const langIds = new Set((langPkg.contributes?.languages ?? []).map((l) => l.id));
+    for (const expected of [
+      "python",
+      "javascript",
+      "typescript",
+      "typescriptreact",
+      "html",
+      "css",
+      "json",
+      "rust",
+      "go",
+      "cpp",
+      "dart",
+      "sql",
+      "markdown",
+    ]) {
+      expect(langIds.has(expected)).toBe(true);
+    }
+    const grammars = langPkg.contributes?.grammars ?? [];
+    expect(grammars.length).toBeGreaterThanOrEqual(45);
+    for (const g of grammars) {
+      expect(fs.existsSync(path.resolve(langDir, g.path))).toBe(true);
+    }
+  });
 });
