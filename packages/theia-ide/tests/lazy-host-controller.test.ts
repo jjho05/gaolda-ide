@@ -887,6 +887,13 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       const wvIndexHtml = await wvIndexRes.text();
       expect(wvIndexHtml).toContain("HTMLIFrameElement");
       expect(wvIndexHtml).toContain("gaolda:open-external");
+      // WKWebView drops third-party cookies, so the relay request must carry the embed
+      // secret as a header instead of relying on the bridge cookie.
+      expect(wvIndexHtml).toContain('"x-gaolda-embed":secret');
+      // Late iframe.src assignments (e.g. Antigravity serverChanged) must stay on the relay,
+      // otherwise the hub HTML is embedded directly and its frame-ancestors blocks tauri://.
+      expect(wvIndexHtml).toContain("__gaoldaRelayGuard");
+      expect(wvIndexHtml).toContain("gaolda:relay-origin");
 
       // /webview/fake.html WITH embedSecret passes cleanly WITHOUT injecting script into extension sandbox
       const wvFakeRes = await fetch(
@@ -976,6 +983,17 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       expect(relayRes.status).toBe(200);
       const relayJson = (await relayRes.json()) as { relayOrigin?: string };
       expect(relayJson.relayOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+      // Header-based authentication also works (WKWebView never sends the embed cookie).
+      const relayViaHeader = await fetch(`${origin}/__gaolda_local_relay`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-gaolda-embed": bridge.embedSecret },
+        body: JSON.stringify({ targetUrl: `http://127.0.0.1:${localPort}` }),
+      });
+      expect(relayViaHeader.status).toBe(200);
+      expect(((await relayViaHeader.json()) as { relayOrigin?: string }).relayOrigin).toBe(
+        relayJson.relayOrigin,
+      );
 
       // Existing frame-ancestors is extended (not duplicated) and X-Frame-Options is stripped.
       const framed = await fetch(`${relayJson.relayOrigin}/with-fa`);
