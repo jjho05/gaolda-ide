@@ -230,6 +230,64 @@ function signalPosixProcessTree(child: ChildProcess, signal: NodeJS.Signals | nu
   }
 }
 
+function enrichTheiaChildPath(basePath: string | undefined): string {
+  const isWin = process.platform === "win32";
+  const delimiter = isWin ? ";" : ":";
+  const home = isWin
+    ? (process.env.USERPROFILE ?? os.homedir())
+    : (process.env.HOME ?? os.homedir());
+  const existing = (basePath ?? "")
+    .split(delimiter)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const candidates: string[] = isWin
+    ? [
+        ...(process.env.APPDATA ? [path.join(process.env.APPDATA, "npm")] : []),
+        ...(process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "pnpm")] : []),
+        ...(home
+          ? [
+              path.join(home, ".local", "bin"),
+              path.join(home, ".opencode", "bin"),
+              path.join(home, ".cargo", "bin"),
+              path.join(home, ".bun", "bin"),
+              path.join(home, "scoop", "shims"),
+            ]
+          : []),
+      ]
+    : [
+        ...(home
+          ? [
+              path.join(home, ".local", "bin"),
+              path.join(home, ".opencode", "bin"),
+              path.join(home, ".claude", "local"),
+              path.join(home, ".bun", "bin"),
+              path.join(home, ".cargo", "bin"),
+              path.join(home, ".volta", "bin"),
+              path.join(home, ".npm-global", "bin"),
+              path.join(home, "go", "bin"),
+            ]
+          : []),
+        ...(process.platform === "darwin"
+          ? ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"]
+          : ["/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"]),
+      ];
+  const seen = new Set(existing.map((d) => (isWin ? d.toLowerCase() : d)));
+  const merged = [...existing];
+  for (const dir of candidates) {
+    const key = isWin ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    try {
+      if (fs.statSync(dir).isDirectory()) {
+        seen.add(key);
+        merged.push(dir);
+      }
+    } catch {
+      // Directory does not exist
+    }
+  }
+  return merged.join(delimiter);
+}
+
 function createDefaultSpawnHost(
   opts: LazyIdeHostControllerOptions,
 ): (workspacePath: string, runOpts?: EnsureIdeHostOptions) => Promise<IdeHostProcess> {
@@ -306,12 +364,15 @@ function createDefaultSpawnHost(
     } = process.env;
     const childEnv: NodeJS.ProcessEnv = {
       ...baseProcessEnv,
+      PATH: enrichTheiaChildPath(baseProcessEnv.PATH ?? baseProcessEnv.Path),
       GAOLDA_THEME: defaultTheme,
       THEIA_DEFAULT_THEME: process.env.THEIA_DEFAULT_THEME ?? defaultTheme,
       THEIA_CONFIG_DIR: defaultTheiaConfigDir,
       GAOLDA_LOCALE: effectiveLocale,
       GAOLDA_OFFLINE_MODE: effectiveOffline ? "1" : "0",
       THEIA_MINI_BROWSER_HOST_PATTERN: "{{hostname}}",
+      THEIA_WEBVIEW_EXTERNAL_ENDPOINT:
+        process.env.THEIA_WEBVIEW_EXTERNAL_ENDPOINT ?? "{{hostname}}",
       ...(effectiveOffline
         ? {}
         : {

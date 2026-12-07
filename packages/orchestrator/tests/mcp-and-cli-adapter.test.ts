@@ -6,6 +6,7 @@ import {
   BUILTIN_CLI_PROFILES,
   ExternalCliSupervisor,
   RepositoryUntrustedError,
+  buildEnrichedPath,
   buildMcpServerConfig,
   callMcpServerTool,
   discoverAvailableClis,
@@ -475,5 +476,49 @@ setInterval(() => {}, 1000);
     }
 
     await sup.stopSession(sess.id);
+  });
+
+  it("buildEnrichedPath appends existing macOS/Linux/Windows CLI directories without duplicating or displacing user PATH", () => {
+    const macExisting = new Set([
+      "/Users/dev/.local/bin",
+      "/Users/dev/.opencode/bin",
+      "/opt/homebrew/bin",
+      "/Users/dev/.nvm/versions/node",
+      "/Users/dev/.nvm/versions/node/v22.14.0/bin",
+    ]);
+    const macPath = buildEnrichedPath("/usr/bin:/bin", {
+      platform: "darwin",
+      homeDir: "/Users/dev",
+      env: {},
+      existsSync: (d) => macExisting.has(d),
+      readdirSync: (d) => (d === "/Users/dev/.nvm/versions/node" ? ["v20.11.0", "v22.14.0"] : []),
+    });
+    expect(macPath.split(":")).toEqual([
+      "/usr/bin",
+      "/bin",
+      "/Users/dev/.local/bin",
+      "/Users/dev/.opencode/bin",
+      "/Users/dev/.nvm/versions/node/v22.14.0/bin",
+      "/opt/homebrew/bin",
+    ]);
+
+    const winExisting = new Set([
+      "C:\\Users\\dev\\AppData\\Roaming\\npm",
+      "C:\\Users\\dev\\.local\\bin",
+      "C:\\Users\\dev\\.opencode\\bin",
+    ]);
+    const winPath = buildEnrichedPath("C:\\Windows\\System32;c:\\users\\dev\\.local\\bin", {
+      platform: "win32",
+      homeDir: "C:\\Users\\dev",
+      env: { APPDATA: "C:\\Users\\dev\\AppData\\Roaming" },
+      existsSync: (d) => winExisting.has(d),
+      readdirSync: () => [],
+    });
+    expect(winPath.split(";")).toEqual([
+      "C:\\Windows\\System32",
+      "c:\\users\\dev\\.local\\bin",
+      "C:\\Users\\dev\\AppData\\Roaming\\npm",
+      "C:\\Users\\dev\\.opencode\\bin",
+    ]);
   });
 });

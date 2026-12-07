@@ -26,6 +26,7 @@
         "applicationName": "Gaolda IDE",
         "defaultTheme": "Gaolda Dark",
         "defaultIconTheme": "theia-file-icons",
+        "warnOnPotentiallyInsecureHostPattern": false,
         "preferences": {
           "telemetry.telemetryLevel": "off",
           "workbench.colorTheme": "Gaolda Dark",
@@ -37,6 +38,7 @@
     },
     "backend": {
       "config": {
+        "warnOnPotentiallyInsecureHostPattern": false,
         "ovsxRouterConfig": {
           "registries": {
             "open-vsx": "https://open-vsx.org"

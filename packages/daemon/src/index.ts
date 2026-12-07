@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildEnrichedPath } from "@gaolda/orchestrator";
 import {
   type DaemonServerOptions,
   DaemonStartupAbortedError,
@@ -64,6 +65,9 @@ function isMainEntrypoint(): boolean {
 }
 
 async function runCliDaemon(): Promise<void> {
+  // Enrich PATH early so GUI desktop launches (macOS Finder/Spotlight, Linux desktop entries,
+  // Windows shortcuts) propagate user CLI directories to DSH, Theia extensions, and PTY sessions.
+  process.env.PATH = buildEnrichedPath(process.env.PATH);
   const opts = parseDaemonCliArgs(process.argv.slice(2));
   const server = createDaemonServer(opts);
   let stoppingBySignal = false;

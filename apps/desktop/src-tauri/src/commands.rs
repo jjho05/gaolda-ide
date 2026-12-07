@@ -1294,6 +1294,83 @@ pub async fn pick_file_dialog(
     .map_err(|err| format!("File dialog task panicked: {err}"))?
 }
 
+const MAX_EXTERNAL_URL_LEN: usize = 8192;
+
+pub fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("External URL must not be empty".to_string());
+    }
+    if trimmed.len() > MAX_EXTERNAL_URL_LEN {
+        return Err("External URL exceeds maximum allowed length".to_string());
+    }
+    if trimmed.chars().any(|ch| ch.is_control()) {
+        return Err("External URL must not contain control characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err("Only http://, https://, and mailto: URLs may be opened externally".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Opens a validated `http://`, `https://`, or `mailto:` URL in the user's default OS browser
+/// (used for extension OAuth flows like Google Antigravity and external documentation links).
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let validated = validate_external_url(&url)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&validated)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("Failed to open URL in macOS browser: {err}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Process -FilePath $env:GAOLDA_EXTERNAL_URL",
+            ])
+            .env("GAOLDA_EXTERNAL_URL", &validated)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("Failed to open URL in Windows browser: {err}"))?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&validated)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("Failed to open URL via xdg-open: {err}"))?;
+        return Ok(());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1312,6 +1389,22 @@ mod tests {
         assert!(validate_loopback_host("127.0.0.1.evil.com").is_err());
         assert!(validate_loopback_host("127.0.0.1@evil.com").is_err());
         assert!(validate_loopback_host("").is_err());
+    }
+
+    #[test]
+    fn validates_external_urls_strictly() {
+        assert_eq!(
+            validate_external_url(" https://accounts.google.com/o/oauth2/v2/auth?a=1&b=2 ").unwrap(),
+            "https://accounts.google.com/o/oauth2/v2/auth?a=1&b=2"
+        );
+        assert!(validate_external_url("http://127.0.0.1:4321/callback").is_ok());
+        assert!(validate_external_url("mailto:dev@example.com").is_ok());
+
+        assert!(validate_external_url("").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("-a Calculator").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
     }
 
     #[test]

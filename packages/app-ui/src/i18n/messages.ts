@@ -11,7 +11,14 @@ export interface Messages {
     closeFolder: string;
     closeFolderOption: string;
     toggleSidebar: string;
+    toggleBottomPanel: string;
     toggleAgentPanel: string;
+    customizeLayout: string;
+    layoutMenuHeading: string;
+    primarySideBar: string;
+    bottomPanel: string;
+    secondarySideBar: string;
+    extensionsQuick: string;
     commandPalette: string;
     apiKeysTooltip: string;
     clearSavedChats: string;
@@ -97,6 +104,13 @@ export interface Messages {
     cancelButton: string;
     invalidPathError: string;
     emptySubtitle: string;
+    workspacesHeading: string;
+    showMoreWorkspaces: string;
+    showLessWorkspaces: string;
+    extensionsCardHeading: string;
+    extensionsCardTitle: string;
+    extensionsCardDesc: string;
+    extensionsCardBtn: string;
     shortcutAgents: string;
     shortcutSettings: string;
     shortcutOpenFolder: string;
@@ -781,7 +795,14 @@ export const MESSAGES: Record<Locale, Messages> = {
       closeFolder: "Cerrar carpeta",
       closeFolderOption: "Cerrar carpeta (Inicio)",
       toggleSidebar: "Alternar barra lateral",
-      toggleAgentPanel: "Alternar panel lateral",
+      toggleBottomPanel: "Alternar panel inferior (Terminal)",
+      toggleAgentPanel: "Alternar panel lateral derecho",
+      customizeLayout: "Personalizar diseño",
+      layoutMenuHeading: "Diseño del espacio de trabajo",
+      primarySideBar: "Barra lateral izquierda",
+      bottomPanel: "Panel inferior (Terminal)",
+      secondarySideBar: "Panel derecho (Agents / CLIs)",
+      extensionsQuick: "Extensiones (Open VSX / .vsix)",
       commandPalette: "Paleta de comandos",
       apiKeysTooltip: "Claves API y Modelos",
       clearSavedChats: "Limpiar chats guardados",
@@ -867,6 +888,14 @@ export const MESSAGES: Record<Locale, Messages> = {
       cancelButton: "Cancelar",
       invalidPathError: "Ingresa una ruta de directorio válida.",
       emptySubtitle: "Entorno nativo ligero · Editor IDE hibernado hasta abrir una carpeta",
+      workspacesHeading: "Workspaces",
+      showMoreWorkspaces: "Mostrar más…",
+      showLessWorkspaces: "Mostrar menos",
+      extensionsCardHeading: "Extensiones y Modelos",
+      extensionsCardTitle: "Open VSX, .vsix y Modelos Locales",
+      extensionsCardDesc:
+        "Instala Antigravity, OpenCode u otras extensiones y gestiona tus modelos.",
+      extensionsCardBtn: "Configurar",
       shortcutAgents: "Cambiar a Agents",
       shortcutSettings: "Ajustes unificados (Editor + Gaolda)",
       shortcutOpenFolder: "Abrir carpeta",
@@ -1595,7 +1624,14 @@ export const MESSAGES: Record<Locale, Messages> = {
       closeFolder: "Close Folder",
       closeFolderOption: "Close Folder (Welcome)",
       toggleSidebar: "Toggle Sidebar",
-      toggleAgentPanel: "Toggle Side Panel",
+      toggleBottomPanel: "Toggle Bottom Panel (Terminal)",
+      toggleAgentPanel: "Toggle Secondary Side Bar",
+      customizeLayout: "Customize Layout",
+      layoutMenuHeading: "Workbench Layout",
+      primarySideBar: "Primary Side Bar",
+      bottomPanel: "Bottom Panel (Terminal)",
+      secondarySideBar: "Secondary Side Bar (Agents / CLIs)",
+      extensionsQuick: "Extensions (Open VSX / .vsix)",
       commandPalette: "Command Palette",
       apiKeysTooltip: "API Keys & Models",
       clearSavedChats: "Clear saved chats",
@@ -1682,6 +1718,14 @@ export const MESSAGES: Record<Locale, Messages> = {
       invalidPathError: "Enter a valid repository directory path.",
       emptySubtitle:
         "Lightweight native workbench · IDE editor hibernated until a folder is opened",
+      workspacesHeading: "Workspaces",
+      showMoreWorkspaces: "Show More…",
+      showLessWorkspaces: "Show Less",
+      extensionsCardHeading: "Extensions & Models",
+      extensionsCardTitle: "Open VSX, .vsix & Local Models",
+      extensionsCardDesc:
+        "Install Antigravity, OpenCode, or other extensions and manage local AI models.",
+      extensionsCardBtn: "Configure",
       shortcutAgents: "Switch to Agents",
       shortcutSettings: "Unified Settings (Editor + Gaolda)",
       shortcutOpenFolder: "Open Folder",

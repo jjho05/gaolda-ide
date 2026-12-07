@@ -348,6 +348,38 @@ export async function pickNativeFile(opts: PickNativeFileOptions = {}): Promise<
   return typeof selected === "string" && selected.trim().length > 0 ? selected : null;
 }
 
+export async function openExternalUrl(rawUrl: string): Promise<boolean> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (
+    parsed.protocol !== "https:" &&
+    parsed.protocol !== "http:" &&
+    parsed.protocol !== "mailto:"
+  ) {
+    return false;
+  }
+  const normalized = parsed.toString();
+  if (isTauriRuntime()) {
+    try {
+      await defaultTauriInvoke<void>("open_external_url", { url: normalized });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.open(normalized, "_blank", "noopener,noreferrer");
+    return true;
+  }
+  return false;
+}
+
 function validateDaemonConnection(raw: unknown): DaemonConnection {
   if (!isRecord(raw)) {
     throw new DaemonRpcClientError("Invalid daemon connection payload from IPC");

@@ -151,7 +151,7 @@ export function LazyIdeFrame({
   onEnsureAgent,
   onClearAgentSessions,
   theme,
-  sidebarVisible,
+  sidebarVisible: _sidebarVisible,
   busy,
   errorMessage,
   onEnsureIde,
@@ -176,6 +176,7 @@ export function LazyIdeFrame({
   } | null>(null);
 
   const [showManualForm, setShowManualForm] = useState(false);
+  const [showAllWorkspaces, setShowAllWorkspaces] = useState(false);
   const [manualPath, setManualPath] = useState("");
   const [manualName, setManualName] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
@@ -513,145 +514,170 @@ export function LazyIdeFrame({
   }
 
   if (!activeProject) {
+    const visibleProjects = showAllWorkspaces ? projects : projects.slice(0, 4);
+    const shortenWorkspacePath = (rawPath: string): string => {
+      const normalized = rawPath.replace(/\\/g, "/");
+      const homeMatch = /^\/(?:Users|home)\/[^/]+(\/.*)?$/i.exec(normalized);
+      if (homeMatch) {
+        const rest = homeMatch[1] ?? "";
+        const parent = rest.split("/").slice(0, -1).join("/");
+        return `~${parent || "/"}`;
+      }
+      const winMatch = /^[A-Za-z]:\/Users\/[^/]+(\/.*)?$/i.exec(normalized);
+      if (winMatch) {
+        const rest = winMatch[1] ?? "";
+        const parent = rest.split("/").slice(0, -1).join("/");
+        return `~${parent || "/"}`;
+      }
+      return rawPath;
+    };
+
     return (
-      <section
-        className={`gaolda-ide-empty-layout ${sidebarVisible ? "" : "gaolda-ide-empty-layout--collapsed"}`}
-        aria-label={t.emptyCanvasLabel}
-      >
-        {sidebarVisible && (
-          <aside className="gaolda-explorer-sidebar" aria-label={t.explorerRegionLabel}>
-            <div className="gaolda-sidebar-head">
-              <span className="gaolda-pane-heading">{t.explorerHeading}</span>
+      <section className="gaolda-welcome-layout" aria-label={t.emptyCanvasLabel}>
+        <div className="gaolda-welcome-canvas">
+          <div className="gaolda-welcome-hero">
+            <CamaraAbiertaMark theme={theme} size={46} />
+            <h1 className="gaolda-welcome-brand">Gaolda IDE</h1>
+
+            <div className="gaolda-welcome-cta-stack">
+              <button
+                type="button"
+                className="gaolda-welcome-cta gaolda-welcome-cta--primary"
+                onClick={() => void handleOpenFolderClick()}
+                disabled={busy}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.3 1.4h4.7a1.25 1.25 0 0 1 1.25 1.25v6.1A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span>{t.shortcutOpenFolder}</span>
+              </button>
+
+              <button
+                type="button"
+                className="gaolda-welcome-cta gaolda-welcome-cta--secondary"
+                onClick={() => setShowManualForm((prev) => !prev)}
+                disabled={busy}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M3 4.5h10M3 8h7M3 11.5h5"
+                    stroke="currentColor"
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span>{t.enterPath}</span>
+              </button>
             </div>
 
-            <div className="gaolda-explorer-body">
-              <p className="gaolda-setting-desc">{t.noFolderOpened}</p>
-              <div className="gaolda-actions">
-                <button
-                  type="button"
-                  className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-                  onClick={() => void handleOpenFolderClick()}
-                  disabled={busy}
-                >
-                  {t.openFolder}
-                </button>
-                {pickFolder && (
+            {showManualForm && (
+              <form
+                className="gaolda-welcome-manual-form"
+                onSubmit={(e) => void handleManualSubmit(e)}
+              >
+                <div className="gaolda-field">
+                  <label htmlFor="gaolda-ide-repo-path">{t.repoPathLabel}</label>
+                  <input
+                    id="gaolda-ide-repo-path"
+                    className="gaolda-input"
+                    type="text"
+                    placeholder={t.repoPathPlaceholder}
+                    value={manualPath}
+                    onChange={(e) => setManualPath(e.target.value)}
+                  />
+                </div>
+                <div className="gaolda-field">
+                  <label htmlFor="gaolda-ide-repo-name">{t.displayNameLabel}</label>
+                  <input
+                    id="gaolda-ide-repo-name"
+                    className="gaolda-input"
+                    type="text"
+                    placeholder={t.displayNamePlaceholder}
+                    value={manualName}
+                    onChange={(e) => setManualName(e.target.value)}
+                  />
+                </div>
+                <div className="gaolda-actions">
                   <button
-                    type="button"
-                    className="gaolda-btn-ghost"
-                    onClick={() => setShowManualForm((prev) => !prev)}
+                    type="submit"
+                    className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
                     disabled={busy}
                   >
-                    {t.enterPath}
+                    {t.registerButton}
+                  </button>
+                  <button
+                    type="button"
+                    className="gaolda-btn gaolda-btn--compact"
+                    onClick={() => {
+                      setShowManualForm(false);
+                      setLocalError(null);
+                    }}
+                    disabled={busy}
+                  >
+                    {t.cancelButton}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {(localError || errorMessage) && (
+              <div className="gaolda-banner-error" role="alert">
+                {localError ?? errorMessage}
+              </div>
+            )}
+
+            {projects.length > 0 && onSelectProject && (
+              <div className="gaolda-welcome-section">
+                <div className="gaolda-welcome-section-title">{t.workspacesHeading}</div>
+                <div className="gaolda-welcome-ws-list">
+                  {visibleProjects.map((project) => (
+                    <button
+                      key={project.id}
+                      type="button"
+                      className="gaolda-welcome-ws-card"
+                      onClick={() => onSelectProject(project.id)}
+                      disabled={busy}
+                      title={project.path}
+                    >
+                      <span className="gaolda-welcome-ws-name">{project.name}</span>
+                      <span className="gaolda-welcome-ws-path">
+                        {shortenWorkspacePath(project.path)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {projects.length > 4 && (
+                  <button
+                    type="button"
+                    className="gaolda-welcome-more-btn"
+                    onClick={() => setShowAllWorkspaces((prev) => !prev)}
+                  >
+                    {showAllWorkspaces ? t.showLessWorkspaces : t.showMoreWorkspaces}
                   </button>
                 )}
               </div>
+            )}
 
-              {showManualForm && (
-                <form className="gaolda-inline-form" onSubmit={(e) => void handleManualSubmit(e)}>
-                  <div className="gaolda-field">
-                    <label htmlFor="gaolda-ide-repo-path">{t.repoPathLabel}</label>
-                    <input
-                      id="gaolda-ide-repo-path"
-                      className="gaolda-input"
-                      type="text"
-                      placeholder={t.repoPathPlaceholder}
-                      value={manualPath}
-                      onChange={(e) => setManualPath(e.target.value)}
-                    />
-                  </div>
-                  <div className="gaolda-field">
-                    <label htmlFor="gaolda-ide-repo-name">{t.displayNameLabel}</label>
-                    <input
-                      id="gaolda-ide-repo-name"
-                      className="gaolda-input"
-                      type="text"
-                      placeholder={t.displayNamePlaceholder}
-                      value={manualName}
-                      onChange={(e) => setManualName(e.target.value)}
-                    />
-                  </div>
-                  <div className="gaolda-actions">
-                    <button
-                      type="submit"
-                      className="gaolda-btn gaolda-btn--compact gaolda-btn--primary"
-                      disabled={busy}
-                    >
-                      {t.registerButton}
-                    </button>
-                    <button
-                      type="button"
-                      className="gaolda-btn gaolda-btn--compact"
-                      onClick={() => {
-                        setShowManualForm(false);
-                        setLocalError(null);
-                      }}
-                      disabled={busy}
-                    >
-                      {t.cancelButton}
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {(localError || errorMessage) && (
-                <div className="gaolda-banner-error" role="alert">
-                  {localError ?? errorMessage}
+            <div className="gaolda-welcome-section">
+              <div className="gaolda-welcome-section-title">{t.extensionsCardHeading}</div>
+              <div className="gaolda-welcome-ext-card">
+                <div className="gaolda-welcome-ext-copy">
+                  <span className="gaolda-welcome-ext-title">{t.extensionsCardTitle}</span>
+                  <span className="gaolda-welcome-ext-desc">{t.extensionsCardDesc}</span>
                 </div>
-              )}
-
-              {projects.length > 0 && onSelectProject && (
-                <div className="gaolda-recent-section">
-                  <div className="gaolda-pane-heading">{t.recentFoldersHeading}</div>
-                  <ul className="gaolda-recent-list">
-                    {projects.map((project) => (
-                      <li key={project.id}>
-                        <button
-                          type="button"
-                          className="gaolda-recent-item"
-                          onClick={() => onSelectProject(project.id)}
-                          disabled={busy}
-                          title={project.path}
-                        >
-                          <span className="gaolda-recent-name">{project.name}</span>
-                          <span className="gaolda-recent-path">{project.path}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          </aside>
-        )}
-
-        <div className="gaolda-empty-canvas">
-          <div className="gaolda-empty-hero">
-            <CamaraAbiertaMark theme={theme} size={48} />
-            <h1 className="gaolda-empty-brand">Gaolda IDE</h1>
-            <p className="gaolda-empty-subtitle">{t.emptySubtitle}</p>
-
-            <div className="gaolda-shortcut-list">
-              <button type="button" className="gaolda-shortcut-row" onClick={onGoToAgents}>
-                <span>{t.shortcutAgents}</span>
-                <kbd className="gaolda-kbd">{formatShortcut("mod+alt+3")}</kbd>
-              </button>
-              <button
-                type="button"
-                className="gaolda-shortcut-row"
-                onClick={() => onOpenSettings("general")}
-              >
-                <span>{t.shortcutSettings}</span>
-                <kbd className="gaolda-kbd">{formatShortcut("mod+,")}</kbd>
-              </button>
-              <button
-                type="button"
-                className="gaolda-shortcut-row"
-                onClick={() => void handleOpenFolderClick()}
-              >
-                <span>{t.shortcutOpenFolder}</span>
-                <kbd className="gaolda-kbd">{formatShortcut("mod+o")}</kbd>
-              </button>
+                <button
+                  type="button"
+                  className="gaolda-btn gaolda-btn--compact"
+                  onClick={() => onOpenSettings("extensiones")}
+                >
+                  {t.extensionsCardBtn}
+                </button>
+              </div>
             </div>
           </div>
         </div>

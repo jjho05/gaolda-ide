@@ -262,6 +262,7 @@ pub fn run() {
             commands::get_daemon_connection,
             commands::pick_folder_dialog,
             commands::pick_file_dialog,
+            commands::open_external_url,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,

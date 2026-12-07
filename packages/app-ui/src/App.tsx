@@ -30,6 +30,7 @@ import {
   type ResourceProfile,
   createDaemonClient,
   isTauriRuntime,
+  openExternalUrl,
   pickNativeFile,
   pickNativeFolder,
 } from "./services/daemonClient.js";
@@ -339,6 +340,8 @@ export function App({
   const [sidebarVisible, setSidebarVisible] = useState<boolean>(true);
   const [agentPanelOpen, setAgentPanelOpen] = useState<boolean>(true);
   const [agentsDockOpen, setAgentsDockOpen] = useState<boolean>(false);
+  const [theiaLeftOpen, setTheiaLeftOpen] = useState<boolean>(true);
+  const [theiaBottomOpen, setTheiaBottomOpen] = useState<boolean>(false);
   const [dockTab, setDockTab] = useState<IdeDockTab>("agents");
   const [dockWidth, setDockWidth] = useState<number>(380);
   const [showAddRepoForm, setShowAddRepoForm] = useState<boolean>(false);
@@ -785,23 +788,39 @@ export function App({
     }
     if (allowedOrigins.size === 0) return;
 
-    function handleIframeShortcut(event: MessageEvent): void {
+    function handleIframeMessage(event: MessageEvent): void {
       if (!allowedOrigins.has(event.origin)) return;
-      const data = event.data as { type?: unknown; action?: unknown } | null;
-      if (
-        !data ||
-        typeof data !== "object" ||
-        data.type !== "gaolda:shortcut" ||
-        typeof data.action !== "string"
-      ) {
+      const data = event.data as {
+        type?: unknown;
+        action?: unknown;
+        url?: unknown;
+        leftOpen?: unknown;
+        bottomOpen?: unknown;
+      } | null;
+      if (!data || typeof data !== "object") {
         return;
       }
-      dispatchShellShortcutAction(data.action);
+      if (data.type === "gaolda:shortcut" && typeof data.action === "string") {
+        dispatchShellShortcutAction(data.action);
+        return;
+      }
+      if (data.type === "gaolda:open-external" && typeof data.url === "string") {
+        void openExternalUrl(data.url);
+        return;
+      }
+      if (data.type === "gaolda:theia-layout") {
+        if (typeof data.leftOpen === "boolean") {
+          setTheiaLeftOpen(data.leftOpen);
+        }
+        if (typeof data.bottomOpen === "boolean") {
+          setTheiaBottomOpen(data.bottomOpen);
+        }
+      }
     }
 
-    window.addEventListener("message", handleIframeShortcut);
+    window.addEventListener("message", handleIframeMessage);
     return () => {
-      window.removeEventListener("message", handleIframeShortcut);
+      window.removeEventListener("message", handleIframeMessage);
     };
   }, [agentStatus.url, ideStatus.url, dispatchShellShortcutAction]);
 
@@ -1504,6 +1523,71 @@ export function App({
     ideModeActive && !settingsOpen && activeProject !== null && ideStatus.state === "ready";
   const hideOuterRail = agentsFocusMode || ideUnifiedChrome;
 
+  const sendTheiaAction = useCallback(
+    (action: "toggle-left-sidebar" | "toggle-bottom-panel" | "focus-extensions"): boolean => {
+      if (!ideStatus.url || typeof document === "undefined") {
+        return false;
+      }
+      const iframe = document.querySelector<HTMLIFrameElement>("iframe.gaolda-ide-frame");
+      if (!iframe?.contentWindow) {
+        return false;
+      }
+      try {
+        const targetOrigin = new URL(ideStatus.url).origin;
+        iframe.contentWindow.postMessage({ type: "gaolda:theia-action", action }, targetOrigin);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [ideStatus.url],
+  );
+
+  const handleTopBarToggleSidebar = useCallback(() => {
+    if (ideUnifiedChrome && sendTheiaAction("toggle-left-sidebar")) {
+      setTheiaLeftOpen((prev) => !prev);
+      return;
+    }
+    handleToggleSidebar();
+  }, [handleToggleSidebar, ideUnifiedChrome, sendTheiaAction]);
+
+  const handleTopBarToggleBottomPanel = useCallback(() => {
+    if (ideUnifiedChrome && sendTheiaAction("toggle-bottom-panel")) {
+      setTheiaBottomOpen((prev) => !prev);
+      return;
+    }
+    if ((mode === "app" ? agentsDockOpen : agentPanelOpen) && dockTab === "terminals") {
+      handleToggleAgentPanel();
+      return;
+    }
+    handleOpenDockPanel("terminals");
+  }, [
+    agentPanelOpen,
+    agentsDockOpen,
+    dockTab,
+    handleOpenDockPanel,
+    handleToggleAgentPanel,
+    ideUnifiedChrome,
+    mode,
+    sendTheiaAction,
+  ]);
+
+  const handleTopBarOpenExtensions = useCallback(() => {
+    if (ideUnifiedChrome && sendTheiaAction("focus-extensions")) {
+      setTheiaLeftOpen(true);
+      return;
+    }
+    handleOpenSettings("extensiones");
+  }, [handleOpenSettings, ideUnifiedChrome, sendTheiaAction]);
+
+  const effectiveTopBarSidebarVisible = ideUnifiedChrome ? theiaLeftOpen : sidebarVisible;
+  const effectiveTopBarBottomOpen = ideUnifiedChrome
+    ? theiaBottomOpen
+    : (mode === "app" ? agentsDockOpen : mode === "ide" && agentPanelOpen) &&
+      dockTab === "terminals";
+  const effectiveTopBarRightOpen =
+    mode === "app" ? agentsDockOpen : mode === "ide" ? agentPanelOpen : false;
+
   return (
     <div className={`gaolda-shell ${agentsFocusMode ? "gaolda-shell--focus" : ""}`}>
       <TopBar
@@ -1516,18 +1600,20 @@ export function App({
         onCloseFolder={handleCloseFolder}
         onAddProject={handleTopBarAddProject}
         onOpenInIde={handleOpenInIde}
-        sidebarVisible={sidebarVisible}
-        hideSidebarToggle={ideUnifiedChrome}
-        onToggleSidebar={handleToggleSidebar}
-        agentPanelOpen={mode === "app" ? agentsDockOpen : agentPanelOpen}
+        sidebarVisible={effectiveTopBarSidebarVisible}
+        onToggleSidebar={handleTopBarToggleSidebar}
+        bottomPanelOpen={effectiveTopBarBottomOpen}
+        onToggleBottomPanel={handleTopBarToggleBottomPanel}
+        agentPanelOpen={effectiveTopBarRightOpen}
         onToggleAgentPanel={handleToggleAgentPanel}
+        onOpenExtensions={handleTopBarOpenExtensions}
         canHibernateIde={
           !settingsOpen && ideModeActive && activeProject !== null && ideStatus.state === "ready"
         }
         onHibernateIde={() => {
           void handleHibernateIde().catch(() => undefined);
         }}
-        canHibernateAgents={!settingsOpen && mode === "app" && agentStatus.state === "ready"}
+        canHibernateAgents={!settingsOpen && agentStatus.state === "ready"}
         onHibernateAgents={() => {
           void handleHibernateAgent().catch(() => undefined);
         }}

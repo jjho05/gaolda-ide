@@ -824,4 +824,94 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       expect(raw.toLowerCase()).not.toContain(legacyGreen);
     }
   });
+
+  it("supports extension Webviews and hostedPlugin icons safely through loopback auth bridge", async () => {
+    const { default: httpMod } = await import("node:http");
+    const { startLoopbackAuthBridge } = await import("../src/loopback-auth-bridge.js");
+
+    const fakeTheia = httpMod.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/webview/index.html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<html><head></head><body><script src='main.js'></script></body></html>");
+        return;
+      }
+      if (url.pathname === "/webview/fake.html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<html><head><title>Fake</title></head><body></body></html>");
+        return;
+      }
+      if (
+        url.pathname === "/webview/main.js" ||
+        url.pathname === "/webview/host.js" ||
+        url.pathname === "/webview/service-worker.js"
+      ) {
+        res.writeHead(200, { "Content-Type": "application/javascript" });
+        res.end("// webview static");
+        return;
+      }
+      if (url.pathname === "/hostedPlugin/google_antigravity/img/logo.svg") {
+        res.writeHead(200, { "Content-Type": "image/svg+xml" });
+        res.end("<svg></svg>");
+        return;
+      }
+      if (url.pathname === "/hostedPlugin/google_antigravity/extension.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript" });
+        res.end("// sensitive");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("ok");
+    });
+
+    await new Promise<void>((resolve) => fakeTheia.listen(0, "127.0.0.1", () => resolve()));
+    const addr = fakeTheia.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("Expected numeric port");
+    }
+
+    const bridge = await startLoopbackAuthBridge({ targetPort: addr.port });
+    try {
+      const origin = `http://127.0.0.1:${bridge.port}`;
+
+      // /webview/index.html & /webview/fake.html remain protected without embedSecret
+      expect((await fetch(`${origin}/webview/index.html?id=w1`)).status).toBe(403);
+      expect((await fetch(`${origin}/webview/fake.html?id=w1`)).status).toBe(403);
+
+      // /webview/index.html WITH embedSecret injects iframe + window.open bootstrap
+      const wvIndexRes = await fetch(
+        `${origin}/webview/index.html?id=w1&gaolda_embed=${bridge.embedSecret}`,
+      );
+      expect(wvIndexRes.status).toBe(200);
+      const wvIndexHtml = await wvIndexRes.text();
+      expect(wvIndexHtml).toContain("HTMLIFrameElement");
+      expect(wvIndexHtml).toContain("gaolda:open-external");
+
+      // /webview/fake.html WITH embedSecret passes cleanly WITHOUT injecting script into extension sandbox
+      const wvFakeRes = await fetch(
+        `${origin}/webview/fake.html?id=w1&gaolda_embed=${bridge.embedSecret}`,
+      );
+      expect(wvFakeRes.status).toBe(200);
+      const wvFakeHtml = await wvFakeRes.text();
+      expect(wvFakeHtml).not.toContain("__gaolda_theia_embed");
+
+      // Static read-only webview bootstrap JS & extension icons load without cookie (WKWebView)
+      expect((await fetch(`${origin}/webview/main.js`)).status).toBe(200);
+      expect((await fetch(`${origin}/webview/host.js`)).status).toBe(200);
+      expect((await fetch(`${origin}/webview/service-worker.js`)).status).toBe(200);
+      expect((await fetch(`${origin}/hostedPlugin/google_antigravity/img/logo.svg`)).status).toBe(
+        200,
+      );
+
+      // Non-media plugin files & webview resource endpoints remain strictly protected (403)
+      expect((await fetch(`${origin}/hostedPlugin/google_antigravity/extension.js`)).status).toBe(
+        403,
+      );
+      expect((await fetch(`${origin}/webview/theia-resource/file/etc/passwd`)).status).toBe(403);
+      expect((await fetch(`${origin}/hostedPlugin/..%2f..%2fetc/logo.svg`)).status).toBe(403);
+    } finally {
+      await bridge.close();
+      await new Promise<void>((resolve) => fakeTheia.close(() => resolve()));
+    }
+  });
 });

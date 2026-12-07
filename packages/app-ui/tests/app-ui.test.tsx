@@ -63,22 +63,24 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(tabs.map((t) => t.textContent?.trim())).toEqual(["IDE + Agents", "Solo IDE", "Agents"]);
     expect(screen.queryByRole("tab", { name: /Model Hub/i })).not.toBeInTheDocument();
 
-    // Empty IDE workbench renders Explorer sidebar + Cámara Abierta canvas + conflict-free shortcuts
-    expect(screen.getByText(/EXPLORADOR/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i })).toBeInTheDocument();
+    // Empty IDE workbench renders Antigravity-style obsidian Welcome canvas + Open Folder CTA
+    expect(screen.getByRole("button", { name: /^Abrir carpeta$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Ingresar ruta$/i })).toBeInTheDocument();
     expect(screen.getByText("Gaolda IDE")).toBeInTheDocument();
-    expect(screen.getByText(/^(⌘⌥3|Ctrl\+Alt\+3)$/)).toBeInTheDocument();
-    expect(screen.getByText(/^(⌘,|Ctrl\+,)$/)).toBeInTheDocument();
-    expect(screen.getByText(/^(⌘O|Ctrl\+O)$/)).toBeInTheDocument();
     expect(screen.getByText(/IDE: Hibernado/i)).toBeInTheDocument();
     expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
 
-    // Toggle sidebar collapses and restores Explorer
-    const toggleSidebarBtn = screen.getByRole("button", { name: /Alternar barra lateral/i });
+    // TopBar VS Code/Antigravity layout cluster includes Customize Layout, Left, Bottom, and Right toggles
+    const toggleSidebarBtn = screen.getByRole("button", { name: /Alternar barra lateral$/i });
+    expect(toggleSidebarBtn).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(toggleSidebarBtn);
-    expect(screen.queryByText(/EXPLORADOR/i)).not.toBeInTheDocument();
+    expect(toggleSidebarBtn).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(toggleSidebarBtn);
-    expect(screen.getByText(/EXPLORADOR/i)).toBeInTheDocument();
+    expect(toggleSidebarBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByRole("button", { name: /Alternar panel inferior \(Terminal\)/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Personalizar diseño/i })).toBeInTheDocument();
   });
 
   it("allows opening a folder directly from empty IDE Explorer via pickFolder or manual path and boots Theia once registered", async () => {
@@ -109,11 +111,11 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     render(<App client={{ call, onEvent: () => () => {} }} pickFolder={pickFolder} />);
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i })).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: /^Abrir carpeta$/i })).toBeInTheDocument(),
     );
     expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
 
-    fireEvent.click(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Abrir carpeta$/i }));
     await waitFor(() => {
       expect(pickFolder).toHaveBeenCalledTimes(1);
       expect(call).toHaveBeenCalledWith("projects.register", { path: "/tmp/demo" });
@@ -669,9 +671,10 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByLabelText(/Active repository/i)).toHaveValue("abc1234567890def"),
     );
 
-    // Open in IDE from clean TopBar ghost button
+    // Open in IDE from Customize Layout menu
     const topBar = screen.getByRole("banner");
-    fireEvent.click(within(topBar).getByRole("button", { name: /^Open in IDE$/i }));
+    fireEvent.click(within(topBar).getByRole("button", { name: /^Customize Layout$/i }));
+    fireEvent.click(within(topBar).getByRole("menuitem", { name: /^Open in IDE$/i }));
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("ide.ensure", { projectId: "abc1234567890def" });
@@ -683,8 +686,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(within(statusBar).getByText(/IDE: Ready/i)).toBeInTheDocument();
     expect(within(statusBar).queryByText(/PID 5150/i)).not.toBeInTheDocument();
 
-    // Click Hibernate IDE inside IDE view
-    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
+    // Click Hibernate IDE from Customize Layout menu inside IDE view
+    fireEvent.click(within(topBar).getByRole("button", { name: /^Customize Layout$/i }));
+    fireEvent.click(within(topBar).getByRole("menuitem", { name: /^Hibernate IDE$/i }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("ide.hibernate", {});
       expect(screen.queryByTitle(/Gaolda IDE Workspace/i)).not.toBeInTheDocument();
@@ -823,7 +827,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
         "http://127.0.0.1:49200",
       );
     });
-    expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /^Customize Layout$/i }));
+    expect(screen.getByRole("menuitem", { name: /^Hibernate IDE$/i })).toBeEnabled();
   });
 
   it("hides stale iframe while retargeting and surfaces bootError when retarget ide.ensure rejects", async () => {
@@ -940,7 +945,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Customize Layout$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Hibernate IDE$/i }));
     await waitFor(() => expect(screen.getByText(/IDE Editor Hibernated/i)).toBeInTheDocument());
 
     fireEvent.change(screen.getByLabelText(/Active repository/i), {
@@ -1041,8 +1047,10 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
-    expect(screen.getByRole("button", { name: /^Hibernate IDE$/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /^Customize Layout$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Hibernate IDE$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Customize Layout$/i }));
+    expect(screen.getByRole("menuitem", { name: /^Hibernate IDE$/i })).toBeDisabled();
 
     await act(async () => {
       resolveHibernate({ state: "hibernated", url: null, workspacePath: null, pid: null });
@@ -1170,7 +1178,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^IDE \+ Agents$/i }));
     await waitFor(() => expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole("button", { name: /^Hibernate IDE$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Customize Layout$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Hibernate IDE$/i }));
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(
         /Failed to terminate Theia host \(EPERM\)/i,
@@ -2606,11 +2615,11 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     fireEvent.keyDown(window, { key: "l", code: "KeyL", metaKey: true, altKey: true });
     expect(screen.getByLabelText(/Panel lateral de Gaolda Agents/i)).toBeInTheDocument();
 
-    // Close Folder returns cleanly to Welcome screen with Recent Folders list
+    // Close Folder returns cleanly to Welcome screen with Workspaces list
     fireEvent.click(screen.getByRole("button", { name: /^Cerrar carpeta$/i }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("ide.hibernate", {});
-      expect(screen.getByText(/RECIENTES/i)).toBeInTheDocument();
+      expect(screen.getByText(/^Workspaces$/i)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /AetherStudio/i })).toBeInTheDocument();
     });
   });
@@ -3030,7 +3039,8 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByTestId("spec-dag-canvas")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Edit \/ Composer/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Customize Layout$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Edit \/ Composer/i }));
     await waitFor(() => {
       expect(screen.getByTestId("cursor-active-model")).toHaveTextContent(/Qwen2\.5-Coder 3B/i);
     });

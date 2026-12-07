@@ -200,12 +200,162 @@ export const BUILTIN_CLI_PROFILES: readonly CliHarnessProfile[] = [
 ];
 
 /**
+ * Builds a cross-OS enriched `PATH` string so GUI desktop launches (macOS Finder/Spotlight,
+ * Linux desktop entries, Windows shortcuts) still discover user-installed CLIs such as
+ * `agy` (`~/.local/bin`), `opencode` (`~/.opencode/bin`), `gemini` (`/opt/homebrew/bin`),
+ * `claude`, `codex`, `cargo`, `bun`, `go`, and `nvm` Node toolchains.
+ *
+ * Existing entries in `basePath` always take precedence; only existing directories are appended.
+ */
+export function buildEnrichedPath(
+  basePath?: string,
+  opts: {
+    platform?: NodeJS.Platform;
+    homeDir?: string;
+    env?: NodeJS.ProcessEnv;
+    existsSync?: (dir: string) => boolean;
+    readdirSync?: (dir: string) => string[];
+  } = {},
+): string {
+  const platform = opts.platform ?? process.platform;
+  const isWin = platform === "win32";
+  const pathMod = isWin ? path.win32 : path.posix;
+  const delimiter = isWin ? ";" : ":";
+  const env = opts.env ?? process.env;
+  const home =
+    opts.homeDir ?? (isWin ? (env.USERPROFILE ?? os.homedir()) : (env.HOME ?? os.homedir()));
+  const checkExists =
+    opts.existsSync ??
+    ((dir: string) => {
+      try {
+        return fs.statSync(dir).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+  const readDir =
+    opts.readdirSync ??
+    ((dir: string) => {
+      try {
+        return fs.readdirSync(dir);
+      } catch {
+        return [];
+      }
+    });
+
+  const existing = (basePath ?? env.PATH ?? env.Path ?? "")
+    .split(delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  const candidates: string[] = [];
+  if (isWin) {
+    const appData = env.APPDATA ?? (home ? pathMod.join(home, "AppData", "Roaming") : "");
+    const localAppData = env.LOCALAPPDATA ?? (home ? pathMod.join(home, "AppData", "Local") : "");
+    if (appData) candidates.push(pathMod.join(appData, "npm"));
+    if (localAppData) {
+      candidates.push(
+        pathMod.join(localAppData, "pnpm"),
+        pathMod.join(localAppData, "Microsoft", "WinGet", "Links"),
+      );
+    }
+    if (home) {
+      candidates.push(
+        pathMod.join(home, ".local", "bin"),
+        pathMod.join(home, ".opencode", "bin"),
+        pathMod.join(home, ".cargo", "bin"),
+        pathMod.join(home, ".bun", "bin"),
+        pathMod.join(home, ".volta", "bin"),
+        pathMod.join(home, "scoop", "shims"),
+        pathMod.join(home, "go", "bin"),
+      );
+    }
+    candidates.push("C:\\Program Files\\nodejs");
+  } else {
+    if (home) {
+      candidates.push(
+        pathMod.join(home, ".local", "bin"),
+        pathMod.join(home, ".opencode", "bin"),
+        pathMod.join(home, ".claude", "local"),
+        pathMod.join(home, ".codex", "bin"),
+        pathMod.join(home, ".amp", "bin"),
+        pathMod.join(home, ".bun", "bin"),
+        pathMod.join(home, ".cargo", "bin"),
+        pathMod.join(home, ".deno", "bin"),
+        pathMod.join(home, ".volta", "bin"),
+        pathMod.join(home, ".npm-global", "bin"),
+        pathMod.join(home, ".asdf", "shims"),
+        pathMod.join(home, ".mise", "shims"),
+        pathMod.join(home, ".pyenv", "shims"),
+        pathMod.join(home, "go", "bin"),
+      );
+      if (platform === "darwin") {
+        candidates.push(pathMod.join(home, "Library", "pnpm"));
+      } else {
+        candidates.push(pathMod.join(home, ".local", "share", "pnpm"));
+      }
+      const nvmVersionsDir = pathMod.join(home, ".nvm", "versions", "node");
+      if (checkExists(nvmVersionsDir)) {
+        const versions = readDir(nvmVersionsDir)
+          .filter((v) => /^v?\d+/.test(v))
+          .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+        const latest = versions[0];
+        if (latest) {
+          candidates.push(pathMod.join(nvmVersionsDir, latest, "bin"));
+        }
+      }
+    }
+    if (platform === "darwin") {
+      candidates.push(
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+      );
+    } else {
+      candidates.push("/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin");
+    }
+  }
+
+  const seen = new Set<string>(existing.map((dir) => (isWin ? dir.toLowerCase() : dir)));
+  const merged = [...existing];
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const key = isWin ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    if (checkExists(dir)) {
+      seen.add(key);
+      merged.push(dir);
+    }
+  }
+  return merged.join(delimiter);
+}
+
+/**
+ * Returns a copy of `baseEnv` with `PATH` enriched for GUI desktop launches.
+ */
+export function createEnrichedProcessEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const enrichedPath = buildEnrichedPath(baseEnv.PATH ?? baseEnv.Path, {
+    platform,
+    env: baseEnv,
+  });
+  return {
+    ...baseEnv,
+    PATH: enrichedPath,
+  };
+}
+
+/**
  * Pure Node.js cross-OS executable resolver over `$PATH` (+ `$PATHEXT` on Windows).
- * Zero subprocess spawns.
+ * Zero subprocess spawns. When `env` is omitted, enriches `process.env.PATH` with standard
+ * user CLI directories so GUI launches still detect `agy`, `opencode`, `gemini`, etc.
  */
 export function resolveExecutableOnPath(
   command: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   if (!command || command.trim().length === 0) return null;
@@ -218,11 +368,13 @@ export function resolveExecutableOnPath(
     }
   }
 
-  const pathVar = env.PATH ?? env.Path ?? "";
-  const dirs = pathVar.split(path.delimiter).filter((d) => d.length > 0);
+  const effectiveEnv = env ?? createEnrichedProcessEnv(process.env, platform);
+  const pathVar = effectiveEnv.PATH ?? effectiveEnv.Path ?? "";
+  const delimiter = platform === "win32" ? ";" : ":";
+  const dirs = pathVar.split(delimiter).filter((d) => d.length > 0);
   const exts =
     platform === "win32"
-      ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => e.length > 0)
+      ? (effectiveEnv.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => e.length > 0)
       : [""];
 
   for (const dir of dirs) {
@@ -698,7 +850,10 @@ export class ExternalCliSupervisor {
     }
 
     const allowlist = new Set(opts.profile.envAllowlist ?? []);
-    const mergedRawEnv: NodeJS.ProcessEnv = { ...process.env, ...(opts.extraEnv ?? {}) };
+    const mergedRawEnv: NodeJS.ProcessEnv = {
+      ...createEnrichedProcessEnv(process.env),
+      ...(opts.extraEnv ?? {}),
+    };
     const childEnv: NodeJS.ProcessEnv = {};
     for (const [k, v] of Object.entries(mergedRawEnv)) {
       if (v === undefined) continue;
