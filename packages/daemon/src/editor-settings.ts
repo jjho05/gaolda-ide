@@ -106,6 +106,22 @@ export function syncEmbeddedWorkbenchDefaults(
     "workbench.colorTheme": colorTheme,
     "window.menuBarVisibility": "hidden",
     "workbench.statusBar.visible": false,
+    "explorer.openEditors.visible": 0,
+    "files.autoSave": existing["files.autoSave"] ?? "off",
+    "terminal.integrated.drawBoldTextInBrightColors": true,
+    "terminal.integrated.defaultProfile.windows": "PowerShell",
+    "terminal.integrated.profiles.windows": {
+      PowerShell: {
+        path: "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        args: ["-NoLogo"],
+        env: {
+          PYTHON_COLORS: "1",
+          FORCE_COLOR: "1",
+          CLICOLOR_FORCE: "1",
+          TERM: "xterm-256color",
+        },
+      },
+    },
   };
   const dir = path.dirname(settingsPath);
   fs.mkdirSync(dir, { recursive: true });

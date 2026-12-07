@@ -32,14 +32,12 @@ export const GAOLDA_DISABLED_DSH_PLUGINS = [
   "skill-office",
   "tool-office",
   "client-hmr",
-  // First-turn token trim & zero unsolicited new-chat bloat
+  // First-turn token trim & zero unsolicited new-chat suggestions
+  // Note: goal/goal-round-driver stay enabled because dsh-web-app presets
+  // (standard, ptc, cordis) mount command-goal and tool-goal requiring `goals`.
   "session-title-llm",
   "tool-plugin-manager",
   "cordis-inspect-providers",
-  "tool-goal",
-  "goal",
-  "goal-round-driver",
-  "command-goal",
   "schedule",
   "cordis-host-runner",
   "cordis-client-runner",

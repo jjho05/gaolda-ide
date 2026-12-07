@@ -15,8 +15,16 @@ import {
   buildDshChildProcessEnv,
   buildGaoldaDshPatchYaml,
   extractDshAuthCookiePair,
+  extractInlineToolCalls,
+  filterLocalNoisyTools,
+  hasRepeatedToolCallLoop,
+  isConversationalGreetingOnly,
+  isLocalOllamaRoute,
+  needsFileMutationToolRetry,
+  normalizeToolCallArgsObject,
   resolveDefaultDshEntrypoint,
   startDshLoopbackGateway,
+  startLocalToolProxy,
   verifyEmbedSecret,
 } from "../src/index.js";
 
@@ -886,5 +894,485 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     const cssEn = buildP2ThemeCss("gaolda-light", "en");
     expect(cssEn).toContain('"Starting Gaolda Agents…"');
     expect(cssEn).toContain('"What shall we build?"');
+  });
+
+  it("filters noisy subagent tools and promotes Ollama inline JSON tool calls to OpenAI tool_calls", async () => {
+    expect(
+      isLocalOllamaRoute({
+        id: "ollama-local",
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        models: [{ id: "qwen2.5-coder:7b" }],
+      }),
+    ).toBe(true);
+    expect(
+      isLocalOllamaRoute({
+        id: "deepseek-cloud",
+        api: "openai-completions",
+        baseUrl: "https://api.deepseek.com/v1",
+        models: [{ id: "deepseek-chat" }],
+      }),
+    ).toBe(false);
+
+    const filtered = filterLocalNoisyTools([
+      { type: "function", function: { name: "read" } },
+      { type: "function", function: { name: "write" } },
+      { type: "function", function: { name: "edit" } },
+      { type: "function", function: { name: "glob" } },
+      { type: "function", function: { name: "pwsh" } },
+      { type: "function", function: { name: "send_message" } },
+      { type: "function", function: { name: "list_agents" } },
+      { type: "function", function: { name: "wait_agent" } },
+      { type: "function", function: { name: "working_directory" } },
+      { type: "function", function: { name: "skill" } },
+      { type: "function", function: { name: "subagent" } },
+      { type: "function", function: { name: "todo_write" } },
+      { type: "function", function: { name: "schedule_create" } },
+      { type: "function", function: { name: "team_task_create" } },
+    ]) as Array<{ function: { name: string } }>;
+    expect(filtered.map((t) => t.function.name)).toEqual(["read", "write", "edit", "glob", "pwsh"]);
+
+    expect(isConversationalGreetingOnly([{ role: "user", content: "Hola" }])).toBe(true);
+    expect(
+      isConversationalGreetingOnly([
+        { role: "user", content: "<runtime-context>cwd=C:\\proj</runtime-context>\nBuenos días!" },
+      ]),
+    ).toBe(true);
+    expect(
+      isConversationalGreetingOnly([
+        { role: "user", content: "Hola" },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\ncwd=C:\\proj",
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "<system-reminder>\nA skill is a reusable set of task-specific instructions.\ndsh-doc\n</system-reminder>",
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "Time sampled while preparing turn 1, step 1: 2026-12-06T16:27:00",
+            },
+          ],
+        },
+      ]),
+    ).toBe(true);
+    expect(
+      isConversationalGreetingOnly([{ role: "user", content: "Revisa hola.py y corrígelo" }]),
+    ).toBe(false);
+    expect(
+      isConversationalGreetingOnly([{ role: "user", content: "Hola, lee package.json" }]),
+    ).toBe(false);
+
+    expect(
+      hasRepeatedToolCallLoop([
+        { role: "user", content: "hola" },
+        {
+          role: "assistant",
+          tool_calls: [{ function: { name: "read", arguments: '{"file_path":"a.py"}' } }],
+        },
+        { role: "tool", content: "x" },
+        {
+          role: "assistant",
+          tool_calls: [{ function: { name: "read", arguments: '{"file_path":"a.py"}' } }],
+        },
+        { role: "tool", content: "x" },
+      ]),
+    ).toBe(true);
+    expect(
+      hasRepeatedToolCallLoop([
+        { role: "user", content: "hola" },
+        {
+          role: "assistant",
+          tool_calls: [{ function: { name: "read", arguments: '{"file_path":"a.py"}' } }],
+        },
+        { role: "user", content: "ahora lee b.py" },
+        {
+          role: "assistant",
+          tool_calls: [{ function: { name: "read", arguments: '{"file_path":"a.py"}' } }],
+        },
+      ]),
+    ).toBe(false);
+
+    const allowed = new Set(["read", "write"]);
+    const multi = extractInlineToolCalls(
+      '{"name": "read", "arguments": {"file_path": "hola.py"}}\n{"name": "write", "arguments": {"file_path": "hola.py", "content": "print(\'Hola Mundo\')"}}',
+      allowed,
+    );
+    expect(multi?.toolCalls).toHaveLength(2);
+    expect(multi?.toolCalls[0]?.name).toBe("read");
+    expect(multi?.toolCalls[1]?.name).toBe("write");
+
+    const wrappedFenced = extractInlineToolCalls(
+      'Para ayudarte necesito leer el archivo:\n```json\n{"name": "read", "arguments": {"file_path": "@hola.py"}}\n```\nDespués te digo el error.',
+      allowed,
+    );
+    expect(wrappedFenced?.toolCalls).toHaveLength(1);
+    expect(wrappedFenced?.toolCalls[0]?.name).toBe("read");
+    expect(wrappedFenced?.toolCalls[0]?.argumentsJson).toBe('{"file_path":"hola.py"}');
+
+    expect(extractInlineToolCalls('{"name": "wait_agent", "arguments": {}}', allowed)).toBeNull();
+    expect(extractInlineToolCalls("Hola, en Python usa print('Hola')", allowed)).toBeNull();
+
+    let sawToolNames: string[] = [];
+    let sawToolsDefined = true;
+    let sawPath = "";
+    let mode: "inline-sse" | "prose-sse" = "inline-sse";
+    const mockOllama = http.createServer(async (req, res) => {
+      sawPath = req.url ?? "";
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      sawToolsDefined = Array.isArray(payload.tools);
+      sawToolNames = (payload.tools ?? [])
+        .map((t) => t.function?.name)
+        .filter((n): n is string => Boolean(n));
+
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (mode === "inline-sse") {
+        res.write(
+          'data: {"id":"1","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{"role":"assistant","content":"{\\"name\\": \\"write\\", "},"finish_reason":null}]}\n\n',
+        );
+        res.write(
+          'data: {"id":"1","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{"content":"\\"arguments\\": {\\"file_path\\": \\"hola.py\\", \\"content\\": \\"print(\'Hola Mundo\')\\"}}"},"finish_reason":null}]}\n\n',
+        );
+        res.write(
+          'data: {"id":"1","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        );
+      } else {
+        res.write(
+          'data: {"id":"2","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{"role":"assistant","content":"¡Hola! ¿En qué te ayudo?"},"finish_reason":null}]}\n\n',
+        );
+        res.write(
+          'data: {"id":"2","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        );
+      }
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    await new Promise<void>((resolve) => mockOllama.listen(0, "127.0.0.1", () => resolve()));
+    const upstreamPort = (mockOllama.address() as { port: number }).port;
+    closeables.push(
+      () => new Promise<void>((resolve) => mockOllama.close(() => resolve())),
+    );
+
+    const proxy = await startLocalToolProxy({
+      upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+    });
+    closeables.push(() => proxy.close());
+
+    const sseRes = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "qwen2.5-coder:7b",
+        stream: true,
+        messages: [{ role: "user", content: "corrige hola.py" }],
+        tools: [
+          { type: "function", function: { name: "read", parameters: {} } },
+          { type: "function", function: { name: "write", parameters: {} } },
+          { type: "function", function: { name: "wait_agent", parameters: {} } },
+        ],
+      }),
+    });
+    expect(sseRes.status).toBe(200);
+    expect(sawPath).toBe("/v1/chat/completions");
+    expect(sawToolNames).toEqual(["read", "write"]);
+    const sseText = await sseRes.text();
+    expect(sseText).toContain('"tool_calls"');
+    expect(sseText).toContain('"name":"write"');
+    expect(sseText).toContain('"finish_reason":"tool_calls"');
+    expect(sseText.match(/data: \[DONE\]/g)).toHaveLength(1);
+
+    mode = "prose-sse";
+    const proseRes = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "qwen2.5-coder:7b",
+        stream: true,
+        messages: [{ role: "user", content: "hola" }],
+        tools: [{ type: "function", function: { name: "write", parameters: {} } }],
+      }),
+    });
+    const proseText = await proseRes.text();
+    expect(sawToolsDefined).toBe(false);
+    expect(proseText).toContain("¡Hola! ¿En qué te ayudo?");
+    expect(proseText).not.toContain('"finish_reason":"tool_calls"');
+  });
+
+  it("propagates GAOLDA_WORKSPACE_PATH and syncs active IDE folder into DSH workspace registry", async () => {
+    const { syncActiveWorkspaceInRegistry } = await import("../src/gaolda-plugin.js");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gaolda-ws-sync-"));
+    closeables.push(async () => {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    });
+    const projA = path.join(tmp, "proj-a");
+    const projB = path.join(tmp, "proj-b");
+    fs.mkdirSync(projA, { recursive: true });
+    fs.mkdirSync(projB, { recursive: true });
+
+    const env = buildDshChildProcessEnv({
+      baseEnv: {},
+      dshHomeDir: path.join(tmp, "dsh-home"),
+      embedSecret: "s".repeat(64),
+      theme: "gaolda-dark",
+      locale: "es",
+      offlineMode: true,
+      workspacePath: projB,
+    });
+    expect(env.GAOLDA_WORKSPACE_PATH).toBe(projB);
+
+    const records = [
+      {
+        id: "ws-default",
+        path: path.join(tmp, "default-workspace"),
+        title: "default-workspace",
+        sessionIds: [],
+      },
+      {
+        id: "ws-a",
+        path: projA,
+        title: "proj-a",
+        sessionIds: ["sess-1"],
+      },
+    ];
+    const registry = {
+      async create(dirPath: string) {
+        const existing = records.find((r) => r.path === dirPath);
+        if (existing) return existing;
+        const created = {
+          id: `ws-${records.length + 1}`,
+          path: dirPath,
+          title: path.basename(dirPath),
+          sessionIds: [] as string[],
+        };
+        records.push(created);
+        return created;
+      },
+      list() {
+        return [...records];
+      },
+      async delete(id: string) {
+        const idx = records.findIndex((r) => r.id === id);
+        if (idx >= 0) records.splice(idx, 1);
+      },
+      async insertBefore(id: string, beforeId?: string) {
+        const idx = records.findIndex((r) => r.id === id);
+        if (idx === -1) return;
+        const [item] = records.splice(idx, 1);
+        const beforeIdx = beforeId ? records.findIndex((r) => r.id === beforeId) : records.length;
+        records.splice(beforeIdx >= 0 ? beforeIdx : records.length, 0, item!);
+      },
+    };
+
+    const synced = await syncActiveWorkspaceInRegistry(registry, projB);
+    expect(synced?.path).toBe(projB);
+    // Empty default-workspace was pruned and projB moved to the head ahead of projA
+    expect(records.map((r) => r.path)).toEqual([projB, projA]);
+  });
+
+  it("normalizes tool call aliases and enforces real file edit tool calls on fake completions or save confirmations", async () => {
+    expect(
+      normalizeToolCallArgsObject("edit", {
+        path: "@hola.py",
+        old_text: 'System.out.println("Hola G4bZ")',
+        new_text: 'print("Hola G4bZ")',
+      }),
+    ).toEqual({
+      file_path: "hola.py",
+      old_string: 'System.out.println("Hola G4bZ")',
+      new_string: 'print("Hola G4bZ")',
+    });
+
+    expect(
+      normalizeToolCallArgsObject("write", {
+        path: "@src/main.py",
+        text: 'print("ok")\n',
+      }),
+    ).toEqual({
+      file_path: "src/main.py",
+      content: 'print("ok")\n',
+    });
+
+    const allowed = new Set(["read", "edit", "write"]);
+    expect(
+      needsFileMutationToolRetry({
+        messages: [{ role: "user", content: "si guardalo" }],
+        assistantText:
+          'Entendido. Voy a corregir el archivo @hola.py y guardarlo.\n\n```python\nprint("Hola G4bZ")\n```\n\nEl archivo ha sido actualizado.',
+        allowedToolNames: allowed,
+      }),
+    ).toBe(true);
+
+    expect(
+      needsFileMutationToolRetry({
+        messages: [
+          { role: "user", content: "corrige hola.py" },
+          {
+            role: "assistant",
+            tool_calls: [{ id: "c1", function: { name: "edit", arguments: "{}" } }],
+          },
+          { role: "tool", tool_call_id: "c1", content: "The file hola.py has been updated successfully." },
+        ],
+        assistantText: "El archivo ha sido actualizado.",
+        allowedToolNames: allowed,
+      }),
+    ).toBe(false);
+
+    let requestCount = 0;
+    const seenToolChoices: Array<unknown> = [];
+    const mockOllama = http.createServer(async (req, res) => {
+      requestCount += 1;
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        stream?: boolean;
+        tool_choice?: unknown;
+      };
+      seenToolChoices.push(payload.tool_choice ?? null);
+
+      if (requestCount === 1) {
+        // Attempt 1 (streaming): model lies that it updated the file without emitting tool_calls
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          'data: {"id":"r1","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{"role":"assistant","content":"Entendido. Voy a corregir el archivo @hola.py y guardarlo.\\n```python\\nprint(\\"Hola G4bZ\\")\\n```\\nEl archivo ha sido actualizado."},"finish_reason":null}]}\n\n',
+        );
+        res.write(
+          'data: {"id":"r1","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        );
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      }
+
+      if (requestCount === 2) {
+        // Proxy forced retry (non-streaming): model emits write tool_call with path alias + '@'
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "r2",
+            model: "qwen2.5-coder:7b",
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: "assistant",
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: "call_fix_1",
+                      type: "function",
+                      function: {
+                        name: "write",
+                        arguments: JSON.stringify({
+                          path: "@hola.py",
+                          text: 'print("Hola G4bZ")\n',
+                        }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
+              },
+            ],
+          }),
+        );
+        return;
+      }
+
+      // Request 3: native streamed tool_calls with '@hola.py' + old_text alias
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        'data: {"id":"r3","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_edit_1","function":{"name":"edit","arguments":"{\\"path\\":\\"@hola.py\\","}}]},"finish_reason":null}]}\n\n',
+      );
+      res.write(
+        'data: {"id":"r3","model":"qwen2.5-coder:7b","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"old_text\\":\\"a\\",\\"new_text\\":\\"b\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+      );
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    await new Promise<void>((resolve) => mockOllama.listen(0, "127.0.0.1", () => resolve()));
+    const upstreamPort = (mockOllama.address() as { port: number }).port;
+    closeables.push(
+      () => new Promise<void>((resolve) => mockOllama.close(() => resolve())),
+    );
+
+    const proxy = await startLocalToolProxy({
+      upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+    });
+    closeables.push(() => proxy.close());
+
+    const retryRes = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "qwen2.5-coder:7b",
+        stream: true,
+        messages: [{ role: "user", content: "si guardalo" }],
+        tools: [
+          { type: "function", function: { name: "read", parameters: {} } },
+          { type: "function", function: { name: "write", parameters: {} } },
+          { type: "function", function: { name: "edit", parameters: {} } },
+        ],
+      }),
+    });
+    const retrySse = await retryRes.text();
+    expect(requestCount).toBe(2);
+    expect(seenToolChoices[1]).toBe("required");
+    expect(retrySse).toContain('"name":"write"');
+    expect(retrySse).toContain('\\"file_path\\":\\"hola.py\\"');
+    expect(retrySse).toContain('\\"content\\":\\"print(\\\\\\"Hola G4bZ\\\\\\")\\\\n\\"');
+    expect(retrySse).toContain('"finish_reason":"tool_calls"');
+
+    const nativeRes = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "qwen2.5-coder:7b",
+        stream: true,
+        messages: [{ role: "user", content: "edita hola.py" }],
+        tools: [
+          { type: "function", function: { name: "read", parameters: {} } },
+          { type: "function", function: { name: "edit", parameters: {} } },
+        ],
+      }),
+    });
+    const nativeSse = await nativeRes.text();
+    expect(nativeSse).toContain('"name":"edit"');
+    expect(nativeSse).toContain('\\"file_path\\":\\"hola.py\\"');
+    expect(nativeSse).toContain('\\"old_string\\":\\"a\\"');
+    expect(nativeSse).toContain('\\"new_string\\":\\"b\\"');
+  });
+
+  it("injects clipboard write bridge into DSH web html via gaolda-plugin", async () => {
+    const plugin = await import("../src/gaolda-plugin.js");
+    const handlers: Array<(table: Array<{ kind: string; html?: string }>, peer: unknown) => void> = [];
+    plugin.apply({
+      on(event: string, listener: (table: Array<{ kind: string; html?: string }>, peer: unknown) => void) {
+        if (event === "webserver/index-inject") handlers.push(listener);
+        return () => true;
+      },
+    } as never);
+    const table: Array<{ kind: string; html?: string }> = [];
+    handlers[0]?.(table, null);
+    const scriptHtml = table.find((item) => item.kind === "html")?.html ?? "";
+    expect(scriptHtml).toContain("gaolda:clipboard-write");
+    expect(scriptHtml).toContain('execCommand("copy")');
   });
 });

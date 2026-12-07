@@ -845,9 +845,9 @@ form.gaolda-inline-form {
 .gaolda-ide-agent-dock {
   display: flex;
   flex-direction: column;
-  flex: 0 0 clamp(300px, 28vw, 430px);
+  flex: 0 0 clamp(340px, 34vw, 520px);
   min-width: 280px;
-  max-width: 48vw;
+  max-width: 68vw;
   min-height: 0;
   border-left: 1px solid var(--gaolda-border-subtle);
   background-color: var(--gaolda-bg-chrome);
@@ -2515,15 +2515,30 @@ form.gaolda-inline-form {
 }
 
 .gaolda-split-resizer {
-  flex: 0 0 5px;
-  width: 5px;
+  position: relative;
+  flex: 0 0 6px;
+  width: 6px;
+  margin: 0 -3px;
+  z-index: 5;
   cursor: col-resize;
   background: transparent;
-  transition: background-color 140ms ease;
 }
 
-.gaolda-split-resizer:hover,
-.gaolda-ide-split--resizing .gaolda-split-resizer {
+.gaolda-split-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: transparent;
+  transition: background-color 140ms ease, width 140ms ease;
+}
+
+.gaolda-split-resizer:hover::after,
+.gaolda-ide-split--resizing .gaolda-split-resizer::after {
+  width: 2px;
   background-color: var(--gaolda-accent);
 }
 
@@ -2725,11 +2740,61 @@ form.gaolda-inline-form {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 32px;
+  height: 34px;
   padding: 0 8px 0 12px;
   border-bottom: 1px solid var(--gaolda-border-subtle);
   background-color: var(--gaolda-bg-chrome);
   flex-shrink: 0;
+}
+
+.gaolda-ide-dock-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gaolda-dock-header-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 5px;
+  background-color: var(--gaolda-bg-input);
+  border: 1px solid var(--gaolda-border-subtle);
+}
+
+.gaolda-dock-header-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--gaolda-text-dim);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.gaolda-dock-header-tab:hover {
+  background-color: var(--gaolda-bg-hover);
+  color: var(--gaolda-text-primary);
+}
+
+.gaolda-dock-header-tab--active {
+  background-color: var(--gaolda-bg-active);
+  color: var(--gaolda-accent);
+}
+
+.gaolda-right-rail-tabs {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 4px;
 }
 
 .gaolda-ide-dock-title {

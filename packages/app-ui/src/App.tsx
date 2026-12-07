@@ -726,6 +726,22 @@ export function App({
         if (!event.shiftKey && key === "o") {
           event.preventDefault();
           dispatchShellShortcutAction("open-folder");
+          return;
+        }
+        if (!event.shiftKey && key === "s") {
+          event.preventDefault();
+          const ideFrame = document.querySelector<HTMLIFrameElement>("iframe.gaolda-ide-frame");
+          if (ideFrame?.contentWindow && ideFrame.src) {
+            try {
+              const targetOrigin = new URL(ideFrame.src, window.location.href).origin;
+              ideFrame.contentWindow.postMessage(
+                { type: "gaolda:command", command: "save" },
+                targetOrigin,
+              );
+            } catch {
+              // Ignore invalid IDE iframe URLs
+            }
+          }
         }
         return;
       }
@@ -788,16 +804,60 @@ export function App({
     }
     if (allowedOrigins.size === 0) return;
 
+    function writeTextToHostClipboard(text: string): void {
+      const legacyExecCopy = (): void => {
+        try {
+          if (!document.body) return;
+          const active = document.activeElement as HTMLElement | null;
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.cssText =
+            "position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none;";
+          document.body.appendChild(ta);
+          ta.focus({ preventScroll: true });
+          ta.select();
+          ta.setSelectionRange(0, text.length);
+          document.execCommand?.("copy");
+          document.body.removeChild(ta);
+          if (active && typeof active.focus === "function" && active !== document.body) {
+            try {
+              active.focus({ preventScroll: true });
+            } catch {
+              // Ignore focus restore errors
+            }
+          }
+        } catch {
+          // Ignore legacy copy fallback errors
+        }
+      };
+
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {
+          legacyExecCopy();
+        });
+      } else {
+        legacyExecCopy();
+      }
+    }
+
     function handleIframeMessage(event: MessageEvent): void {
       if (!allowedOrigins.has(event.origin)) return;
       const data = event.data as {
         type?: unknown;
         action?: unknown;
+        text?: unknown;
         url?: unknown;
         leftOpen?: unknown;
         bottomOpen?: unknown;
       } | null;
       if (!data || typeof data !== "object") {
+        return;
+      }
+      if (data.type === "gaolda:clipboard-write") {
+        if (typeof data.text === "string") {
+          writeTextToHostClipboard(data.text);
+        }
         return;
       }
       if (data.type === "gaolda:shortcut" && typeof data.action === "string") {

@@ -20,6 +20,11 @@ import {
   writeGaoldaDshPatchFile,
 } from "./gaolda-dsh-patch.js";
 import {
+  type LocalToolProxyHandle,
+  isLocalOllamaRoute,
+  startLocalToolProxy,
+} from "./local-tool-proxy.js";
+import {
   type LoopbackGatewayHandle,
   exchangeDshLaunchToken,
   startDshLoopbackGateway,
@@ -147,6 +152,7 @@ export interface BuildDshChildProcessEnvOptions {
   theme: ThemeId;
   locale: Locale;
   offlineMode: boolean;
+  workspacePath?: string;
   providerRoutes?: readonly DshProviderRoute[];
   providerEnvSecrets?: Readonly<Record<string, string>>;
   providerEnv?: Readonly<Record<string, string>>;
@@ -218,6 +224,9 @@ export function buildDshChildProcessEnv(
   env.GAOLDA_THEME = opts.theme;
   env.GAOLDA_LOCALE = opts.locale;
   env.GAOLDA_OFFLINE_MODE = opts.offlineMode ? "1" : "0";
+  if (opts.workspacePath) {
+    env.GAOLDA_WORKSPACE_PATH = opts.workspacePath;
+  }
   return env;
 }
 
@@ -419,7 +428,7 @@ function createDefaultSpawnHost(
     const effectiveTheme = runOpts?.theme ?? defaultTheme;
     const effectiveLocale = runOpts?.locale ?? defaultLocale;
     const effectiveOffline = runOpts?.offlineMode ?? defaultOffline;
-    const effectiveRoutes = runOpts?.providerRoutes ?? defaultRoutes;
+    const rawRoutes = runOpts?.providerRoutes ?? defaultRoutes;
     const effectiveDefaultModel =
       runOpts?.defaultAgentModel === null
         ? undefined
@@ -428,6 +437,36 @@ function createDefaultSpawnHost(
     const effectiveEnv = runOpts?.providerEnv ?? defaultEnv;
     const effectiveMaxOldSpaceMb = runOpts?.maxOldSpaceMb ?? defaultMaxOldSpaceMb;
     const effectiveCustomSkillDirs = runOpts?.customSkillDirs ?? defaultCustomSkillDirs;
+
+    const localToolProxies: LocalToolProxyHandle[] = [];
+    const closeLocalToolProxies = async (): Promise<void> => {
+      while (localToolProxies.length > 0) {
+        const proxy = localToolProxies.pop();
+        if (proxy) {
+          await proxy.close().catch(() => undefined);
+        }
+      }
+    };
+
+    let effectiveRoutes: readonly DshProviderRoute[] | undefined = rawRoutes;
+    if (rawRoutes && rawRoutes.length > 0) {
+      try {
+        const resolvedRoutes: DshProviderRoute[] = [];
+        for (const route of rawRoutes) {
+          if (isLocalOllamaRoute(route)) {
+            const proxy = await startLocalToolProxy({ upstreamBaseUrl: route.baseUrl });
+            localToolProxies.push(proxy);
+            resolvedRoutes.push({ ...route, baseUrl: proxy.baseUrl });
+          } else {
+            resolvedRoutes.push(route);
+          }
+        }
+        effectiveRoutes = resolvedRoutes;
+      } catch (err) {
+        await closeLocalToolProxies();
+        throw err;
+      }
+    }
 
     fs.mkdirSync(path.join(dshHomeDir, "skills"), { recursive: true });
     const rawProjectId = runOpts?.projectId?.trim();
@@ -439,17 +478,23 @@ function createDefaultSpawnHost(
       : dshHomeDir;
     fs.mkdirSync(path.join(effectiveDshHomeDir, "agents-isolated", "skills"), { recursive: true });
 
-    const patchPath = writeGaoldaDshPatchFile(effectiveDshHomeDir, {
-      gaoldaPluginPath,
-      offlineMode: effectiveOffline,
-      theme: effectiveTheme,
-      locale: effectiveLocale,
-      ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
-      ...(effectiveDefaultModel !== undefined ? { defaultAgentModel: effectiveDefaultModel } : {}),
-      ...(effectiveCustomSkillDirs !== undefined
-        ? { customSkillDirs: effectiveCustomSkillDirs }
-        : {}),
-    });
+    let patchPath: string;
+    try {
+      patchPath = writeGaoldaDshPatchFile(effectiveDshHomeDir, {
+        gaoldaPluginPath,
+        offlineMode: effectiveOffline,
+        theme: effectiveTheme,
+        locale: effectiveLocale,
+        ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
+        ...(effectiveDefaultModel !== undefined ? { defaultAgentModel: effectiveDefaultModel } : {}),
+        ...(effectiveCustomSkillDirs !== undefined
+          ? { customSkillDirs: effectiveCustomSkillDirs }
+          : {}),
+      });
+    } catch (err) {
+      await closeLocalToolProxies();
+      throw err;
+    }
 
     const port = await allocateEphemeralPort();
     const embedSecret = randomBytes(32).toString("hex");
@@ -476,20 +521,18 @@ function createDefaultSpawnHost(
       detached: !isWindows,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
-      env: {
-        ...buildDshChildProcessEnv({
-          baseEnv: process.env,
-          dshHomeDir: effectiveDshHomeDir,
-          embedSecret,
-          theme: effectiveTheme,
-          locale: effectiveLocale,
-          offlineMode: effectiveOffline,
-          ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
-          ...(effectiveSecrets !== undefined ? { providerEnvSecrets: effectiveSecrets } : {}),
-          ...(effectiveEnv !== undefined ? { providerEnv: effectiveEnv } : {}),
-        }),
-        GAOLDA_WORKSPACE_PATH: safeCwd,
-      },
+      env: buildDshChildProcessEnv({
+        baseEnv: process.env,
+        dshHomeDir: effectiveDshHomeDir,
+        embedSecret,
+        theme: effectiveTheme,
+        locale: effectiveLocale,
+        offlineMode: effectiveOffline,
+        workspacePath: safeCwd,
+        ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
+        ...(effectiveSecrets !== undefined ? { providerEnvSecrets: effectiveSecrets } : {}),
+        ...(effectiveEnv !== undefined ? { providerEnv: effectiveEnv } : {}),
+      }),
     });
 
     const stderrChunks: string[] = [];
@@ -617,6 +660,7 @@ function createDefaultSpawnHost(
       if (gw) {
         void gw.close().catch(() => undefined);
       }
+      void closeLocalToolProxies();
       const tail = stderrChunks.join("").trim();
       rejectReadyUrl(
         new Error(
@@ -637,6 +681,7 @@ function createDefaultSpawnHost(
       if (gw) {
         await gw.close().catch(() => undefined);
       }
+      await closeLocalToolProxies();
       const pid = child.pid;
       if (procState.exited || !pid || pid <= 0 || procState.spawnError !== null) {
         return;

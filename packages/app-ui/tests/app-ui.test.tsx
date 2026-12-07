@@ -3980,4 +3980,83 @@ describe("Desktop Auto-Updater & Settings UI", () => {
       expect(call).toHaveBeenCalledWith("editorSettings.set", { "editor.fontSize": 16 }),
     );
   });
+
+  it("grants clipboard permissions to Agents/IDE iframes, forwards gaolda:clipboard-write messages, and relays Ctrl+S save", async () => {
+    const writeTextMock = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const call = vi.fn(async (method: string) => {
+      if (method === "hardware.snapshot") return makeEcoHardware(16384);
+      if (method === "projects.list") {
+        return [{ id: "abc1234567890def", name: "demo", path: "/tmp/demo", lastOpenedAt: null }];
+      }
+      if (method === "ide.status") return { state: "ready", url: "http://127.0.0.1:49200" };
+      if (method === "ide.ensure") return { state: "ready", url: "http://127.0.0.1:49200" };
+      if (method === "agent.status") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49888/?gaolda_embed=testsecret",
+          workspacePath: "/tmp/demo",
+          pid: 6200,
+          engine: "deepseek-harness",
+        };
+      }
+      if (method === "agent.ensure") {
+        return {
+          state: "ready",
+          url: "http://127.0.0.1:49888/?gaolda_embed=testsecret",
+          workspacePath: "/tmp/demo",
+          pid: 6200,
+          engine: "deepseek-harness",
+        };
+      }
+      return {};
+    });
+
+    render(<App client={{ call, onEvent: () => () => {} }} initialMode="ide" initialLocale="es" />);
+
+    await waitFor(() => {
+      expect(screen.getByTitle(/Gaolda IDE Workspace/i)).toHaveAttribute(
+        "allow",
+        "clipboard-read; clipboard-write",
+      );
+      expect(screen.getByTitle(/^Gaolda Agents$/i)).toHaveAttribute(
+        "allow",
+        "clipboard-read; clipboard-write",
+      );
+    });
+
+    fireEvent(
+      window,
+      new MessageEvent("message", {
+        origin: "http://127.0.0.1:49888",
+        data: { type: "gaolda:clipboard-write", text: 'print("Hola G4bZ")' },
+      }),
+    );
+    expect(writeTextMock).toHaveBeenCalledWith('print("Hola G4bZ")');
+
+    fireEvent(
+      window,
+      new MessageEvent("message", {
+        origin: "http://evil.example",
+        data: { type: "gaolda:clipboard-write", text: "blocked" },
+      }),
+    );
+    expect(writeTextMock).toHaveBeenCalledTimes(1);
+
+    const ideFrame = screen.getByTitle(/Gaolda IDE Workspace/i) as HTMLIFrameElement;
+    const postMsgSpy = vi.fn();
+    Object.defineProperty(ideFrame, "contentWindow", {
+      configurable: true,
+      value: { postMessage: postMsgSpy },
+    });
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    expect(postMsgSpy).toHaveBeenCalledWith(
+      { type: "gaolda:command", command: "save" },
+      "http://127.0.0.1:49200",
+    );
+  });
 });

@@ -290,7 +290,13 @@ export function ModeAppView({
       <div className="gaolda-ide-split">
         <div className="gaolda-ide-primary">
           {renderAgentIframe && agentReady && agentStatus.url ? (
-            <iframe src={agentStatus.url} title={t.iframeTitle} className="gaolda-agent-frame" />
+            <iframe
+              key={agentStatus.url}
+              src={agentStatus.url}
+              title={t.iframeTitle}
+              className="gaolda-agent-frame"
+              allow="clipboard-read; clipboard-write"
+            />
           ) : effectiveHibernated ||
             (!ensuring && !agentBootError && agentStatus.state === "hibernated") ? (
             <div className="gaolda-ide-state-surface">

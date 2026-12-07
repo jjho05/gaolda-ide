@@ -32,7 +32,11 @@
           "workbench.colorTheme": "Gaolda Dark",
           "security.workspace.trust.enabled": false,
           "window.menuBarVisibility": "hidden",
-          "workbench.statusBar.visible": false
+          "workbench.statusBar.visible": false,
+          "explorer.openEditors.visible": 0,
+          "files.autoSave": "off",
+          "terminal.integrated.drawBoldTextInBrightColors": true,
+          "terminal.integrated.defaultProfile.windows": "PowerShell"
         }
       }
     },

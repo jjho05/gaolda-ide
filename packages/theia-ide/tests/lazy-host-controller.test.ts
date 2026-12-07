@@ -781,6 +781,7 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
     expect(pkg.theia.frontend.config.preferences["telemetry.telemetryLevel"]).toBe("off");
     expect(pkg.theia.frontend.config.preferences["workbench.colorTheme"]).toBe("Gaolda Dark");
     expect(pkg.theia.frontend.config.preferences["security.workspace.trust.enabled"]).toBe(false);
+    expect(pkg.theia.frontend.config.preferences["files.autoSave"]).toBe("off");
   });
 
   it("uses P2 Grafito Puro + Azul Hielo palette in gaolda-dark-color-theme.json with zero legacy green chrome", () => {
@@ -913,5 +914,176 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       await bridge.close();
       await new Promise<void>((resolve) => fakeTheia.close(() => resolve()));
     }
+  });
+
+  it("contributes Run Active File and Open Terminal actions in gaolda-fim", async () => {
+    const { resolveRunCommand } = await import("../src/gaolda-fim/extension.js");
+    expect(resolveRunCommand("C:\\proj\\hola.py", "win32")).toBe('python "C:\\proj\\hola.py"');
+    expect(resolveRunCommand("/proj/hola.py", "linux")).toBe('python3 "/proj/hola.py"');
+    expect(resolveRunCommand("/proj/app.mjs", "linux")).toBe('node "/proj/app.mjs"');
+    expect(resolveRunCommand("/proj/notes.md", "linux")).toBeNull();
+
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(import.meta.dirname, "../src/gaolda-fim/package.json"), "utf8"),
+    ) as {
+      contributes?: {
+        commands?: Array<{ command?: string }>;
+        menus?: {
+          "editor/title"?: Array<{ command?: string }>;
+        };
+      };
+    };
+    const contributedCmds = (pkg.contributes?.commands ?? []).map((item) => item.command);
+    const editorTitleCmds = (pkg.contributes?.menus?.["editor/title"] ?? [])
+      .map((item) => item.command)
+      .filter(Boolean);
+    expect(editorTitleCmds).toContain("gaolda.runActiveFile");
+    expect(editorTitleCmds).toContain("gaolda.newTerminal");
+    expect(contributedCmds).toContain("gaolda.openTerminal");
+  });
+
+  it("injects right-sidebar collapse polish CSS/script into HTML responses cleanly", async () => {
+    const http = await import("node:http");
+    const { startLoopbackAuthBridge } = await import("../src/loopback-auth-bridge.js");
+
+    const upstream = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><html><head><title>Theia</title></head><body></body></html>");
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve()));
+    const upstreamAddress = upstream.address();
+    const targetPort = typeof upstreamAddress === "object" && upstreamAddress ? upstreamAddress.port : 0;
+
+    const bridge = await startLoopbackAuthBridge({ targetPort });
+    try {
+      const response = await fetch(bridge.url);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("transfer-encoding")).toBeNull();
+      const body = await response.text();
+      expect(body).toContain('id="gaolda-antigravity-polish"');
+      expect(body).toContain("#theia-right-content-panel.theia-mod-collapsed");
+      expect(body).toContain("max-width: 0.001px !important;");
+      expect(body).toContain(".lm-TabBar-tab.lm-mod-closable.theia-mod-dirty > .lm-TabBar-tabCloseIcon");
+      expect(body).toContain('content: "\\ea71"');
+      expect(body).toContain('content: "\\ea76"');
+      expect(body).toContain('ev.data.command !== "save"');
+      expect(body).toContain('id="gaolda-antigravity-polish-layout"');
+    } finally {
+      await bridge.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it("configures PowerShell and ANSI color environment in terminal options", async () => {
+    const { resolveColoredTerminalOptions } = await import("../src/gaolda-fim/extension.js");
+    const winOpts = resolveColoredTerminalOptions("Gaolda Run", "C:\\proj", "win32");
+    expect(winOpts.name).toBe("Gaolda Run");
+    expect(winOpts.cwd).toBe("C:\\proj");
+    expect(winOpts.shellPath).toContain("powershell.exe");
+    expect(winOpts.shellArgs).toEqual(["-NoLogo"]);
+    expect(winOpts.env).toEqual({
+      PYTHON_COLORS: "1",
+      FORCE_COLOR: "1",
+      CLICOLOR_FORCE: "1",
+      TERM: "xterm-256color",
+    });
+
+    const linuxOpts = resolveColoredTerminalOptions("Gaolda Terminal", "/proj", "linux");
+    expect(linuxOpts.shellPath).toBeUndefined();
+    expect(linuxOpts.env.PYTHON_COLORS).toBe("1");
+    expect(linuxOpts.env.TERM).toBe("xterm-256color");
+  });
+
+  it("produces per-language offline diagnostics for Python, JSON, JS/TS, and C-family code", async () => {
+    const { analyzeDocumentText } = await import("../src/gaolda-fim/diagnostics.js");
+
+    const pyErrs = await analyzeDocumentText({
+      text: 'System.out.println("Hola Mundo")\n',
+      filePath: "C:\\proj\\Hola.py",
+      languageId: "python",
+    });
+    expect(pyErrs).toEqual([
+      expect.objectContaining({
+        line: 1,
+        col: 0,
+        endLine: 1,
+        endCol: 6,
+        severity: "error",
+        message: '"System" is not defined',
+      }),
+    ]);
+
+    const pyOk = await analyzeDocumentText({
+      text: 'import math\ndef greet(name):\n    return f"{name}: {math.pi}"\n',
+      filePath: "C:\\proj\\ok.py",
+      languageId: "python",
+    });
+    expect(pyOk).toEqual([]);
+
+    const jsonErrs = await analyzeDocumentText({
+      text: '{ "a": }',
+      filePath: "C:\\proj\\bad.json",
+      languageId: "json",
+    });
+    expect(jsonErrs.length).toBeGreaterThan(0);
+    expect(jsonErrs[0]?.line).toBe(1);
+    expect(jsonErrs[0]?.severity).toBe("error");
+
+    const tsErrs = await analyzeDocumentText({
+      text: "const x: number = ;\n",
+      filePath: "C:\\proj\\bad.ts",
+      languageId: "typescript",
+    });
+    expect(tsErrs.length).toBeGreaterThan(0);
+    expect(tsErrs[0]?.line).toBe(1);
+    expect(tsErrs[0]?.severity).toBe("error");
+
+    const javaErrs = await analyzeDocumentText({
+      text: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("hi");\n',
+      filePath: "C:\\proj\\Main.java",
+      languageId: "java",
+    });
+    expect(javaErrs.length).toBeGreaterThan(0);
+    expect(javaErrs[0]?.severity).toBe("error");
+  });
+
+  it("evaluates external disk changes to reload stale or dirty editor buffers cleanly", async () => {
+    const { evaluateDiskReloadAction } = await import("../src/gaolda-fim/extension.js");
+
+    // Local typing only (disk hasn't changed): preserve user's unsaved edits & dirty dot
+    expect(
+      evaluateDiskReloadAction({
+        diskText: 'System.out.println("Hola G4bZ")\n',
+        lastDiskText: 'System.out.println("Hola G4bZ")\n',
+        bufferText: 'System.out.println("Hola Mundo")\n',
+      }),
+    ).toEqual({
+      action: "none",
+      nextLastDiskText: 'System.out.println("Hola G4bZ")\n',
+    });
+
+    // External agent updated disk while editor still showed stale/dirty content: sync buffer
+    expect(
+      evaluateDiskReloadAction({
+        diskText: 'print("Hola G4bZ")\n',
+        lastDiskText: 'System.out.println("Hola G4bZ")\n\n}\n',
+        bufferText: 'System.out.println("Hola G4bZ")\n',
+      }),
+    ).toEqual({
+      action: "sync",
+      nextLastDiskText: 'print("Hola G4bZ")\n',
+    });
+
+    // CRLF vs LF equivalence with identical text does not trigger redundant reload
+    expect(
+      evaluateDiskReloadAction({
+        diskText: 'print("Hola G4bZ")\n',
+        lastDiskText: 'System.out.println("Hola G4bZ")\n',
+        bufferText: 'print("Hola G4bZ")\r\n',
+      }),
+    ).toEqual({
+      action: "none",
+      nextLastDiskText: 'print("Hola G4bZ")\n',
+    });
   });
 });

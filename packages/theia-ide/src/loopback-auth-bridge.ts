@@ -31,6 +31,104 @@ const PROTECTED_PATH_PREFIXES = [
   "/api",
 ] as const;
 
+const THEIA_WORKBENCH_POLISH_STYLE = `<style id="gaolda-antigravity-polish">
+#theia-right-content-panel.theia-mod-collapsed,
+#theia-right-content-panel.theia-mod-collapsed > .lm-Panel,
+#theia-right-content-panel.theia-mod-collapsed .theia-app-sidebar-container,
+#theia-right-content-panel.theia-mod-collapsed .lm-TabBar.theia-app-right,
+#theia-right-content-panel.theia-mod-collapsed .theia-sidebar-menu,
+#theia-right-content-panel.lm-mod-hidden {
+  min-width: 0 !important;
+  max-width: 0.001px !important;
+  width: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  overflow: hidden !important;
+}
+#theia-right-content-panel.theia-mod-collapsed,
+#theia-left-right-split-panel > .lm-SplitPanel-handle.sash-hidden {
+  display: none !important;
+  min-width: 0 !important;
+  max-width: 0.001px !important;
+  width: 0 !important;
+  pointer-events: none !important;
+}
+.theia-TreeNode {
+  height: 22px !important;
+  line-height: 22px !important;
+  font-size: 13px !important;
+}
+.lm-TabBar.theia-app-centers .lm-TabBar-tab.lm-mod-closable.theia-mod-dirty > .lm-TabBar-tabCloseIcon,
+.lm-TabBar.theia-app-centers .lm-TabBar-tab.theia-mod-pinned.theia-mod-dirty > .lm-TabBar-tabCloseIcon {
+  display: inline-block !important;
+  opacity: 1 !important;
+  color: #ECEEF2 !important;
+}
+.lm-TabBar.theia-app-centers .lm-TabBar-tab.lm-mod-closable.theia-mod-dirty > .lm-TabBar-tabCloseIcon:before {
+  content: "\\ea71" !important;
+}
+.lm-TabBar.theia-app-centers .lm-TabBar-tab.lm-mod-closable.theia-mod-dirty > .lm-TabBar-tabCloseIcon:hover:before {
+  content: "\\ea76" !important;
+}
+</style>
+<script id="gaolda-antigravity-polish-layout">
+(function () {
+  var rafId = 0;
+  var retries = 0;
+  function syncLayout() {
+    rafId = 0;
+    var split = document.getElementById("theia-left-right-split-panel");
+    var center = document.getElementById("theia-bottom-split-panel");
+    var right = document.getElementById("theia-right-content-panel");
+    if (!split || !center || !right) return;
+    if (!right.classList.contains("theia-mod-collapsed")) return;
+    var gap = split.clientWidth - (center.offsetLeft + center.offsetWidth);
+    if (gap > 2 && retries < 6) {
+      retries += 1;
+      window.dispatchEvent(new Event("resize"));
+    }
+  }
+  function scheduleSync() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(syncLayout);
+  }
+  var rootObserver = new MutationObserver(function () {
+    var right = document.getElementById("theia-right-content-panel");
+    if (!right) return;
+    rootObserver.disconnect();
+    var classObserver = new MutationObserver(function () {
+      retries = 0;
+      scheduleSync();
+    });
+    classObserver.observe(right, { attributes: true, attributeFilter: ["class"] });
+    scheduleSync();
+  });
+  rootObserver.observe(document.documentElement, { childList: true, subtree: true });
+  window.addEventListener("load", function () {
+    retries = 0;
+    scheduleSync();
+  });
+  window.addEventListener("message", function (ev) {
+    if (window.parent && ev.source !== window.parent) return;
+    if (!ev.data || ev.data.type !== "gaolda:command" || ev.data.command !== "save") return;
+    var isMac = /mac/i.test(navigator.platform || "");
+    var target = document.activeElement || document.body || document;
+    var synthetic = new KeyboardEvent("keydown", {
+      key: "s",
+      code: "KeyS",
+      keyCode: 83,
+      which: 83,
+      ctrlKey: !isMac,
+      metaKey: isMac,
+      bubbles: true,
+      cancelable: true
+    });
+    target.dispatchEvent(synthetic);
+  });
+})();
+</script>`;
+
 /**
  * Constant-time verification for Gaolda's per-launch 256-bit Theia embed secret.
  */
@@ -198,7 +296,7 @@ function buildTheiaEmbedBootstrapScript(): string {
 }
 
 function injectHtmlBootstrapScript(html: string): string {
-  const script = buildTheiaEmbedBootstrapScript();
+  const script = `${THEIA_WORKBENCH_POLISH_STYLE}${buildTheiaEmbedBootstrapScript()}`;
   const headMatch = /<head(?:\s[^>]*)?>/i.exec(html);
   if (headMatch && headMatch.index !== undefined) {
     const insertAt = headMatch.index + headMatch[0].length;

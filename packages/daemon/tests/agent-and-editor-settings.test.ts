@@ -4,6 +4,7 @@ import path from "node:path";
 import type { AgentHostController, EnsureAgentHostOptions } from "@gaolda/agent-harness";
 import type { AgentHostStatus } from "@gaolda/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { syncEmbeddedWorkbenchDefaults } from "../src/editor-settings.js";
 import { createDaemonServer } from "../src/server.js";
 
 function createFakeAgentController() {
@@ -150,6 +151,15 @@ describe("daemon agent.* and editorSettings.* RPCs", () => {
       expect(disk["prettier.semi"]).toBe(false);
       expect(disk["editor.tabSize"]).toBe(4);
       expect(disk["workbench.colorTheme"]).toBe("Gaolda Light");
+
+      const freshSettingsPath = path.join(tmpDir, ".theia", "fresh-settings.json");
+      syncEmbeddedWorkbenchDefaults(freshSettingsPath, "Gaolda Dark");
+      const freshDisk = JSON.parse(fs.readFileSync(freshSettingsPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      expect(freshDisk["files.autoSave"]).toBe("off");
+      expect(freshDisk["terminal.integrated.defaultProfile.windows"]).toBe("PowerShell");
     } finally {
       await server.stop();
     }

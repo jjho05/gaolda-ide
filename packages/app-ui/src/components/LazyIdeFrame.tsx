@@ -20,20 +20,32 @@ import { WorktreeFleetPanel } from "./WorktreeFleetPanel.js";
 export type IdeDockTab = DockTabId;
 
 const DOCK_WIDTH_STORAGE_KEY = "gaolda.ideDockWidth";
-const DEFAULT_DOCK_WIDTH = 380;
+const DEFAULT_DOCK_WIDTH = 440;
 const MIN_DOCK_WIDTH = 280;
-const MAX_DOCK_WIDTH = 680;
+const MAX_DOCK_WIDTH = 960;
+
+function computeMaxDockWidth(): number {
+  if (typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0) {
+    return Math.max(480, Math.min(MAX_DOCK_WIDTH, Math.round(window.innerWidth * 0.65)));
+  }
+  return MAX_DOCK_WIDTH;
+}
 
 function readInitialDockWidth(): number {
+  const maxWidth = computeMaxDockWidth();
   try {
     const raw = window.localStorage.getItem(DOCK_WIDTH_STORAGE_KEY);
-    if (!raw) return DEFAULT_DOCK_WIDTH;
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed)) {
-      return Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, parsed));
+    if (raw) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed)) {
+        return Math.max(MIN_DOCK_WIDTH, Math.min(maxWidth, parsed));
+      }
     }
   } catch {
     // Ignore storage access errors
+  }
+  if (typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth >= 960) {
+    return Math.max(400, Math.min(520, Math.round(window.innerWidth * 0.34)));
   }
   return DEFAULT_DOCK_WIDTH;
 }
@@ -217,13 +229,19 @@ export function LazyIdeFrame({
 
       const handleMove = (moveEvent: PointerEvent) => {
         const delta = startX - moveEvent.clientX;
-        const clamped = Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, startWidth + delta));
+        const clamped = Math.max(
+          MIN_DOCK_WIDTH,
+          Math.min(computeMaxDockWidth(), startWidth + delta),
+        );
         setDockWidth(clamped);
       };
 
       const handleUp = (upEvent: PointerEvent) => {
         const delta = startX - upEvent.clientX;
-        const finalWidth = Math.max(MIN_DOCK_WIDTH, Math.min(MAX_DOCK_WIDTH, startWidth + delta));
+        const finalWidth = Math.max(
+          MIN_DOCK_WIDTH,
+          Math.min(computeMaxDockWidth(), startWidth + delta),
+        );
         setDockWidth(finalWidth);
         setResizingDock(false);
         try {
@@ -757,6 +775,133 @@ export function LazyIdeFrame({
       }
     };
 
+    const renderDockTabButtons = (variant: "header" | "rail") => {
+      const btnClass = variant === "header" ? "gaolda-dock-header-tab" : "gaolda-right-rail-btn";
+      const activeClass =
+        variant === "header" ? "gaolda-dock-header-tab--active" : "gaolda-right-rail-btn--active";
+      const iconSize = variant === "header" ? 14 : 16;
+
+      return (
+        <div
+          className={variant === "header" ? "gaolda-dock-header-tabs" : "gaolda-right-rail-tabs"}
+          role="tablist"
+          aria-orientation={variant === "header" ? "horizontal" : "vertical"}
+          aria-label="Dock views"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={agentPanelOpen && activeDockTab === "agents"}
+            aria-label={dockMeta.agents.label}
+            title={`${dockMeta.agents.label} (⌘L)`}
+            className={`${btnClass} ${agentPanelOpen && activeDockTab === "agents" ? activeClass : ""}`}
+            onClick={() => handleRailTabClick("agents")}
+          >
+            <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path
+                d="M3.5 4.75A1.75 1.75 0 0 1 5.25 3h9.5a1.75 1.75 0 0 1 1.75 1.75v6.5A1.75 1.75 0 0 1 14.75 13H8.5l-3.75 3.25V13H5.25a1.75 1.75 0 0 1-1.75-1.75v-6.5Z"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinejoin="round"
+              />
+              <circle cx="7.5" cy="8" r="0.9" fill="currentColor" />
+              <circle cx="10" cy="8" r="0.9" fill="currentColor" />
+              <circle cx="12.5" cy="8" r="0.9" fill="currentColor" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={agentPanelOpen && activeDockTab === "preview"}
+            aria-label={dockMeta.preview.label}
+            title={dockMeta.preview.label}
+            className={`${btnClass} ${agentPanelOpen && activeDockTab === "preview" ? activeClass : ""}`}
+            onClick={() => handleRailTabClick("preview")}
+          >
+            <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="10" cy="10" r="6.75" stroke="currentColor" strokeWidth="1.4" />
+              <ellipse
+                cx="10"
+                cy="10"
+                rx="3"
+                ry="6.75"
+                stroke="currentColor"
+                strokeWidth="1.3"
+              />
+              <path d="M3.6 7.75h12.8M3.6 12.25h12.8" stroke="currentColor" strokeWidth="1.3" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={agentPanelOpen && activeDockTab === "specs"}
+            aria-label={dockMeta.specs.label}
+            title={dockMeta.specs.label}
+            className={`${btnClass} ${agentPanelOpen && activeDockTab === "specs" ? activeClass : ""}`}
+            onClick={() => handleRailTabClick("specs")}
+          >
+            <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <rect
+                x="2.75"
+                y="7.5"
+                width="4.5"
+                height="5"
+                rx="1.1"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <rect
+                x="12.75"
+                y="3.25"
+                width="4.5"
+                height="4.5"
+                rx="1.1"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <rect
+                x="12.75"
+                y="12.25"
+                width="4.5"
+                height="4.5"
+                rx="1.1"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <path
+                d="M7.25 10h2.5m0 0v-4.5h3m-3 4.5v4.5h3"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={agentPanelOpen && activeDockTab === "worktrees"}
+            aria-label={dockMeta.worktrees.label}
+            title={dockMeta.worktrees.label}
+            className={`${btnClass} ${agentPanelOpen && activeDockTab === "worktrees" ? activeClass : ""}`}
+            onClick={() => handleRailTabClick("worktrees")}
+          >
+            <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="6" cy="5" r="2" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="6" cy="15" r="2" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="14" cy="8.5" r="2" stroke="currentColor" strokeWidth="1.4" />
+              <path
+                d="M6 7v6M6 12c0-2 2-3.5 6-3.5"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+      );
+    };
+
     return (
       <section className="gaolda-ide-shell" aria-label={t.workspaceLabel}>
         {(hibernateError || errorMessage) && (
@@ -766,7 +911,12 @@ export function LazyIdeFrame({
         )}
         <div className={`gaolda-ide-split ${resizingDock ? "gaolda-ide-split--resizing" : ""}`}>
           <div className="gaolda-ide-primary">
-            <iframe src={ideStatus.url} title={t.iframeTitle} className="gaolda-ide-frame" />
+            <iframe
+              src={ideStatus.url}
+              title={t.iframeTitle}
+              className="gaolda-ide-frame"
+              allow="clipboard-read; clipboard-write"
+            />
           </div>
           {showAgentDock && (
             <>
@@ -777,13 +927,14 @@ export function LazyIdeFrame({
                 aria-orientation="vertical"
                 aria-label="Resize side panel"
                 aria-valuemin={MIN_DOCK_WIDTH}
-                aria-valuemax={MAX_DOCK_WIDTH}
+                aria-valuemax={computeMaxDockWidth()}
                 aria-valuenow={dockWidth}
                 onPointerDown={startDockResize}
                 onKeyDown={(e) => {
+                  const maxW = computeMaxDockWidth();
                   if (e.key === "ArrowLeft") {
                     e.preventDefault();
-                    setDockWidth((w) => Math.min(MAX_DOCK_WIDTH, w + 24));
+                    setDockWidth((w) => Math.min(maxW, w + 24));
                   } else if (e.key === "ArrowRight") {
                     e.preventDefault();
                     setDockWidth((w) => Math.max(MIN_DOCK_WIDTH, w - 24));
@@ -907,9 +1058,11 @@ export function LazyIdeFrame({
                   {activeDockTab === "agents" || !client ? (
                     dockAgentReady && agentStatus.url ? (
                       <iframe
+                        key={agentStatus.url}
                         src={agentStatus.url}
                         title={messages.agents.iframeTitle}
                         className="gaolda-agent-frame"
+                        allow="clipboard-read; clipboard-write"
                       />
                     ) : agentDockError && !agentDockEnsuring ? (
                       <div className="gaolda-ide-dock-state">

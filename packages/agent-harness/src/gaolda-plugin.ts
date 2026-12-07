@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import { EMBED_HEADER_NAME, EMBED_QUERY_PARAM } from "./loopback-gateway.js";
 
@@ -6,9 +8,18 @@ export const name = "gaolda-bridge";
 // Optional services like `workspaceRegistry` are attached inside `apply()` via `ctx.inject(...)`.
 export const inject = ["webServer"] as const;
 
-interface WorkspaceRegistryLike {
-  create(dirPath: string, title?: string): Promise<unknown>;
-  list?: () => unknown[];
+export interface WorkspaceEntityLike {
+  id: string;
+  path: string;
+  title: string;
+  sessionIds: readonly string[];
+}
+
+export interface WorkspaceRegistryLike {
+  create(dirPath: string, title?: string): Promise<WorkspaceEntityLike>;
+  list(): readonly WorkspaceEntityLike[];
+  delete(id: string): Promise<unknown>;
+  insertBefore(id: string, beforeId?: string): Promise<unknown>;
 }
 
 interface IndexInjection {
@@ -49,6 +60,9 @@ interface DshContextLike {
   ): void;
   workspaceRegistry?: WorkspaceRegistryLike;
   tools?: ToolsServiceLike;
+  logger?: {
+    warn?: (message: string, ...args: unknown[]) => void;
+  };
 }
 
 const GAOLDA_TOOLS_SANITIZED = Symbol.for("gaolda.dsh.tools.sanitized");
@@ -363,15 +377,20 @@ body:not([data-ds-dark-theme])[data-gaolda-theme="gaolda-light"] {
   return `html, body { background-color: ${initialBg}; }${darkOverride}${brandCss}`;
 }
 
-function buildEmbedBootstrapScript(themeId: string): string {
+function buildEmbedBootstrapScript(themeId: string, workspacePath: string): string {
   const isDark = themeId !== "gaolda-light";
   const themeJson = JSON.stringify(themeId);
   const paramJson = JSON.stringify(EMBED_QUERY_PARAM);
   const headerJson = JSON.stringify(EMBED_HEADER_NAME);
+  const workspacePathJson = JSON.stringify(workspacePath);
+  const workspaceTitle = path.basename(workspacePath) || workspacePath;
+  const workspaceTitleJson = JSON.stringify(workspaceTitle);
 
   return `<script>(function(){
   var theme = ${themeJson};
   var isDark = ${isDark ? "true" : "false"};
+  var targetWorkspacePath = ${workspacePathJson};
+  var targetWorkspaceTitle = ${workspaceTitleJson};
   document.title = "Gaolda Agents";
   var bodyObserverAttached = false;
   function applyTheme() {
@@ -405,6 +424,63 @@ function buildEmbedBootstrapScript(themeId: string): string {
   });
   mo.observe(document.documentElement, { childList: true, subtree: false });
   try {
+    try {
+      var prevWs = window.localStorage.getItem("__gaolda_agent_workspace_path");
+      if (targetWorkspacePath && prevWs !== targetWorkspacePath) {
+        window.localStorage.setItem("__gaolda_agent_workspace_path", targetWorkspacePath);
+        window.localStorage.removeItem("dsh.sessions.current");
+      }
+    } catch (_) {}
+    var wsSyncDone = false;
+    var wsPollCount = 0;
+    var wsSyncPending = false;
+    function syncHeroWorkspace() {
+      if (wsSyncDone || !targetWorkspacePath || !targetWorkspaceTitle) return;
+      var chip = document.querySelector('button[class*="workspace"][aria-haspopup="menu"]');
+      if (!chip) return;
+      var currentLabel = (chip.textContent || "").trim();
+      if (currentLabel === targetWorkspaceTitle || currentLabel.indexOf(targetWorkspaceTitle) === 0) {
+        wsSyncDone = true;
+        return;
+      }
+      if (wsSyncPending) return;
+      wsSyncPending = true;
+      chip.click();
+      var attempts = 0;
+      function pickTargetMenuItem() {
+        attempts += 1;
+        var items = document.querySelectorAll('[role="menu"] [role="menuitem"], [role="listbox"] [role="option"], [role="menuitem"]');
+        for (var idx = 0; idx < items.length; idx += 1) {
+          var item = items[idx];
+          var itemTitleEl = item.querySelector('[title]');
+          var exactPath = itemTitleEl ? itemTitleEl.getAttribute('title') : item.getAttribute('title');
+          var itemText = (item.textContent || "").trim();
+          if ((exactPath && exactPath.toLowerCase() === targetWorkspacePath.toLowerCase()) ||
+              itemText === targetWorkspaceTitle ||
+              itemText.indexOf(targetWorkspaceTitle + " ") === 0) {
+            wsSyncDone = true;
+            item.click();
+            return;
+          }
+        }
+        if (attempts < 15) {
+          requestAnimationFrame(pickTargetMenuItem);
+        } else {
+          wsSyncDone = true;
+        }
+      }
+      requestAnimationFrame(pickTargetMenuItem);
+    }
+    var wsMo = new MutationObserver(function() {
+      if (wsSyncDone || wsPollCount > 200) {
+        wsMo.disconnect();
+        return;
+      }
+      wsPollCount += 1;
+      syncHeroWorkspace();
+    });
+    wsMo.observe(document.documentElement, { childList: true, subtree: true });
+    if (document.body) { syncHeroWorkspace(); } else { document.addEventListener("DOMContentLoaded", syncHeroWorkspace); }
     var cur = new URL(window.location.href);
     var secret = cur.searchParams.get(${paramJson}) || window.sessionStorage.getItem("__gaolda_embed_secret") || "";
     if (secret) {
@@ -472,6 +548,85 @@ function buildEmbedBootstrapScript(themeId: string): string {
         if (!targetOrigin) return;
         window.parent.postMessage({ type: "gaolda:shortcut", action: action }, targetOrigin);
       };
+      function legacyExecCopy(text) {
+        try {
+          if (!document.body) return false;
+          var active = document.activeElement;
+          var sel = window.getSelection ? window.getSelection() : null;
+          var savedRanges = [];
+          if (sel) {
+            for (var rIdx = 0; rIdx < sel.rangeCount; rIdx += 1) {
+              savedRanges.push(sel.getRangeAt(rIdx).cloneRange());
+            }
+          }
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none;";
+          document.body.appendChild(ta);
+          ta.focus({ preventScroll: true });
+          ta.select();
+          if (ta.setSelectionRange) ta.setSelectionRange(0, text.length);
+          var copied = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+          document.body.removeChild(ta);
+          if (sel) {
+            sel.removeAllRanges();
+            for (var sIdx = 0; sIdx < savedRanges.length; sIdx += 1) {
+              sel.addRange(savedRanges[sIdx]);
+            }
+          }
+          if (active && typeof active.focus === "function" && active !== document.body) {
+            try { active.focus({ preventScroll: true }); } catch (_) {}
+          }
+          return Boolean(copied);
+        } catch (_) {
+          return false;
+        }
+      }
+      var navClip = navigator && navigator.clipboard ? navigator.clipboard : null;
+      var origWriteText = navClip && typeof navClip.writeText === "function" ? navClip.writeText.bind(navClip) : null;
+      var bridgedWriteText = function(value) {
+        var str = value == null ? "" : String(value);
+        var syncOk = legacyExecCopy(str);
+        try {
+          var clipOrigin = resolveParentTargetOrigin() || "*";
+          window.parent.postMessage({ type: "gaolda:clipboard-write", text: str }, clipOrigin);
+        } catch (_) {}
+        if (!origWriteText) {
+          return Promise.resolve();
+        }
+        try {
+          return Promise.resolve(origWriteText(str)).catch(function() {
+            if (!syncOk) legacyExecCopy(str);
+          });
+        } catch (_) {
+          if (!syncOk) legacyExecCopy(str);
+          return Promise.resolve();
+        }
+      };
+      var appliedClipBridge = false;
+      if (navClip) {
+        try {
+          navClip.writeText = bridgedWriteText;
+          appliedClipBridge = navClip.writeText === bridgedWriteText;
+        } catch (_) {}
+        if (!appliedClipBridge) {
+          try {
+            Object.defineProperty(navClip, "writeText", { configurable: true, value: bridgedWriteText });
+            appliedClipBridge = navClip.writeText === bridgedWriteText;
+          } catch (_) {}
+        }
+      }
+      if (!appliedClipBridge) {
+        try {
+          var fallbackClip = Object.create(navClip || Object.prototype);
+          fallbackClip.writeText = bridgedWriteText;
+          if (navClip && typeof navClip.readText === "function") fallbackClip.readText = navClip.readText.bind(navClip);
+          if (navClip && typeof navClip.write === "function") fallbackClip.write = navClip.write.bind(navClip);
+          if (navClip && typeof navClip.read === "function") fallbackClip.read = navClip.read.bind(navClip);
+          Object.defineProperty(navigator, "clipboard", { configurable: true, value: fallbackClip });
+        } catch (_) {}
+      }
       window.addEventListener("keydown", function(ev) {
         var mod = ev.metaKey || ev.ctrlKey;
         if (!mod) return;
@@ -547,15 +702,59 @@ function buildEmbedBootstrapScript(themeId: string): string {
 }
 
 /**
+ * Registers `targetPath` in DSH's workspace registry, promotes it to the top
+ * of the registry order, and prunes empty `default-workspace` scaffolding so
+ * Agents follows whichever folder the user selected in Gaolda IDE.
+ */
+export async function syncActiveWorkspaceInRegistry(
+  registry: WorkspaceRegistryLike,
+  targetPath: string,
+): Promise<WorkspaceEntityLike | null> {
+  if (!targetPath || !fs.existsSync(targetPath)) {
+    return null;
+  }
+  try {
+    if (!fs.statSync(targetPath).isDirectory()) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const active = await registry.create(targetPath);
+  for (const entry of registry.list()) {
+    const isDefaultPlaceholder =
+      entry.title === "default-workspace" || /[\\/]default-workspace$/i.test(entry.path);
+    if (isDefaultPlaceholder && entry.id !== active.id && entry.sessionIds.length === 0) {
+      await registry.delete(entry.id).catch(() => undefined);
+    }
+  }
+  const head = registry.list()[0];
+  if (head && head.id !== active.id) {
+    await registry.insertBefore(active.id, head.id);
+  }
+  return active;
+}
+
+/**
  * Official Cordis plugin mounted by `@gaolda/agent-harness`.
  * Uses `webserver/index-inject` exclusively (zero private internals) to apply Gaolda's P2
- * Graphite Dark / Warm Paper Light theme tokens, brand mark, and attach `X-Gaolda-Embed` to
- * same-origin fetch/WebSocket traffic through the authenticated loopback gateway.
+ * Graphite Dark / Warm Paper Light theme tokens, brand mark, sync the active IDE folder
+ * into DSH's workspace registry, and attach `X-Gaolda-Embed` to same-origin traffic.
  */
 export function apply(rawCtx: Context): void {
   const ctx = rawCtx as unknown as DshContextLike;
   const themeId = process.env.GAOLDA_THEME ?? "gaolda-dark";
   const locale = process.env.GAOLDA_LOCALE ?? "es";
+  const workspacePath = process.env.GAOLDA_WORKSPACE_PATH || process.cwd();
+
+  ctx.inject?.(["workspaceRegistry"], (wsCtx) => {
+    const registry = wsCtx.workspaceRegistry;
+    if (!registry) return;
+    void syncActiveWorkspaceInRegistry(registry, workspacePath).catch((err) => {
+      ctx.logger?.warn?.("gaolda-bridge: failed to sync active workspace: %s", err);
+    });
+  });
 
   ctx.on("webserver/index-inject", (table) => {
     table.push({
@@ -565,10 +764,9 @@ export function apply(rawCtx: Context): void {
     table.push({
       kind: "html",
       placement: "head",
-      html: buildEmbedBootstrapScript(themeId),
+      html: buildEmbedBootstrapScript(themeId, workspacePath),
     });
   });
-
   if (typeof ctx.inject === "function") {
     // Sanitize local-LLM tool-call arguments (e.g. orphan `justification` without
     // `sandbox_permissions`, null optional shell args) before DSH freezes and validates them.
@@ -588,18 +786,5 @@ export function apply(rawCtx: Context): void {
         return originalExecute.call(this, sanitizeToolBatchInput(input));
       };
     });
-
-    // Automatically register Gaolda's active project folder in DSH's workspaceRegistry
-    // using Cordis scoped injection (never read `ctx.workspaceRegistry` directly on the proxy).
-    const workspacePath = (process.env.GAOLDA_WORKSPACE_PATH || process.cwd() || "").trim();
-    if (workspacePath) {
-      ctx.inject(["workspaceRegistry"], (scoped) => {
-        const registry = scoped.workspaceRegistry;
-        if (!registry) return;
-        void registry.create(workspacePath).catch(() => {
-          // Non-fatal: workspace may already exist or path may not be canonicalizable in test mocks
-        });
-      });
-    }
   }
 }

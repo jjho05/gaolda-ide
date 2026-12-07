@@ -40,6 +40,12 @@
         "title": "New Integrated Terminal",
         "category": "Gaolda",
         "icon": "$(terminal)"
+      },
+      {
+        "command": "gaolda.openTerminal",
+        "title": "Abrir Terminal",
+        "category": "Gaolda",
+        "icon": "$(terminal)"
       }
     ],
     "keybindings": [
