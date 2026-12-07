@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -6,9 +7,10 @@ const req = createRequire(import.meta.url);
 const ext = req(path.resolve(import.meta.dirname, "../src/gaolda-fim/extension.js")) as {
   buildRunCommandForFile: (filePath: string, platform?: NodeJS.Platform) => string | null;
 };
+const pkgPath = path.resolve(import.meta.dirname, "../src/gaolda-fim/package.json");
 
 describe("Gaolda Theia built-in cross-OS Code Runner", () => {
-  it("builds POSIX commands safely for JS, TS, Python, Shell, Go, and C++", () => {
+  it("builds POSIX commands safely for JS, TS, Python, Shell, Go, Dart, Swift, R, and C++", () => {
     expect(ext.buildRunCommandForFile("/tmp/my app/hello.js", "darwin")).toBe(
       "node '/tmp/my app/hello.js'",
     );
@@ -18,6 +20,13 @@ describe("Gaolda Theia built-in cross-OS Code Runner", () => {
     );
     expect(ext.buildRunCommandForFile("/tmp/run.sh", "linux")).toBe("bash '/tmp/run.sh'");
     expect(ext.buildRunCommandForFile("/tmp/main.go", "darwin")).toBe("go run '/tmp/main.go'");
+    expect(ext.buildRunCommandForFile("/tmp/main.dart", "darwin")).toBe(
+      "dart run '/tmp/main.dart'",
+    );
+    expect(ext.buildRunCommandForFile("/tmp/main.swift", "darwin")).toBe("swift '/tmp/main.swift'");
+    expect(ext.buildRunCommandForFile("/tmp/analysis.R", "darwin")).toBe(
+      "Rscript '/tmp/analysis.R'",
+    );
     expect(ext.buildRunCommandForFile("/tmp/main.cpp", "linux")).toContain("c++ -std=c++17");
   });
 
@@ -35,5 +44,23 @@ describe("Gaolda Theia built-in cross-OS Code Runner", () => {
 
   it("returns null for non-runnable files like README.md", () => {
     expect(ext.buildRunCommandForFile("/tmp/README.md", "darwin")).toBeNull();
+  });
+
+  it("contributes direct 1-click Run/Debug/Task/Terminal commands in editor/title (no broken submenu)", () => {
+    const manifest = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+      contributes?: {
+        submenus?: unknown[];
+        menus?: { "editor/title"?: Array<{ command?: string; submenu?: string }> };
+      };
+    };
+    const titleItems = manifest.contributes?.menus?.["editor/title"] ?? [];
+    expect(manifest.contributes?.submenus).toBeUndefined();
+    expect(titleItems.some((item) => item.submenu !== undefined)).toBe(false);
+    expect(titleItems.map((item) => item.command)).toEqual([
+      "gaolda.runActiveFile",
+      "gaolda.debugActiveFile",
+      "gaolda.runTask",
+      "gaolda.newTerminal",
+    ]);
   });
 });

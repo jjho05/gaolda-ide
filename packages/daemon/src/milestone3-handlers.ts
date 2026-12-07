@@ -168,6 +168,7 @@ export interface Milestone3ContextOptions {
     worktreeBranch: string,
   ) => Promise<IdeHostStatus>;
   onWorktreeRemoved?: (worktreePath: string) => Promise<void>;
+  onExtensionsChanged?: () => Promise<void>;
   resolveCliEnvSecrets?: (allowlist: readonly string[]) => Promise<Record<string, string>>;
   resolveFimRoute: () => Promise<FimRouteTarget | null>;
   resolveChatCompletionEndpoint: () => Promise<{
@@ -968,18 +969,25 @@ export function createMilestone3Context(opts: Milestone3ContextOptions): Milesto
         return requireStore().listInstalledVsix();
       });
 
-      register("extensions.installVsix", (params) => {
+      register("extensions.installVsix", async (params) => {
         const { vsixPath } = InstallVsixParamsSchema.parse(params);
         const installed = installLocalVsix({ vsixPath, pluginsDir });
-        return requireStore().upsertInstalledVsix(installed);
+        const saved = requireStore().upsertInstalledVsix(installed);
+        if (opts.onExtensionsChanged) {
+          await opts.onExtensionsChanged().catch(() => undefined);
+        }
+        return saved;
       });
 
-      register("extensions.removeVsix", (params) => {
+      register("extensions.removeVsix", async (params) => {
         const { id } = RemoveVsixParamsSchema.parse(params);
         const existing = requireStore().getInstalledVsix(id);
         if (!existing) return { removed: false };
         removeInstalledVsix(existing.installPath, pluginsDir);
         requireStore().deleteInstalledVsix(id);
+        if (opts.onExtensionsChanged) {
+          await opts.onExtensionsChanged().catch(() => undefined);
+        }
         return { removed: true };
       });
     },

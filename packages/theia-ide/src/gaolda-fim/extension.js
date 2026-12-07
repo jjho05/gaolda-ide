@@ -151,6 +151,7 @@ function buildRunCommandForFile(filePath, platform = process.platform) {
     case ".js":
     case ".mjs":
     case ".cjs":
+    case ".jsx":
       return `node ${qFile}`;
     case ".ts":
     case ".mts":
@@ -172,10 +173,18 @@ function buildRunCommandForFile(filePath, platform = process.platform) {
       return `go run ${qFile}`;
     case ".php":
       return `php ${qFile}`;
+    case ".dart":
+      return `dart run ${qFile}`;
+    case ".swift":
+      return `swift ${qFile}`;
+    case ".r":
+      return `Rscript ${qFile}`;
+    case ".lua":
+      return `lua ${qFile}`;
+    case ".pl":
+      return `perl ${qFile}`;
     case ".rs":
-      return isWin
-        ? `rustc ${qFile} -o ${outBin} && ${outBin}`
-        : `rustc ${qFile} -o ${outBin} && ${outBin}`;
+      return `rustc ${qFile} -o ${outBin} && ${outBin}`;
     case ".c":
       return `cc ${qFile} -o ${outBin} && ${outBin}`;
     case ".cpp":
@@ -206,9 +215,20 @@ function activate(context) {
   });
 
   const runFileCmd = vscode.commands.registerCommand("gaolda.runActiveFile", async (uriArg) => {
-    const editor = vscode.window.activeTextEditor;
-    const targetUri = uriArg?.fsPath ? uriArg : editor?.document?.uri;
-    if (!targetUri || targetUri.scheme !== "file") {
+    const editor =
+      vscode.window.activeTextEditor ||
+      (Array.isArray(vscode.window.visibleTextEditors)
+        ? vscode.window.visibleTextEditors.find((ed) => ed?.document?.uri?.scheme === "file")
+        : undefined);
+    const resolvedArgUri =
+      uriArg && typeof uriArg === "object" && (uriArg.fsPath || uriArg.path)
+        ? uriArg
+        : typeof uriArg === "string" && uriArg.startsWith("file:")
+          ? vscode.Uri.parse(uriArg)
+          : null;
+    const targetUri = resolvedArgUri || editor?.document?.uri;
+    const filePath = targetUri?.fsPath || (targetUri?.scheme === "file" ? targetUri.path : "");
+    if (!targetUri || targetUri.scheme !== "file" || !filePath) {
       vscode.window.showWarningMessage("Gaolda Run: Open or save a file on disk before running.");
       return;
     }
@@ -219,7 +239,6 @@ function activate(context) {
     ) {
       await editor.document.save();
     }
-    const filePath = targetUri.fsPath;
     const command = buildRunCommandForFile(filePath);
     if (!command) {
       vscode.window.showWarningMessage(
@@ -229,6 +248,7 @@ function activate(context) {
     }
 
     const cwd = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || path.dirname(filePath);
+    vscode.window.setStatusBarMessage(`Gaolda Run: ${path.basename(filePath)}`, 3500);
 
     // Reuse our dedicated Gaolda Run terminal if still alive
     const existing =
@@ -248,9 +268,9 @@ function activate(context) {
       // Wait for freshly spawned shell PTY to finish initializing before sending the first command
       await Promise.race([
         Promise.resolve(terminal.processId).catch(() => undefined),
-        new Promise((r) => setTimeout(r, 900)),
+        new Promise((r) => setTimeout(r, 1200)),
       ]);
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 650));
     }
     terminal.sendText(command, true);
   });

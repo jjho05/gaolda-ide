@@ -20,15 +20,14 @@ import {
 import { writeEditorSettingsPatch } from "./editor-settings.js";
 import type { Milestone3Store } from "./milestone3-store.js";
 
-const MAX_EXTENSIONS_IMPORT = 40;
-const MAX_EXTENSION_BYTES = 25 * 1024 * 1024;
+const MAX_EXTENSIONS_IMPORT = 60;
+const MAX_EXTENSION_BYTES = 260 * 1024 * 1024;
 const MAX_SKILLS_IMPORT = 100;
 const MAX_SKILL_FILE_BYTES = 2 * 1024 * 1024;
 
 const PROPRIETARY_EXTENSION_PREFIXES = [
   "ms-vscode.vscode-copilot",
   "github.copilot",
-  "google.antigravity",
   "anysphere.",
   "codeium.",
   "ms-vscode.remote-",
@@ -172,8 +171,10 @@ function readJsoncFile(filePath: string): unknown {
     return null;
   }
   try {
-    const stat = fs.lstatSync(filePath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 5 * 1024 * 1024) {
+    // Follow symlinks for known user config files (e.g. ~/.gemini/antigravity/mcp_config.json)
+    // while strictly validating that the resolved target is a regular file within the 5 MB cap.
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > 5 * 1024 * 1024) {
       return null;
     }
     const raw = fs.readFileSync(filePath, "utf8");
@@ -682,7 +683,9 @@ export function importExternalEditor(
       const size = measureDirectorySize(ext.dirPath, MAX_EXTENSION_BYTES);
       if (size > MAX_EXTENSION_BYTES) {
         extensionsSkipped += 1;
-        warnings.push(`Skipped oversized extension ${ext.id} (>25 MB).`);
+        warnings.push(
+          `Skipped oversized extension ${ext.id} (>${Math.round(MAX_EXTENSION_BYTES / (1024 * 1024))} MB).`,
+        );
         continue;
       }
       const safeDirName = `${ext.publisher}.${ext.name}-${ext.version}`.replace(

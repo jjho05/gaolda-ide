@@ -262,4 +262,69 @@ describe("onboarding importer & RPC wiring (Antigravity / VS Code / Cursor / Win
     expect(noop.settingsImported).toBe(0);
     expect(noop.extensionsImported).toBe(0);
   });
+
+  it("follows symlinked mcp_config.json and imports google.antigravity extensions cleanly", async () => {
+    const fakeHome = makeTempDir("gaolda-onboard-sym-");
+    const runDir = makeTempDir("gaolda-onboard-sym-run-");
+    const theiaSettingsPath = path.join(runDir, ".theia", "settings.json");
+    const pluginsDir = path.join(runDir, "plugins");
+    const userSkillsDir = path.join(runDir, "skills");
+
+    // Symlinked MCP config (matches macOS Antigravity installations)
+    const realMcpPath = path.join(fakeHome, "real-mcp.json");
+    fs.writeFileSync(
+      realMcpPath,
+      JSON.stringify({
+        mcpServers: {
+          browse: { command: "npx", args: ["-y", "browse-mcp"] },
+        },
+      }),
+      "utf8",
+    );
+    const agMcpDir = path.join(fakeHome, ".gemini", "antigravity");
+    fs.mkdirSync(agMcpDir, { recursive: true });
+    fs.symlinkSync(realMcpPath, path.join(agMcpDir, "mcp_config.json"));
+
+    // Antigravity extension should be importable (not blocked as proprietary)
+    const agExtDir = path.join(fakeHome, ".antigravity", "extensions", "google.antigravity-1.14.0");
+    fs.mkdirSync(agExtDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agExtDir, "package.json"),
+      JSON.stringify({
+        publisher: "google",
+        name: "antigravity",
+        version: "1.14.0",
+        displayName: "Google Antigravity",
+      }),
+      "utf8",
+    );
+
+    const discovered = discoverExternalEditors({ homeDir: fakeHome });
+    const ag = discovered.editors.find((e) => e.id === "antigravity");
+    expect(ag?.detected).toBe(true);
+    expect(ag?.mcpServersCount).toBe(1);
+    expect(ag?.extensionsCount).toBe(1);
+
+    const result = importExternalEditor(
+      {
+        editorId: "antigravity",
+        importSettings: false,
+        importKeybindings: false,
+        importExtensions: true,
+        importMcpServers: false,
+        importSkills: false,
+      },
+      {
+        homeDir: fakeHome,
+        theiaSettingsPath,
+        vsixPluginsDir: pluginsDir,
+        userSkillsDir,
+      },
+    );
+    expect(result.extensionsImported).toBe(1);
+    expect(result.extensionsSkipped).toBe(0);
+    expect(fs.existsSync(path.join(pluginsDir, "google.antigravity-1.14.0", "package.json"))).toBe(
+      true,
+    );
+  });
 });

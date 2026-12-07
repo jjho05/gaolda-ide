@@ -709,6 +709,8 @@ export interface Messages {
     optionMcp: string;
     optionSkills: string;
     importSelectedBtn: string;
+    importAndContinueBtn: string;
+    skipImportBtn: string;
     importingBtn: string;
     importSuccessPrefix: string;
     hardwareTitle: string;
@@ -1536,6 +1538,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       optionMcp: "Servidores MCP (limpia secretos, conserva solo nombres de env)",
       optionSkills: "Skills portables (SKILL.md)",
       importSelectedBtn: "Importar seleccionados",
+      importAndContinueBtn: "Importar y continuar",
+      skipImportBtn: "Omitir importación",
       importingBtn: "Importando…",
       importSuccessPrefix: "Importación completada:",
       hardwareTitle: "Hardware, Privacidad y Motores",
@@ -2363,6 +2367,8 @@ export const MESSAGES: Record<Locale, Messages> = {
       optionMcp: "MCP servers (strips raw secrets, keeps env var names only)",
       optionSkills: "Portable skills (SKILL.md)",
       importSelectedBtn: "Import Selected",
+      importAndContinueBtn: "Import & Continue",
+      skipImportBtn: "Skip Import",
       importingBtn: "Importing…",
       importSuccessPrefix: "Import complete:",
       hardwareTitle: "Hardware, Privacy & Detected Engines",

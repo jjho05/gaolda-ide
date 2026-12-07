@@ -353,9 +353,13 @@ export function OnboardingWizard({
   }
 
   const selectedEditor = editors.find((e) => e.id === selectedEditorId) ?? null;
+  const hasAnyImportSelection =
+    importSettings || importKeybindings || importExtensions || importMcpServers || importSkills;
+  const hasPendingImport =
+    step === 1 && selectedEditor !== null && importResult === null && hasAnyImportSelection;
 
-  async function handleRunImport(): Promise<void> {
-    if (!selectedEditor || importing) return;
+  async function handleRunImport(): Promise<boolean> {
+    if (!selectedEditor || importing) return false;
     setImporting(true);
     setImportError(null);
     try {
@@ -368,11 +372,22 @@ export function OnboardingWizard({
         importSkills,
       })) as OnboardingImportResult;
       setImportResult(res);
+      return true;
     } catch (err) {
       setImportError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setImporting(false);
     }
+  }
+
+  async function handleNextStep(): Promise<void> {
+    if (finishing || importing) return;
+    if (hasPendingImport) {
+      const ok = await handleRunImport();
+      if (!ok) return;
+    }
+    setStep((prev) => (prev < 3 ? ((prev + 1) as StepIndex) : prev));
   }
 
   async function handleOpenFirstFolder(): Promise<void> {
@@ -655,6 +670,11 @@ export function OnboardingWizard({
                   <strong>{t.importSuccessPrefix}</strong> {importResult.settingsImported} cfg ·{" "}
                   {importResult.keybindingsImported} keys · {importResult.extensionsImported} ext ·{" "}
                   {importResult.mcpServersImported} MCP · {importResult.skillsImported} skills
+                  {importResult.warnings.length > 0 && (
+                    <div className="gaolda-setting-desc" style={{ marginTop: 6 }}>
+                      {importResult.warnings.slice(0, 3).join(" ")}
+                    </div>
+                  )}
                 </output>
               )}
             </div>
@@ -838,19 +858,31 @@ export function OnboardingWizard({
             type="button"
             className="gaolda-btn"
             onClick={() => setStep((prev) => (prev > 0 ? ((prev - 1) as StepIndex) : prev))}
-            disabled={step === 0 || finishing}
+            disabled={step === 0 || finishing || importing}
           >
             {t.backBtn}
           </button>
           {step < 3 ? (
-            <button
-              type="button"
-              className="gaolda-btn gaolda-btn--primary"
-              onClick={() => setStep((prev) => (prev + 1) as StepIndex)}
-              disabled={finishing}
-            >
-              {t.nextBtn}
-            </button>
+            <div className="gaolda-actions">
+              {hasPendingImport && (
+                <button
+                  type="button"
+                  className="gaolda-btn-ghost"
+                  onClick={() => setStep(2)}
+                  disabled={finishing || importing}
+                >
+                  {t.skipImportBtn}
+                </button>
+              )}
+              <button
+                type="button"
+                className="gaolda-btn gaolda-btn--primary"
+                onClick={() => void handleNextStep()}
+                disabled={finishing || importing}
+              >
+                {importing ? t.importingBtn : hasPendingImport ? t.importAndContinueBtn : t.nextBtn}
+              </button>
+            </div>
           ) : (
             <button
               type="button"

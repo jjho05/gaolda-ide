@@ -503,7 +503,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
   }
 
   const effectivePluginsDir =
-    opts.pluginsDir ?? path.join(opts.homeDir ?? os.homedir(), ".gaolda", "plugins");
+    opts.pluginsDir ?? path.join(path.dirname(theiaSettingsPath), "deployedPlugins");
   const effectiveUserSkillsDir =
     opts.userSkillsDir ?? path.join(opts.homeDir ?? os.homedir(), ".gaolda", "skills");
 
@@ -567,8 +567,31 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     return IdeHostStatusSchema.parse(rawStatus);
   }
 
+  async function reloadIdeForPluginChange(): Promise<void> {
+    if (stopping) return;
+    const current = ideController.status();
+    if (current.state !== "ready" || !current.workspacePath) {
+      return;
+    }
+    const workspacePath = current.workspacePath;
+    const { locale, offlineMode } = getPersistedUiPreferences();
+    const maxOldSpaceMb = resolveProfileHeapMb(getPersistedProfile() ?? "eco");
+    await ideController.hibernate().catch(() => undefined);
+    if (stopping) return;
+    await ideController.ensureRunning(workspacePath, {
+      locale,
+      offlineMode,
+      extraPluginDirs: [effectivePluginsDir],
+      maxOldSpaceMb,
+    });
+    syncTrackedChildren();
+    if (!stopping) {
+      broadcastEvent({ method: "ide.status", params: enrichIdeStatus(ideController.status()) });
+    }
+  }
+
   const milestone3 = createMilestone3Context({
-    ...(opts.pluginsDir !== undefined ? { pluginsDir: opts.pluginsDir } : {}),
+    pluginsDir: effectivePluginsDir,
     ...(opts.userSkillsDir !== undefined ? { userSkillsDir: opts.userSkillsDir } : {}),
     ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
     ...(opts.fetchImpl !== undefined ? { fetchImpl: opts.fetchImpl } : {}),
@@ -579,6 +602,7 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     getRegistry: () => requireRegistry(),
     getUiPreferences: getPersistedUiPreferences,
     broadcastEvent,
+    onExtensionsChanged: () => reloadIdeForPluginChange(),
     promoteWorkspaceToIde: async (wtPath, wtId, wtBranch) => {
       const normalized = normalizeWorkspacePath(wtPath);
       const { locale, offlineMode } = getPersistedUiPreferences();
@@ -1295,21 +1319,25 @@ export function createDaemonServer(opts: DaemonServerOptions = {}): DaemonServer
     }),
   );
 
-  handlers.set("onboarding.import", (params) => {
+  handlers.set("onboarding.import", async (params) => {
     const parsed = OnboardingImportParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw new RpcParamsError("Invalid params for onboarding.import", parsed.error.flatten());
     }
     const effectiveHome = opts.homeDir ?? os.homedir();
-    const vsixPluginsDir = opts.pluginsDir ?? path.join(effectiveHome, ".gaolda", "plugins");
+    const vsixPluginsDir = effectivePluginsDir;
     const userSkillsDir = opts.userSkillsDir ?? path.join(effectiveHome, ".gaolda", "skills");
-    return importExternalEditor(parsed.data, {
+    const result = importExternalEditor(parsed.data, {
       ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
       theiaSettingsPath,
       vsixPluginsDir,
       userSkillsDir,
       store: createMilestone3Store(requireDb()),
     });
+    if (result.extensionsImported > 0) {
+      await reloadIdeForPluginChange().catch(() => undefined);
+    }
+    return result;
   });
 
   handlers.set("ide.status", () => enrichIdeStatus(ideController.status()));

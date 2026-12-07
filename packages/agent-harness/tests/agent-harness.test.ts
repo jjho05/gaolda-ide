@@ -4,6 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  apply as applyGaoldaBridge,
+  buildP2ThemeCss,
+  sanitizeToolBatchInput,
+} from "../src/gaolda-plugin.js";
+import {
   type AgentHostProcess,
   GAOLDA_DISABLED_DSH_PLUGINS,
   LazyAgentHostController,
@@ -766,5 +771,120 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     expect(fs.existsSync(path.join(homeB, "seen.txt"))).toBe(true);
     expect(fs.readFileSync(path.join(homeB, "seen.txt"), "utf8")).toBe(homeB);
     expect(homeA).not.toBe(homeB);
+  });
+
+  it("sanitizes orphan justification and null shell fields from local-LLM tool calls without widening sandbox permissions", async () => {
+    const rawBatch = {
+      calls: [
+        {
+          id: "call-1",
+          name: "bash",
+          arguments: JSON.stringify({
+            command: "python3 hello_world.py",
+            description: "Run python script",
+            justification: "Need to verify output",
+            workdir: null,
+            timeoutMs: null,
+          }),
+        },
+        {
+          id: "call-2",
+          name: "bash",
+          arguments: JSON.stringify({
+            command: "ls -la",
+            sandbox_permissions: "none",
+            justification: "Inspect workspace",
+          }),
+        },
+        {
+          id: "call-3",
+          name: "bash",
+          arguments: JSON.stringify({
+            command: "brew install jq",
+            description: "Install jq",
+            sandbox_permissions: "danger-full-access",
+            justification: "Requires network access outside workspace",
+          }),
+        },
+        {
+          id: "call-4",
+          name: "bash",
+          arguments: "{malformed json",
+        },
+      ],
+    };
+
+    const sanitized = sanitizeToolBatchInput(rawBatch);
+    const args1 = JSON.parse(sanitized.calls[0]?.arguments as string) as Record<string, unknown>;
+    expect(args1).toEqual({
+      command: "python3 hello_world.py",
+      description: "Run python script",
+    });
+
+    const args2 = JSON.parse(sanitized.calls[1]?.arguments as string) as Record<string, unknown>;
+    expect(args2).toEqual({
+      command: "ls -la",
+      description: "ls -la",
+    });
+
+    // Valid explicit escalation request stays intact for DSH's approval gate
+    const args3 = JSON.parse(sanitized.calls[2]?.arguments as string) as Record<string, unknown>;
+    expect(args3.sandbox_permissions).toBe("danger-full-access");
+    expect(args3.justification).toBe("Requires network access outside workspace");
+
+    // Malformed JSON is untouched so DSH emits its standard parse error
+    expect(sanitized.calls[3]?.arguments).toBe("{malformed json");
+
+    // Verify gaolda-bridge apply() wraps ctx.tools.execute cleanly
+    let observedInput: unknown = null;
+    class FakeToolsService {
+      async execute(input: unknown) {
+        observedInput = input;
+        return { results: [], additionalContexts: [], concluded: false };
+      }
+    }
+    const fakeTools = new FakeToolsService();
+    const fakeCtx = {
+      on: () => () => true,
+      inject: (deps: readonly string[], cb: (scoped: Record<string, unknown>) => void) => {
+        if (deps.includes("tools")) {
+          cb({ tools: fakeTools });
+        }
+      },
+    };
+    applyGaoldaBridge(fakeCtx as never);
+    await fakeTools.execute({
+      calls: [
+        {
+          id: "live-1",
+          name: "bash",
+          arguments: JSON.stringify({
+            command: "echo hi",
+            description: "Print hi",
+            justification: "Model hallucinated justification without sandbox_permissions",
+          }),
+        },
+      ],
+    });
+    const observedCalls = (observedInput as { calls: Array<{ arguments: string }> }).calls;
+    expect(JSON.parse(observedCalls[0]?.arguments ?? "{}")).toEqual({
+      command: "echo hi",
+      description: "Print hi",
+    });
+  });
+
+  it("brands DSH boot splash (no HARNESS flash) and replaces chat running whale with Gaolda mark", () => {
+    const cssEs = buildP2ThemeCss("gaolda-dark", "es");
+    expect(cssEs).toContain("[data-dsh-boot]");
+    expect(cssEs).toContain('"GAOLDA AGENTS"');
+    expect(cssEs).toContain('"Iniciando Gaolda Agents…"');
+    expect(cssEs).toContain('[class*="runningWhaleAnimated"]');
+    expect(cssEs).toContain('[class*="runningWhaleStill"]');
+    expect(cssEs).toContain('[class*="runningIcon"]');
+    expect(cssEs).toContain("@keyframes gaoldaAgentPulse");
+
+    const cssEn = buildP2ThemeCss("gaolda-light", "en");
+    expect(cssEn).toContain('"Starting Gaolda Agents…"');
+    expect(cssEn).toContain('"What shall we build?"');
   });
 });

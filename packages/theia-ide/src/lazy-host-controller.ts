@@ -330,11 +330,29 @@ function createDefaultSpawnHost(
     const effectiveOffline = runOpts?.offlineMode ?? defaultOfflineMode;
     const effectiveExtraPluginDirs = runOpts?.extraPluginDirs ?? defaultExtraPluginDirs;
     const effectiveMaxOldSpaceMb = runOpts?.maxOldSpaceMb ?? defaultMaxOldSpaceMb;
+    const deployedPluginsDir = path.resolve(defaultTheiaConfigDir, "deployedPlugins");
+    try {
+      fs.mkdirSync(deployedPluginsDir, { recursive: true });
+    } catch {
+      // Ignore unwritable config dir
+    }
     const allPluginDirs = [pluginsDir];
     for (const extraDir of effectiveExtraPluginDirs) {
       const resolvedExtra = path.resolve(extraDir);
-      if (!allPluginDirs.includes(resolvedExtra) && fs.existsSync(resolvedExtra)) {
-        allPluginDirs.push(resolvedExtra);
+      if (resolvedExtra === deployedPluginsDir) {
+        // Theia's PluginVSCodeDeployerParticipant loads <THEIA_CONFIG_DIR>/deployedPlugins
+        // as PluginType.User so imported & VSIX extensions show under INSTALLED (not BUILT-IN).
+        continue;
+      }
+      if (!allPluginDirs.includes(resolvedExtra)) {
+        try {
+          fs.mkdirSync(resolvedExtra, { recursive: true });
+        } catch {
+          // Ignore unwritable directories and fall back to existsSync below
+        }
+        if (fs.existsSync(resolvedExtra)) {
+          allPluginDirs.push(resolvedExtra);
+        }
       }
     }
     const pluginsArgValue = allPluginDirs.map((dir) => `local-dir:${dir}`).join(",");

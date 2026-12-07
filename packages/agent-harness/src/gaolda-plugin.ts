@@ -18,6 +18,23 @@ interface IndexInjection {
   html?: string;
 }
 
+export interface ToolCallBlockLike {
+  id?: string;
+  name?: string;
+  arguments?: unknown;
+  [key: string]: unknown;
+}
+
+export interface ToolBatchInputLike {
+  calls?: readonly ToolCallBlockLike[];
+  [key: string]: unknown;
+}
+
+interface ToolsServiceLike {
+  execute(input: ToolBatchInputLike): Promise<unknown>;
+  [key: symbol]: unknown;
+}
+
 interface DshContextLike {
   on(
     event: "webserver/index-inject",
@@ -25,9 +42,136 @@ interface DshContextLike {
   ): () => boolean;
   inject?(
     deps: readonly string[],
-    callback: (scoped: { workspaceRegistry?: WorkspaceRegistryLike }) => void,
+    callback: (scoped: {
+      workspaceRegistry?: WorkspaceRegistryLike;
+      tools?: ToolsServiceLike;
+    }) => void,
   ): void;
   workspaceRegistry?: WorkspaceRegistryLike;
+  tools?: ToolsServiceLike;
+}
+
+const GAOLDA_TOOLS_SANITIZED = Symbol.for("gaolda.dsh.tools.sanitized");
+const NOOP_SANDBOX_VALUES = new Set(["", "none", "default", "off", "null", "undefined"]);
+const SHELL_TOOL_NAMES = new Set(["bash", "pwsh"]);
+
+/**
+ * Sanitizes local-LLM tool-call JSON arguments before DSH freezes and validates them:
+ * - Drops empty/null/noop `sandbox_permissions` values that local models frequently emit.
+ * - Drops orphan `justification` when `sandbox_permissions` is absent (prevents
+ *   `Error: invalid escalation: justification is only valid together with sandbox_permissions`
+ *   without ever widening sandbox privileges).
+ * - Drops explicit `null`/blank optional shell fields (`workdir`, `timeoutMs`, `run_in_background`)
+ *   and supplies a concise fallback `description` for `bash`/`pwsh` when omitted.
+ */
+export function sanitizeToolCallBlock<T extends ToolCallBlockLike>(block: T): T {
+  const rawArgs = block.arguments;
+  const isStringArgs = typeof rawArgs === "string";
+  let parsed: Record<string, unknown>;
+
+  if (isStringArgs) {
+    const trimmed = rawArgs.trim();
+    if (!trimmed.startsWith("{")) {
+      return block;
+    }
+    try {
+      const decoded = JSON.parse(trimmed) as unknown;
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+        return block;
+      }
+      parsed = { ...(decoded as Record<string, unknown>) };
+    } catch {
+      return block;
+    }
+  } else if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+    parsed = { ...(rawArgs as Record<string, unknown>) };
+  } else {
+    return block;
+  }
+
+  let mutated = false;
+
+  if ("sandbox_permissions" in parsed) {
+    const sp = parsed.sandbox_permissions;
+    if (
+      sp === null ||
+      sp === undefined ||
+      (typeof sp === "string" && NOOP_SANDBOX_VALUES.has(sp.trim().toLowerCase()))
+    ) {
+      parsed.sandbox_permissions = undefined;
+      mutated = true;
+    }
+  }
+
+  if ("justification" in parsed) {
+    const just = parsed.justification;
+    const hasSandboxPerm =
+      typeof parsed.sandbox_permissions === "string" &&
+      parsed.sandbox_permissions.trim().length > 0;
+    if (
+      !hasSandboxPerm ||
+      just === null ||
+      just === undefined ||
+      (typeof just === "string" && just.trim().length === 0)
+    ) {
+      parsed.justification = undefined;
+      mutated = true;
+    }
+  }
+
+  const toolName = typeof block.name === "string" ? block.name : "";
+  if (SHELL_TOOL_NAMES.has(toolName)) {
+    for (const optKey of ["workdir", "timeoutMs", "run_in_background"] as const) {
+      if (optKey in parsed && parsed[optKey] === null) {
+        parsed[optKey] = undefined;
+        mutated = true;
+      }
+    }
+    if (typeof parsed.workdir === "string" && parsed.workdir.trim().length === 0) {
+      parsed.workdir = undefined;
+      mutated = true;
+    }
+    if (
+      typeof parsed.command === "string" &&
+      parsed.command.trim().length > 0 &&
+      (typeof parsed.description !== "string" || parsed.description.trim().length === 0)
+    ) {
+      const compact = parsed.command.trim().replace(/\s+/g, " ");
+      parsed.description = compact.length > 72 ? `${compact.slice(0, 69)}...` : compact;
+      mutated = true;
+    }
+  }
+
+  if (!mutated) {
+    return block;
+  }
+
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (v !== undefined) {
+      cleaned[k] = v;
+    }
+  }
+
+  return {
+    ...block,
+    arguments: isStringArgs ? JSON.stringify(cleaned) : cleaned,
+  };
+}
+
+export function sanitizeToolBatchInput<T extends ToolBatchInputLike>(input: T): T {
+  if (!input || !Array.isArray(input.calls) || input.calls.length === 0) {
+    return input;
+  }
+  let changed = false;
+  const sanitizedCalls = input.calls.map((call) => {
+    const next = sanitizeToolCallBlock(call);
+    if (next !== call) {
+      changed = true;
+    }
+    return next;
+  });
+  return changed ? { ...input, calls: sanitizedCalls } : input;
 }
 
 function buildGaoldaMarkDataUri(isLight: boolean): string {
@@ -36,15 +180,79 @@ function buildGaoldaMarkDataUri(isLight: boolean): string {
   return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M14.2 3.2H8.2A5 5 0 0 0 3.2 8.2v7.6a5 5 0 0 0 5 5h7.6a5 5 0 0 0 5-5V9.8h-3.2v6a1.8 1.8 0 0 1-1.8 1.8H8.2a1.8 1.8 0 0 1-1.8-1.8V8.2a1.8 1.8 0 0 1 1.8-1.8h6V3.2Z' fill='${frame}'/%3E%3Crect x='9.6' y='9.6' width='4.8' height='4.8' rx='1.35' fill='${core}'/%3E%3C/svg%3E")`;
 }
 
-function buildP2ThemeCss(themeId: string, locale: string): string {
+export function buildP2ThemeCss(themeId: string, locale: string): string {
   const isLight = themeId === "gaolda-light";
   const markUri = buildGaoldaMarkDataUri(isLight);
   const heroHeadline = locale === "en" ? "What shall we build?" : "¿Qué construimos?";
+  const bootHint = locale === "en" ? "Starting Gaolda Agents…" : "Iniciando Gaolda Agents…";
+  const bootBg = isLight ? "#FFFFFF" : "#0E1014";
+  const bootPrimary = isLight ? "#14171D" : "#ECEEF2";
+  const bootSecondary = isLight ? "#525866" : "#939AA8";
+  const bootAccent = isLight ? "#0284C7" : "#38BDF8";
   const brandCss = `
-/* Replace DeepSeek whale fallback & local-build version badge cleanly via CSS (zero React DOM mutation) */
+@keyframes gaoldaAgentPulse {
+  0%, 100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+}
+
+/* Brand the initial DSH boot screen so "HARNESS" never flashes on load */
+[data-dsh-boot] {
+  --dsh-boot-bg: ${bootBg} !important;
+  --dsh-boot-brand: ${bootAccent} !important;
+  --dsh-boot-arc: ${bootAccent} !important;
+  --dsh-boot-label-primary: ${bootPrimary} !important;
+  --dsh-boot-label-secondary: ${bootSecondary} !important;
+  --dsh-boot-label-tertiary: ${bootSecondary} !important;
+  background-color: ${bootBg} !important;
+}
+[data-dsh-boot] [class*="wordmark"] {
+  font-size: 0 !important;
+  line-height: 0 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 10px !important;
+}
+[data-dsh-boot] [class*="wordmark"]::before {
+  content: "";
+  display: inline-block;
+  width: 24px;
+  height: 24px;
+  background: ${markUri} no-repeat center / contain;
+}
+[data-dsh-boot] [class*="wordmark"]::after {
+  content: "GAOLDA AGENTS";
+  font-size: 15px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: ${bootPrimary};
+}
+[data-dsh-boot] [class*="hint"] {
+  font-size: 0 !important;
+  line-height: 0 !important;
+}
+[data-dsh-boot] [class*="hint"]::after {
+  content: ${JSON.stringify(bootHint)};
+  font-size: 12px;
+  line-height: 1.4;
+  color: ${bootSecondary};
+}
+
+/* Replace DeepSeek whale marks (sidebar, empty state, and chat running indicator) with Cámara Abierta */
 [class*="brandMark"] > *,
 [class*="railMark"] > *,
-[class*="fishHitbox"] > * {
+[class*="fishHitbox"] > *,
+[class*="runningIcon"] > *,
+[class*="runningWhaleAnimated"],
+[class*="runningWhaleStill"],
+[data-home-whale] {
   display: none !important;
 }
 [class*="brandMark"],
@@ -61,6 +269,17 @@ function buildP2ThemeCss(themeId: string, locale: string): string {
   width: 30px !important;
   height: 30px !important;
   background: ${markUri} no-repeat center / contain !important;
+}
+[class*="runningIcon"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  min-height: 18px !important;
+  background: ${markUri} no-repeat center / contain !important;
+  animation: gaoldaAgentPulse 1.4s ease-in-out infinite !important;
 }
 [class*="brandName"] > * {
   display: none !important;
@@ -350,16 +569,37 @@ export function apply(rawCtx: Context): void {
     });
   });
 
-  // Automatically register Gaolda's active project folder in DSH's workspaceRegistry
-  // using Cordis scoped injection (never read `ctx.workspaceRegistry` directly on the proxy).
-  const workspacePath = (process.env.GAOLDA_WORKSPACE_PATH || process.cwd() || "").trim();
-  if (workspacePath && typeof ctx.inject === "function") {
-    ctx.inject(["workspaceRegistry"], (scoped) => {
-      const registry = scoped.workspaceRegistry;
-      if (!registry) return;
-      void registry.create(workspacePath).catch(() => {
-        // Non-fatal: workspace may already exist or path may not be canonicalizable in test mocks
-      });
+  if (typeof ctx.inject === "function") {
+    // Sanitize local-LLM tool-call arguments (e.g. orphan `justification` without
+    // `sandbox_permissions`, null optional shell args) before DSH freezes and validates them.
+    ctx.inject(["tools"], (scoped) => {
+      const tools = scoped.tools;
+      if (!tools || typeof tools.execute !== "function" || tools[GAOLDA_TOOLS_SANITIZED]) {
+        return;
+      }
+      const proto = Object.getPrototypeOf(tools) as Partial<ToolsServiceLike> | null;
+      const originalExecute =
+        proto && typeof proto.execute === "function" ? proto.execute : tools.execute;
+      tools[GAOLDA_TOOLS_SANITIZED] = true;
+      tools.execute = function gaoldaSanitizedExecute(
+        this: ToolsServiceLike,
+        input: ToolBatchInputLike,
+      ): Promise<unknown> {
+        return originalExecute.call(this, sanitizeToolBatchInput(input));
+      };
     });
+
+    // Automatically register Gaolda's active project folder in DSH's workspaceRegistry
+    // using Cordis scoped injection (never read `ctx.workspaceRegistry` directly on the proxy).
+    const workspacePath = (process.env.GAOLDA_WORKSPACE_PATH || process.cwd() || "").trim();
+    if (workspacePath) {
+      ctx.inject(["workspaceRegistry"], (scoped) => {
+        const registry = scoped.workspaceRegistry;
+        if (!registry) return;
+        void registry.create(workspacePath).catch(() => {
+          // Non-fatal: workspace may already exist or path may not be canonicalizable in test mocks
+        });
+      });
+    }
   }
 }
