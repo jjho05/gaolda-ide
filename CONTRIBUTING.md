@@ -17,6 +17,14 @@ Gracias por tu interés en contribuir a **Gaolda IDE**. Este proyecto busca ser 
 
 ---
 
+## Guías operativas recomendadas
+
+- **Mapa de código ("dónde tocar qué") y recetas paso a paso**: [`docs/guides/developer-workflow-and-codebase-map.md`](docs/guides/developer-workflow-and-codebase-map.md)
+- **Manual Maestro de QA y Release Sign-Off**: [`docs/qa/qa-master-playbook.md`](docs/qa/qa-master-playbook.md)
+- **Flujos de usuario y harnesses personalizados**: [`docs/guides/user-workflows-guide.md`](docs/guides/user-workflows-guide.md)
+
+---
+
 ## Preparación del entorno local
 
 ### Requisitos

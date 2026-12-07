@@ -527,13 +527,16 @@ Gaolda-IDE/
 
 ## Documentación Técnica y Gobernanza
 
+- **Manual Maestro de QA y Release Sign-Off**: [`docs/qa/qa-master-playbook.md`](docs/qa/qa-master-playbook.md)
+- **Guía de Desarrollo y Mapa "Dónde Tocar Qué"**: [`docs/guides/developer-workflow-and-codebase-map.md`](docs/guides/developer-workflow-and-codebase-map.md)
+- **Guía Práctica de Flujos de Trabajo (Usuario)**: [`docs/guides/user-workflows-guide.md`](docs/guides/user-workflows-guide.md)
 - **Historial de cambios**: [`CHANGELOG.md`](CHANGELOG.md)
 - **Guía de contribución**: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - **Política de seguridad**: [`SECURITY.md`](SECURITY.md)
 - **Especificación de Arquitectura**: [`docs/superpowers/specs/gaolda-ide-architecture-design.md`](docs/superpowers/specs/gaolda-ide-architecture-design.md)
 - **Manual de Identidad Visual (v3.0 — *Cámara Abierta*)**: [`docs/superpowers/specs/gaolda-brand-identity.md`](docs/superpowers/specs/gaolda-brand-identity.md)
 - **Planes de Implementación (M1–M5)**: [`docs/superpowers/plans/`](docs/superpowers/plans/)
-- **Checklist QA Multi-OS**: [`docs/qa/milestone-1-cross-os-checklist.md`](docs/qa/milestone-1-cross-os-checklist.md)
+- **Checklist Histórico Fase 0 (Exit Gate Multi-OS)**: [`docs/qa/milestone-1-cross-os-checklist.md`](docs/qa/milestone-1-cross-os-checklist.md)
 
 ---
 
