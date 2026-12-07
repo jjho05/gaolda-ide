@@ -1067,9 +1067,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     });
     await new Promise<void>((resolve) => mockOllama.listen(0, "127.0.0.1", () => resolve()));
     const upstreamPort = (mockOllama.address() as { port: number }).port;
-    closeables.push(
-      () => new Promise<void>((resolve) => mockOllama.close(() => resolve())),
-    );
+    closeables.push(() => new Promise<void>((resolve) => mockOllama.close(() => resolve())));
 
     const proxy = await startLocalToolProxy({
       upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
@@ -1176,8 +1174,9 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
         const idx = records.findIndex((r) => r.id === id);
         if (idx === -1) return;
         const [item] = records.splice(idx, 1);
+        if (!item) return;
         const beforeIdx = beforeId ? records.findIndex((r) => r.id === beforeId) : records.length;
-        records.splice(beforeIdx >= 0 ? beforeIdx : records.length, 0, item!);
+        records.splice(beforeIdx >= 0 ? beforeIdx : records.length, 0, item);
       },
     };
 
@@ -1228,7 +1227,11 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
             role: "assistant",
             tool_calls: [{ id: "c1", function: { name: "edit", arguments: "{}" } }],
           },
-          { role: "tool", tool_call_id: "c1", content: "The file hola.py has been updated successfully." },
+          {
+            role: "tool",
+            tool_call_id: "c1",
+            content: "The file hola.py has been updated successfully.",
+          },
         ],
         assistantText: "El archivo ha sido actualizado.",
         allowedToolNames: allowed,
@@ -1309,9 +1312,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     });
     await new Promise<void>((resolve) => mockOllama.listen(0, "127.0.0.1", () => resolve()));
     const upstreamPort = (mockOllama.address() as { port: number }).port;
-    closeables.push(
-      () => new Promise<void>((resolve) => mockOllama.close(() => resolve())),
-    );
+    closeables.push(() => new Promise<void>((resolve) => mockOllama.close(() => resolve())));
 
     const proxy = await startLocalToolProxy({
       upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
@@ -1362,9 +1363,13 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
 
   it("injects clipboard write bridge into DSH web html via gaolda-plugin", async () => {
     const plugin = await import("../src/gaolda-plugin.js");
-    const handlers: Array<(table: Array<{ kind: string; html?: string }>, peer: unknown) => void> = [];
+    const handlers: Array<(table: Array<{ kind: string; html?: string }>, peer: unknown) => void> =
+      [];
     plugin.apply({
-      on(event: string, listener: (table: Array<{ kind: string; html?: string }>, peer: unknown) => void) {
+      on(
+        event: string,
+        listener: (table: Array<{ kind: string; html?: string }>, peer: unknown) => void,
+      ) {
         if (event === "webserver/index-inject") handlers.push(listener);
         return () => true;
       },

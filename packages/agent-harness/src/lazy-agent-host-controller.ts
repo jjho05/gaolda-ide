@@ -486,7 +486,9 @@ function createDefaultSpawnHost(
         theme: effectiveTheme,
         locale: effectiveLocale,
         ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
-        ...(effectiveDefaultModel !== undefined ? { defaultAgentModel: effectiveDefaultModel } : {}),
+        ...(effectiveDefaultModel !== undefined
+          ? { defaultAgentModel: effectiveDefaultModel }
+          : {}),
         ...(effectiveCustomSkillDirs !== undefined
           ? { customSkillDirs: effectiveCustomSkillDirs }
           : {}),

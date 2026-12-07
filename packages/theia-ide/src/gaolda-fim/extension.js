@@ -314,8 +314,7 @@ function activate(context) {
         : vscode.window.terminals.find((term) => term.name === "Gaolda Run") || null;
 
     const terminal =
-      existing ||
-      vscode.window.createTerminal(resolveColoredTerminalOptions("Gaolda Run", cwd));
+      existing || vscode.window.createTerminal(resolveColoredTerminalOptions("Gaolda Run", cwd));
     runnerTerminal = terminal;
     terminal.show(false);
     if (!existing) {
@@ -413,7 +412,10 @@ function activate(context) {
       const startLine = Math.max(0, (issue.line || 1) - 1);
       const startCol = Math.max(0, issue.col || 0);
       const endLine = Math.max(startLine, (issue.endLine || issue.line || 1) - 1);
-      const endCol = Math.max(endLine === startLine ? startCol + 1 : 0, issue.endCol || startCol + 1);
+      const endCol = Math.max(
+        endLine === startLine ? startCol + 1 : 0,
+        issue.endCol || startCol + 1,
+      );
       const range = new vscode.Range(startLine, startCol, endLine, endCol);
       const severity =
         issue.severity === "warning"
@@ -486,7 +488,11 @@ function activate(context) {
     if (disk) {
       diskSnapshots.set(uriKey, { mtimeMs: disk.mtimeMs, size: disk.size, text: doc.getText() });
     } else {
-      diskSnapshots.set(uriKey, { mtimeMs: Date.now(), size: Buffer.byteLength(doc.getText(), "utf8"), text: doc.getText() });
+      diskSnapshots.set(uriKey, {
+        mtimeMs: Date.now(),
+        size: Buffer.byteLength(doc.getText(), "utf8"),
+        text: doc.getText(),
+      });
     }
   }
 
@@ -498,7 +504,9 @@ function activate(context) {
     seedDiskSnapshot(doc);
     scheduleValidation(doc, 20);
   });
-  const onChangeDoc = vscode.workspace.onDidChangeTextDocument((ev) => scheduleValidation(ev.document, 220));
+  const onChangeDoc = vscode.workspace.onDidChangeTextDocument((ev) =>
+    scheduleValidation(ev.document, 220),
+  );
   const onSaveDoc = vscode.workspace.onDidSaveTextDocument((doc) => {
     recordSelfSave(doc);
     scheduleValidation(doc, 0);
@@ -558,8 +566,7 @@ function activate(context) {
 
     syncingUris.add(uriKey);
     try {
-      const isActive =
-        vscode.window.activeTextEditor?.document.uri.toString() === uriKey;
+      const isActive = vscode.window.activeTextEditor?.document.uri.toString() === uriKey;
       if (!doc.isDirty && isActive) {
         await vscode.commands.executeCommand("workbench.action.files.revert");
       } else {

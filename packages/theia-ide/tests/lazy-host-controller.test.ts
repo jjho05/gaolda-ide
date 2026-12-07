@@ -952,7 +952,8 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
     });
     await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve()));
     const upstreamAddress = upstream.address();
-    const targetPort = typeof upstreamAddress === "object" && upstreamAddress ? upstreamAddress.port : 0;
+    const targetPort =
+      typeof upstreamAddress === "object" && upstreamAddress ? upstreamAddress.port : 0;
 
     const bridge = await startLoopbackAuthBridge({ targetPort });
     try {
@@ -963,7 +964,9 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       expect(body).toContain('id="gaolda-antigravity-polish"');
       expect(body).toContain("#theia-right-content-panel.theia-mod-collapsed");
       expect(body).toContain("max-width: 0.001px !important;");
-      expect(body).toContain(".lm-TabBar-tab.lm-mod-closable.theia-mod-dirty > .lm-TabBar-tabCloseIcon");
+      expect(body).toContain(
+        ".lm-TabBar-tab.lm-mod-closable.theia-mod-dirty > .lm-TabBar-tabCloseIcon",
+      );
       expect(body).toContain('content: "\\ea71"');
       expect(body).toContain('content: "\\ea76"');
       expect(body).toContain('ev.data.command !== "save"');

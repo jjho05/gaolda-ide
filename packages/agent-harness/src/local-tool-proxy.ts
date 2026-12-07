@@ -66,7 +66,10 @@ export interface ExtractedInlineToolCalls {
 }
 
 function isLoopbackHost(hostname: string): boolean {
-  const clean = hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  const clean = hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "")
+    .toLowerCase();
   return (
     clean === "localhost" ||
     clean === "::1" ||
@@ -95,11 +98,7 @@ export function isLocalOllamaRoute(route: DshProviderRoute): boolean {
   }
   const idLower = route.id.toLowerCase();
   const displayLower = (route.displayName ?? "").toLowerCase();
-  return (
-    idLower.startsWith("ollama") ||
-    displayLower.includes("ollama") ||
-    parsed.port === "11434"
-  );
+  return idLower.startsWith("ollama") || displayLower.includes("ollama") || parsed.port === "11434";
 }
 
 /**
@@ -136,7 +135,10 @@ function extractMessageText(content: unknown): string {
       parts.push(part);
     } else if (part && typeof part === "object") {
       const record = part as { type?: unknown; text?: unknown };
-      if ((record.type === undefined || record.type === "text") && typeof record.text === "string") {
+      if (
+        (record.type === undefined || record.type === "text") &&
+        typeof record.text === "string"
+      ) {
         parts.push(record.text);
       }
     }
@@ -305,10 +307,10 @@ export function normalizeToolCallArgsObject(
     if (argsObject.file_path === undefined) {
       if (typeof argsObject.path === "string") {
         argsObject.file_path = argsObject.path;
-        delete argsObject.path;
+        Reflect.deleteProperty(argsObject, "path");
       } else if (typeof argsObject.filePath === "string") {
         argsObject.file_path = argsObject.filePath;
-        delete argsObject.filePath;
+        Reflect.deleteProperty(argsObject, "filePath");
       }
     }
   }
@@ -318,7 +320,7 @@ export function normalizeToolCallArgsObject(
       for (const alias of ["old_text", "oldText", "old", "search"] as const) {
         if (typeof argsObject[alias] === "string") {
           argsObject.old_string = argsObject[alias];
-          delete argsObject[alias];
+          Reflect.deleteProperty(argsObject, alias);
           break;
         }
       }
@@ -327,14 +329,14 @@ export function normalizeToolCallArgsObject(
       for (const alias of ["new_text", "newText", "new", "replacement", "replace"] as const) {
         if (typeof argsObject[alias] === "string") {
           argsObject.new_string = argsObject[alias];
-          delete argsObject[alias];
+          Reflect.deleteProperty(argsObject, alias);
           break;
         }
       }
     }
     if (argsObject.replace_all === undefined && typeof argsObject.replaceAll === "boolean") {
       argsObject.replace_all = argsObject.replaceAll;
-      delete argsObject.replaceAll;
+      Reflect.deleteProperty(argsObject, "replaceAll");
     }
   }
 
@@ -378,9 +380,7 @@ function normalizeToolCallArgsJson(toolName: string, rawArguments: string): stri
   return rawArguments;
 }
 
-function normalizeNativeToolCallsList(
-  toolCalls: unknown[],
-): ParsedInlineToolCall[] | null {
+function normalizeNativeToolCallsList(toolCalls: unknown[]): ParsedInlineToolCall[] | null {
   const normalized: ParsedInlineToolCall[] = [];
   for (let i = 0; i < toolCalls.length; i += 1) {
     const tc = toolCalls[i];
@@ -509,8 +509,8 @@ export function extractInlineToolCalls(
     toolCalls.push(call);
   }
 
-  const firstStart = spans[0]!.start;
-  let prefixText = sanitized.slice(0, firstStart).trim();
+  const firstStart = spans[0]?.start ?? 0;
+  const prefixText = sanitized.slice(0, firstStart).trim();
 
   // If the model wrapped an explicit {"name", "arguments"} tool call inside a
   // fenced block or <tool_call> with explanatory prose, still promote it cleanly.
@@ -591,13 +591,18 @@ export function hasRepeatedToolCallLoop(messages: unknown): boolean {
       role?: unknown;
       tool_calls?: Array<{ function?: { name?: unknown; arguments?: unknown } }>;
     };
-    if (record.role !== "assistant" || !Array.isArray(record.tool_calls) || record.tool_calls.length === 0) {
+    if (
+      record.role !== "assistant" ||
+      !Array.isArray(record.tool_calls) ||
+      record.tool_calls.length === 0
+    ) {
       continue;
     }
     const sig = record.tool_calls
       .map((tc) => {
         const fnName = typeof tc.function?.name === "string" ? tc.function.name : "";
-        const fnArgs = typeof tc.function?.arguments === "string" ? tc.function.arguments.trim() : "";
+        const fnArgs =
+          typeof tc.function?.arguments === "string" ? tc.function.arguments.trim() : "";
         return `${fnName}::${fnArgs}`;
       })
       .join("|");
@@ -817,15 +822,10 @@ async function requestForcedToolCallRetry(opts: {
   const baseMessages = Array.isArray(parsedRequest.messages) ? parsedRequest.messages : [];
   const retryMessages = [
     ...baseMessages,
-    ...(assistantDraft.trim().length > 0
-      ? [{ role: "assistant", content: assistantDraft }]
-      : []),
+    ...(assistantDraft.trim().length > 0 ? [{ role: "assistant", content: assistantDraft }] : []),
     {
       role: "system",
-      content:
-        `${EDIT_RETRY_MARKER} STOP. You did NOT call any edit or write tool yet, so the file on disk was NOT modified. ` +
-        "Do NOT answer with prose, markdown code blocks, confirmation questions, or claims that the file was updated. " +
-        "You MUST emit a tool_call right now: call `read` (only if you have not read the target file yet in this turn) or call `edit` / `write` directly using exact `file_path` (without leading '@') to apply the change to disk.",
+      content: `${EDIT_RETRY_MARKER} STOP. You did NOT call any edit or write tool yet, so the file on disk was NOT modified. Do NOT answer with prose, markdown code blocks, confirmation questions, or claims that the file was updated. You MUST emit a tool_call right now: call \`read\` (only if you have not read the target file yet in this turn) or call \`edit\` / \`write\` directly using exact \`file_path\` (without leading '@') to apply the change to disk.`,
     },
   ];
 
@@ -837,7 +837,7 @@ async function requestForcedToolCallRetry(opts: {
       ...(withRequiredToolChoice ? { tool_choice: "required" } : {}),
     };
     if (!withRequiredToolChoice) {
-      delete bodyObj.tool_choice;
+      Reflect.deleteProperty(bodyObj, "tool_choice");
     }
     const headers: Record<string, string> = { ...forwardHeaders };
     const bodyBuf = Buffer.from(JSON.stringify(bodyObj), "utf8");
@@ -923,8 +923,8 @@ export async function startLocalToolProxy(opts: {
           const loopDetected = hasRepeatedToolCallLoop(parsed.messages);
           const greetingOnly = !loopDetected && isConversationalGreetingOnly(parsed.messages);
           if (loopDetected || greetingOnly) {
-            delete parsed.tools;
-            delete parsed.tool_choice;
+            Reflect.deleteProperty(parsed, "tools");
+            Reflect.deleteProperty(parsed, "tool_choice");
             if (Array.isArray(parsed.messages)) {
               parsed.messages = [
                 ...parsed.messages,
@@ -1078,7 +1078,12 @@ export async function startLocalToolProxy(opts: {
       }
 
       // Streaming SSE chat completion recovery
-      if (isChatCompletions && isStreaming && contentType.includes("text/event-stream") && upstreamRes.body) {
+      if (
+        isChatCompletions &&
+        isStreaming &&
+        contentType.includes("text/event-stream") &&
+        upstreamRes.body
+      ) {
         res.writeHead(upstreamRes.status, {
           "content-type": "text/event-stream; charset=utf-8",
           "cache-control": "no-cache",
@@ -1093,7 +1098,7 @@ export async function startLocalToolProxy(opts: {
           number,
           { id: string; name: string; argumentsText: string }
         >();
-        let lastMeta: { id?: unknown; model?: unknown; created?: unknown } = {};
+        const lastMeta: { id?: unknown; model?: unknown; created?: unknown } = {};
         let lastUsage: unknown;
         let originalFinishReason: unknown = "stop";
         let sseRemainder = "";
@@ -1246,7 +1251,10 @@ export async function startLocalToolProxy(opts: {
                 if (typeof deltaTc.id === "string" && deltaTc.id.length > 0) {
                   prev.id = deltaTc.id;
                 }
-                if (typeof deltaTc.function?.name === "string" && deltaTc.function.name.length > 0) {
+                if (
+                  typeof deltaTc.function?.name === "string" &&
+                  deltaTc.function.name.length > 0
+                ) {
                   prev.name = deltaTc.function.name;
                 }
                 if (typeof deltaTc.function?.arguments === "string") {

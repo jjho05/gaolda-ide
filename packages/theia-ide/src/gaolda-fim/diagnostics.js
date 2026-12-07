@@ -314,20 +314,42 @@ function analyzeJson(text) {
     JSON.parse(text);
     return [];
   } catch (err) {
-    const msg = err && err.message ? String(err.message) : "Invalid JSON";
+    const msg = err?.message ? String(err.message) : "Invalid JSON";
     const lineColMatch = /line\s+(\d+)\s+column\s+(\d+)/i.exec(msg);
     if (lineColMatch) {
       const line = Math.max(1, Number.parseInt(lineColMatch[1], 10));
       const col = Math.max(0, Number.parseInt(lineColMatch[2], 10) - 1);
-      return [{ line, col, endLine: line, endCol: col + 1, message: msg, severity: "error", code: "JSON" }];
+      return [
+        {
+          line,
+          col,
+          endLine: line,
+          endCol: col + 1,
+          message: msg,
+          severity: "error",
+          code: "JSON",
+        },
+      ];
     }
     const posMatch = /position\s+(\d+)/i.exec(msg);
     if (posMatch) {
       const pos = Number.parseInt(posMatch[1], 10);
       const start = offsetToLineCol(text, pos);
-      return [{ line: start.line, col: start.col, endLine: start.line, endCol: start.col + 1, message: msg, severity: "error", code: "JSON" }];
+      return [
+        {
+          line: start.line,
+          col: start.col,
+          endLine: start.line,
+          endCol: start.col + 1,
+          message: msg,
+          severity: "error",
+          code: "JSON",
+        },
+      ];
     }
-    return [{ line: 1, col: 0, endLine: 1, endCol: 1, message: msg, severity: "error", code: "JSON" }];
+    return [
+      { line: 1, col: 0, endLine: 1, endCol: 1, message: msg, severity: "error", code: "JSON" },
+    ];
   }
 }
 
@@ -368,10 +390,20 @@ function analyzeJsOrTs(text, fileName) {
       new vm.Script(text, { filename: fileName });
       return [];
     } catch (err) {
-      const msg = err && err.message ? String(err.message) : "SyntaxError";
-      const stackLine = /:(\d+)(?::(\d+))?/m.exec(String(err && err.stack ? err.stack : ""));
+      const msg = err?.message ? String(err.message) : "SyntaxError";
+      const stackLine = /:(\d+)(?::(\d+))?/m.exec(String(err?.stack ? err.stack : ""));
       const line = stackLine ? Math.max(1, Number.parseInt(stackLine[1], 10)) : 1;
-      return [{ line, col: 0, endLine: line, endCol: 80, message: msg, severity: "error", code: "SyntaxError" }];
+      return [
+        {
+          line,
+          col: 0,
+          endLine: line,
+          endCol: 80,
+          message: msg,
+          severity: "error",
+          code: "SyntaxError",
+        },
+      ];
     }
   }
   return [];
@@ -612,10 +644,7 @@ async function analyzeDocumentText(opts) {
   if (languageId === "python" || ext === ".py") {
     return analyzePython(text, opts.pythonExecutable);
   }
-  if (
-    languageId === "json" ||
-    ext === ".json"
-  ) {
+  if (languageId === "json" || ext === ".json") {
     return analyzeJson(text);
   }
   if (
@@ -627,7 +656,23 @@ async function analyzeDocumentText(opts) {
   ) {
     return analyzeJsOrTs(text, filePath || `file${ext || ".js"}`);
   }
-  if ([".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".java", ".cs", ".go", ".rs", ".css", ".scss", ".sql"].includes(ext)) {
+  if (
+    [
+      ".c",
+      ".cpp",
+      ".cc",
+      ".cxx",
+      ".h",
+      ".hpp",
+      ".java",
+      ".cs",
+      ".go",
+      ".rs",
+      ".css",
+      ".scss",
+      ".sql",
+    ].includes(ext)
+  ) {
     return analyzeBalancedDelimiters(text, ext);
   }
   return [];

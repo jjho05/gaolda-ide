@@ -25,7 +25,11 @@ const MIN_DOCK_WIDTH = 280;
 const MAX_DOCK_WIDTH = 960;
 
 function computeMaxDockWidth(): number {
-  if (typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0) {
+  if (
+    typeof window !== "undefined" &&
+    Number.isFinite(window.innerWidth) &&
+    window.innerWidth > 0
+  ) {
     return Math.max(480, Math.min(MAX_DOCK_WIDTH, Math.round(window.innerWidth * 0.65)));
   }
   return MAX_DOCK_WIDTH;
@@ -44,7 +48,11 @@ function readInitialDockWidth(): number {
   } catch {
     // Ignore storage access errors
   }
-  if (typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth >= 960) {
+  if (
+    typeof window !== "undefined" &&
+    Number.isFinite(window.innerWidth) &&
+    window.innerWidth >= 960
+  ) {
     return Math.max(400, Math.min(520, Math.round(window.innerWidth * 0.34)));
   }
   return DEFAULT_DOCK_WIDTH;
@@ -797,7 +805,13 @@ export function LazyIdeFrame({
             className={`${btnClass} ${agentPanelOpen && activeDockTab === "agents" ? activeClass : ""}`}
             onClick={() => handleRailTabClick("agents")}
           >
-            <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <svg
+              width={iconSize}
+              height={iconSize}
+              viewBox="0 0 20 20"
+              fill="none"
+              aria-hidden="true"
+            >
               <path
                 d="M3.5 4.75A1.75 1.75 0 0 1 5.25 3h9.5a1.75 1.75 0 0 1 1.75 1.75v6.5A1.75 1.75 0 0 1 14.75 13H8.5l-3.75 3.25V13H5.25a1.75 1.75 0 0 1-1.75-1.75v-6.5Z"
                 stroke="currentColor"
@@ -818,16 +832,15 @@ export function LazyIdeFrame({
             className={`${btnClass} ${agentPanelOpen && activeDockTab === "preview" ? activeClass : ""}`}
             onClick={() => handleRailTabClick("preview")}
           >
-            <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <svg
+              width={iconSize}
+              height={iconSize}
+              viewBox="0 0 20 20"
+              fill="none"
+              aria-hidden="true"
+            >
               <circle cx="10" cy="10" r="6.75" stroke="currentColor" strokeWidth="1.4" />
-              <ellipse
-                cx="10"
-                cy="10"
-                rx="3"
-                ry="6.75"
-                stroke="currentColor"
-                strokeWidth="1.3"
-              />
+              <ellipse cx="10" cy="10" rx="3" ry="6.75" stroke="currentColor" strokeWidth="1.3" />
               <path d="M3.6 7.75h12.8M3.6 12.25h12.8" stroke="currentColor" strokeWidth="1.3" />
             </svg>
           </button>
@@ -840,7 +853,13 @@ export function LazyIdeFrame({
             className={`${btnClass} ${agentPanelOpen && activeDockTab === "specs" ? activeClass : ""}`}
             onClick={() => handleRailTabClick("specs")}
           >
-            <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <svg
+              width={iconSize}
+              height={iconSize}
+              viewBox="0 0 20 20"
+              fill="none"
+              aria-hidden="true"
+            >
               <rect
                 x="2.75"
                 y="7.5"
@@ -886,7 +905,13 @@ export function LazyIdeFrame({
             className={`${btnClass} ${agentPanelOpen && activeDockTab === "worktrees" ? activeClass : ""}`}
             onClick={() => handleRailTabClick("worktrees")}
           >
-            <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <svg
+              width={iconSize}
+              height={iconSize}
+              viewBox="0 0 20 20"
+              fill="none"
+              aria-hidden="true"
+            >
               <circle cx="6" cy="5" r="2" stroke="currentColor" strokeWidth="1.4" />
               <circle cx="6" cy="15" r="2" stroke="currentColor" strokeWidth="1.4" />
               <circle cx="14" cy="8.5" r="2" stroke="currentColor" strokeWidth="1.4" />
