@@ -153,13 +153,22 @@ describe("daemon agent.* and editorSettings.* RPCs", () => {
       expect(disk["workbench.colorTheme"]).toBe("Gaolda Light");
 
       const freshSettingsPath = path.join(tmpDir, ".theia", "fresh-settings.json");
-      syncEmbeddedWorkbenchDefaults(freshSettingsPath, "Gaolda Dark");
+      syncEmbeddedWorkbenchDefaults(freshSettingsPath, "Gaolda Dark", "win32");
       const freshDisk = JSON.parse(fs.readFileSync(freshSettingsPath, "utf8")) as Record<
         string,
         unknown
       >;
       expect(freshDisk["files.autoSave"]).toBe("off");
       expect(freshDisk["terminal.integrated.defaultProfile.windows"]).toBe("PowerShell");
+
+      const macSettingsPath = path.join(tmpDir, ".theia", "mac-settings.json");
+      syncEmbeddedWorkbenchDefaults(macSettingsPath, "Gaolda Dark", "darwin");
+      const macDisk = JSON.parse(fs.readFileSync(macSettingsPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      expect(macDisk["files.autoSave"]).toBe("off");
+      expect(macDisk["terminal.integrated.defaultProfile.windows"]).toBeUndefined();
     } finally {
       await server.stop();
     }

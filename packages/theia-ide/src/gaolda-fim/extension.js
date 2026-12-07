@@ -563,11 +563,15 @@ function activate(context) {
     if (decision.action !== "sync") {
       return;
     }
+    // Preserve unsaved user edits (`●`) instead of silently overwriting the dirty buffer.
+    if (doc.isDirty) {
+      return;
+    }
 
     syncingUris.add(uriKey);
     try {
       const isActive = vscode.window.activeTextEditor?.document.uri.toString() === uriKey;
-      if (!doc.isDirty && isActive) {
+      if (isActive) {
         await vscode.commands.executeCommand("workbench.action.files.revert");
       } else {
         const lastLine = Math.max(0, doc.lineCount - 1);
@@ -624,7 +628,7 @@ function activate(context) {
   });
   const diskPollTimer = setInterval(() => {
     void syncAllOpenDocuments();
-  }, 800);
+  }, 2500);
   diskPollTimer.unref?.();
   const diskPollDisposable = new vscode.Disposable(() => clearInterval(diskPollTimer));
 

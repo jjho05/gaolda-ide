@@ -1379,5 +1379,73 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     const scriptHtml = table.find((item) => item.kind === "html")?.html ?? "";
     expect(scriptHtml).toContain("gaolda:clipboard-write");
     expect(scriptHtml).toContain('execCommand("copy")');
+    expect(scriptHtml).not.toContain('resolveParentTargetOrigin() || "*"');
+  });
+
+  it("streams non-mutation responses live without waiting for [DONE] and keeps system messages at index 0", async () => {
+    const httpMod = await import("node:http");
+    let seenSystemIndex = -1;
+    let releaseSecondChunk: (() => void) | null = null;
+    const secondChunkGate = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve;
+    });
+
+    const mockOllama = httpMod.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        messages?: Array<{ role?: string }>;
+      };
+      seenSystemIndex = (parsed.messages ?? []).findIndex((m) => m.role === "system");
+
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        'data: {"id":"s1","choices":[{"index":0,"delta":{"role":"assistant","content":"Claro, "},"finish_reason":null}]}\n\n',
+      );
+      await secondChunkGate;
+      res.write(
+        'data: {"id":"s1","choices":[{"index":0,"delta":{"content":"funciona."},"finish_reason":"stop"}]}\n\n',
+      );
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+    await new Promise<void>((resolve) => mockOllama.listen(0, "127.0.0.1", () => resolve()));
+    const upstreamPort = (mockOllama.address() as { port: number }).port;
+    closeables.push(() => new Promise<void>((resolve) => mockOllama.close(() => resolve())));
+
+    const proxy = await startLocalToolProxy({
+      upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+    });
+    closeables.push(() => proxy.close());
+
+    const res = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "qwen2.5-coder:7b",
+        stream: true,
+        messages: [{ role: "user", content: "explica qué hace esta función" }],
+        tools: [{ type: "function", function: { name: "read", parameters: {} } }],
+      }),
+    });
+
+    const reader = res.body?.getReader();
+    expect(reader).toBeDefined();
+    if (!reader) return;
+    const decoder = new TextDecoder();
+    const firstRead = await reader.read();
+    const firstText = decoder.decode(firstRead.value);
+    expect(firstRead.done).toBe(false);
+    expect(firstText).toContain("Claro, ");
+    expect(seenSystemIndex).toBe(0);
+
+    releaseSecondChunk?.();
+    let rest = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rest += decoder.decode(value, { stream: true });
+    }
+    expect(rest).toContain("funciona.");
   });
 });

@@ -479,6 +479,28 @@ function analyzeBalancedDelimiters(text, ext) {
     }
 
     if (ch === '"' || ch === "'") {
+      // Rust lifetimes ('a, 'static, '_) are not char literals; skip unless a closing quote follows on the same line.
+      if (ch === "'" && ext === ".rs") {
+        let j = i + 1;
+        if (text[j] === "\\") {
+          j += 2;
+          while (j < text.length && text[j] !== "'" && text[j] !== "\n") {
+            j += 1;
+          }
+          if (text[j] === "'") {
+            col += j - i + 1;
+            i = j + 1;
+            continue;
+          }
+        } else if (i + 2 < text.length && text[i + 2] === "'" && text[i + 1] !== "\n") {
+          i += 3;
+          col += 3;
+          continue;
+        }
+        i += 1;
+        col += 1;
+        continue;
+      }
       const quote = ch;
       const startLine = line;
       const startCol = col;
@@ -567,7 +589,21 @@ function analyzeBalancedDelimiters(text, ext) {
   return issues;
 }
 
-function analyzePython(text, pythonExecutable) {
+const MAX_PYTHON_DIAG_BYTES = 512 * 1024;
+const activePythonChildren = new Map();
+
+function analyzePython(text, pythonExecutable, docKey = "__default__") {
+  if (text.length > MAX_PYTHON_DIAG_BYTES) {
+    return Promise.resolve([]);
+  }
+  const prev = activePythonChildren.get(docKey);
+  if (prev) {
+    try {
+      prev.kill();
+    } catch {}
+    activePythonChildren.delete(docKey);
+  }
+
   const candidates = pythonExecutable
     ? [pythonExecutable]
     : process.platform === "win32"
@@ -593,11 +629,18 @@ function analyzePython(text, pythonExecutable) {
         tryNext();
         return;
       }
+      activePythonChildren.set(docKey, child);
       const stdoutChunks = [];
       let settled = false;
+      const cleanupRef = () => {
+        if (activePythonChildren.get(docKey) === child) {
+          activePythonChildren.delete(docKey);
+        }
+      };
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
+        cleanupRef();
         try {
           child.kill();
         } catch {}
@@ -610,12 +653,14 @@ function analyzePython(text, pythonExecutable) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        cleanupRef();
         tryNext();
       });
       child.once("close", (code) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        cleanupRef();
         if (code !== 0) {
           resolve([]);
           return;
@@ -642,7 +687,7 @@ async function analyzeDocumentText(opts) {
   const ext = path.extname(filePath).toLowerCase();
 
   if (languageId === "python" || ext === ".py") {
-    return analyzePython(text, opts.pythonExecutable);
+    return analyzePython(text, opts.pythonExecutable, filePath || "__default__");
   }
   if (languageId === "json" || ext === ".json") {
     return analyzeJson(text);

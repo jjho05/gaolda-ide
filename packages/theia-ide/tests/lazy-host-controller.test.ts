@@ -969,7 +969,8 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       );
       expect(body).toContain('content: "\\ea71"');
       expect(body).toContain('content: "\\ea76"');
-      expect(body).toContain('ev.data.command !== "save"');
+      expect(body).not.toContain('ev.data.command !== "save"');
+      expect(body).toContain('d.type==="gaolda:command"&&d.command==="save"');
       expect(body).toContain('id="gaolda-antigravity-polish-layout"');
       expect(body).toContain('d.type==="gaolda:theia-command"');
       expect(body).toContain("window.__gaoldaCmdReg");
@@ -1051,6 +1052,14 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
     });
     expect(javaErrs.length).toBeGreaterThan(0);
     expect(javaErrs[0]?.severity).toBe("error");
+
+    // Rust lifetimes ('a, 'static) and char literals ('x', '\n') must not trigger unclosed string errors
+    const rustOk = await analyzeDocumentText({
+      text: "fn pick<'a>(s: &'a str, _tag: &'static str) -> &'a str {\n    let ch = '\\n';\n    let _ = ch;\n    s\n}\n",
+      filePath: "/proj/lib.rs",
+      languageId: "rust",
+    });
+    expect(rustOk).toEqual([]);
   });
 
   it("evaluates external disk changes to reload stale or dirty editor buffers cleanly", async () => {

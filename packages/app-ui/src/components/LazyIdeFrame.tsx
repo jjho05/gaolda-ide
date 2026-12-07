@@ -801,7 +801,7 @@ export function LazyIdeFrame({
             role="tab"
             aria-selected={agentPanelOpen && activeDockTab === "agents"}
             aria-label={dockMeta.agents.label}
-            title={`${dockMeta.agents.label} (⌘L)`}
+            title={`${dockMeta.agents.label} (${formatShortcut("mod+alt+l")})`}
             className={`${btnClass} ${agentPanelOpen && activeDockTab === "agents" ? activeClass : ""}`}
             onClick={() => handleRailTabClick("agents")}
           >

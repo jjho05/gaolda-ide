@@ -381,6 +381,13 @@ export function App({
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const canRelaySaveRef = useRef(false);
+  canRelaySaveRef.current =
+    (mode === "ide" || mode === "ide-only") &&
+    !settingsOpen &&
+    !commandPaletteOpen &&
+    !onboardingOpen &&
+    !cursorOverlayOpen;
 
   useEffect(() => {
     if (mode === "app") {
@@ -729,14 +736,14 @@ export function App({
           dispatchShellShortcutAction("open-folder");
           return;
         }
-        if (!event.shiftKey && key === "s") {
-          event.preventDefault();
+        if (!event.shiftKey && key === "s" && canRelaySaveRef.current) {
           const ideFrame = document.querySelector<HTMLIFrameElement>("iframe.gaolda-ide-frame");
           if (ideFrame?.contentWindow && ideFrame.src) {
+            event.preventDefault();
             try {
               const targetOrigin = new URL(ideFrame.src, window.location.href).origin;
               ideFrame.contentWindow.postMessage(
-                { type: "gaolda:command", command: "save" },
+                { type: "gaolda:theia-command", commandId: "core.save" },
                 targetOrigin,
               );
             } catch {

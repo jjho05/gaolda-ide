@@ -99,6 +99,7 @@ export function writeEditorSettingsPatch(
 export function syncEmbeddedWorkbenchDefaults(
   settingsPath: string,
   colorTheme: "Gaolda Dark" | "Gaolda Light",
+  platform: NodeJS.Platform = process.platform,
 ): void {
   const existing = readRawSettingsObject(settingsPath);
   const nextRaw: Record<string, unknown> = {
@@ -109,19 +110,23 @@ export function syncEmbeddedWorkbenchDefaults(
     "explorer.openEditors.visible": 0,
     "files.autoSave": existing["files.autoSave"] ?? "off",
     "terminal.integrated.drawBoldTextInBrightColors": true,
-    "terminal.integrated.defaultProfile.windows": "PowerShell",
-    "terminal.integrated.profiles.windows": {
-      PowerShell: {
-        path: "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-        args: ["-NoLogo"],
-        env: {
-          PYTHON_COLORS: "1",
-          FORCE_COLOR: "1",
-          CLICOLOR_FORCE: "1",
-          TERM: "xterm-256color",
-        },
-      },
-    },
+    ...(platform === "win32"
+      ? {
+          "terminal.integrated.defaultProfile.windows": "PowerShell",
+          "terminal.integrated.profiles.windows": {
+            PowerShell: {
+              path: "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+              args: ["-NoLogo"],
+              env: {
+                PYTHON_COLORS: "1",
+                FORCE_COLOR: "1",
+                CLICOLOR_FORCE: "1",
+                TERM: "xterm-256color",
+              },
+            },
+          },
+        }
+      : {}),
   };
   const dir = path.dirname(settingsPath);
   fs.mkdirSync(dir, { recursive: true });

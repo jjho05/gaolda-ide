@@ -4055,7 +4055,7 @@ describe("Desktop Auto-Updater & Settings UI", () => {
     });
     fireEvent.keyDown(window, { key: "s", ctrlKey: true });
     expect(postMsgSpy).toHaveBeenCalledWith(
-      { type: "gaolda:command", command: "save" },
+      { type: "gaolda:theia-command", commandId: "core.save" },
       "http://127.0.0.1:49200",
     );
   });

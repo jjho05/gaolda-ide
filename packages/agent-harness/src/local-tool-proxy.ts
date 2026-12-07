@@ -32,6 +32,17 @@ const MUTATION_TOOL_NAMES = new Set([
 ]);
 
 const EDIT_RETRY_MARKER = "[GAOLDA_EDIT_RETRY]";
+const MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024;
+
+function prependOrMergeSystemMessage(messages: unknown[], content: string): unknown[] {
+  const first = messages[0];
+  if (first && typeof first === "object" && (first as { role?: unknown }).role === "system") {
+    const existing = extractMessageText((first as { content?: unknown }).content);
+    const merged = existing.length > 0 ? `${existing}\n\n${content}` : content;
+    return [{ ...(first as Record<string, unknown>), content: merged }, ...messages.slice(1)];
+  }
+  return [{ role: "system", content }, ...messages];
+}
 
 const MUTATION_INTENT_REGEX =
   /\b(corrig[ea]\w*|arregl[ae]\w*|edit[ae]\w*|modific[ae]\w*|cambi[ae]\w*|actualiz[ae]\w*|guard[ae]\w*|gu[aá]rdalo|salva\w*|aplica\w*|apl[ií]calo|crea\w*|escrib[ea]\w*|reemplaz[ae]\w*|agrega\w*|quita\w*|elimina\w*|fix\w*|edit\w*|modif\w*|chang\w*|updat\w*|save\w*|apply\w*|creat\w*|writ\w*|replac\w*|refactor\w*|implement\w*|add|remove|delete)\b/i;
@@ -546,8 +557,14 @@ function couldStillBeToolCallText(text: string): boolean {
 
 async function readIncomingBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+    total += buf.byteLength;
+    if (total > MAX_PROXY_BODY_BYTES) {
+      throw new Error("PAYLOAD_TOO_LARGE");
+    }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks);
 }
@@ -926,15 +943,12 @@ export async function startLocalToolProxy(opts: {
             Reflect.deleteProperty(parsed, "tools");
             Reflect.deleteProperty(parsed, "tool_choice");
             if (Array.isArray(parsed.messages)) {
-              parsed.messages = [
-                ...parsed.messages,
-                {
-                  role: "system",
-                  content: greetingOnly
-                    ? "The user sent a simple greeting. Reply warmly and briefly in the user's language (Spanish if the user wrote in Spanish) and ask how you can help. Do not run commands or mention tools."
-                    : "Reply directly to the user's message in the user's language (Spanish if the user wrote in Spanish). Do not mention tools or skills or apologize for not having them.",
-                },
-              ];
+              parsed.messages = prependOrMergeSystemMessage(
+                parsed.messages,
+                greetingOnly
+                  ? "The user sent a simple greeting. Reply warmly and briefly in the user's language (Spanish if the user wrote in Spanish) and ask how you can help. Do not run commands or mention tools."
+                  : "Reply directly to the user's message in the user's language (Spanish if the user wrote in Spanish). Do not mention tools or skills or apologize for not having them.",
+              );
             }
             allowedToolNames = new Set<string>();
           } else if (Array.isArray(parsed.tools)) {
@@ -942,14 +956,10 @@ export async function startLocalToolProxy(opts: {
             parsed.tools = filteredTools;
             allowedToolNames = extractAllowedToolNames(filteredTools);
             if (allowedToolNames.size > 0 && Array.isArray(parsed.messages)) {
-              parsed.messages = [
-                ...parsed.messages,
-                {
-                  role: "system",
-                  content:
-                    "When the user asks to fix, edit, update, save, or create a file, you MUST apply the change directly on disk via `edit` or `write` tool_calls—NEVER ask for confirmation (such as '¿Te gustaría que lo guarde?'), NEVER tell the user to edit it, and NEVER claim a file was updated before calling `edit`/`write` and observing its tool result. Always call `read` first to inspect exact file contents before calling `edit` or `write`—never guess `old_string`. Call tools directly via tool_calls and omit any leading '@' from `file_path`.",
-                },
-              ];
+              parsed.messages = prependOrMergeSystemMessage(
+                parsed.messages,
+                "When the user asks to fix, edit, update, save, or create a file, you MUST apply the change directly on disk via `edit` or `write` tool_calls—NEVER ask for confirmation (such as '¿Te gustaría que lo guarde?'), NEVER tell the user to edit it, and NEVER claim a file was updated before calling `edit`/`write` and observing its tool result. Always call `read` first to inspect exact file contents before calling `edit` or `write`—never guess `old_string`. Call tools directly via tool_calls and omit any leading '@' from `file_path`.",
+              );
             }
           }
           isStreaming = parsed.stream === true;
@@ -1090,6 +1100,13 @@ export async function startLocalToolProxy(opts: {
           connection: "keep-alive",
         });
 
+        const shouldBufferForMutation =
+          parsedRequest !== null &&
+          needsFileMutationToolRetry({
+            messages: parsedRequest.messages,
+            assistantText: "",
+            allowedToolNames,
+          });
         let passthrough = false;
         let sawNativeToolCalls = false;
         let bufferedContent = "";
@@ -1268,7 +1285,7 @@ export async function startLocalToolProxy(opts: {
             if (typeof choice?.delta?.content === "string" && choice.delta.content.length > 0) {
               bufferedContent += choice.delta.content;
               bufferedEvents.push({ rawLine: trimmedFrame, parsed: parsedEvent });
-              if (allowedToolNames.size === 0 && !couldStillBeToolCallText(bufferedContent)) {
+              if (!shouldBufferForMutation && !couldStillBeToolCallText(bufferedContent)) {
                 flushBufferedAsText();
               }
               continue;
@@ -1301,10 +1318,11 @@ export async function startLocalToolProxy(opts: {
       res.end(outBuf);
     } catch (err) {
       if (!res.headersSent) {
-        writeJsonResponse(res, 502, {
+        const isTooLarge = err instanceof Error && err.message === "PAYLOAD_TOO_LARGE";
+        writeJsonResponse(res, isTooLarge ? 413 : 502, {
           error: {
             message: err instanceof Error ? err.message : "Local tool proxy upstream error",
-            type: "proxy_error",
+            type: isTooLarge ? "payload_too_large" : "proxy_error",
           },
         });
       } else {

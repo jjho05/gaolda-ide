@@ -589,8 +589,10 @@ function buildEmbedBootstrapScript(themeId: string, workspacePath: string): stri
         var str = value == null ? "" : String(value);
         var syncOk = legacyExecCopy(str);
         try {
-          var clipOrigin = resolveParentTargetOrigin() || "*";
-          window.parent.postMessage({ type: "gaolda:clipboard-write", text: str }, clipOrigin);
+          var clipOrigin = resolveParentTargetOrigin();
+          if (clipOrigin) {
+            window.parent.postMessage({ type: "gaolda:clipboard-write", text: str }, clipOrigin);
+          }
         } catch (_) {}
         if (!origWriteText) {
           return Promise.resolve();
