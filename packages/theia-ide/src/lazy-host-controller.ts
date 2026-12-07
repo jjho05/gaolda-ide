@@ -599,7 +599,14 @@ function createDefaultSpawnHost(
     }
 
     try {
-      bridge = await startLoopbackAuthBridge({ targetPort: backendPort });
+      bridge = await startLoopbackAuthBridge({
+        targetPort: backendPort,
+        resourceRoots: [
+          path.join(defaultTheiaConfigDir, "deployedPlugins"),
+          pluginsDir,
+          ...effectiveExtraPluginDirs,
+        ],
+      });
     } catch (err) {
       probeAbort.abort();
       await kill("SIGKILL");

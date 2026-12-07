@@ -916,6 +916,139 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
     }
   });
 
+  it("relays only authenticated loopback targets and neutralizes frame-blocking headers", async () => {
+    const httpMod = await import("node:http");
+    const { startLoopbackAuthBridge } = await import("../src/loopback-auth-bridge.js");
+
+    const fakeTheia = httpMod.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><html><head><title>Theia</title></head><body></body></html>");
+    });
+    await new Promise<void>((resolve) => fakeTheia.listen(0, "127.0.0.1", () => resolve()));
+    const theiaAddress = fakeTheia.address();
+    const targetPort = typeof theiaAddress === "object" && theiaAddress ? theiaAddress.port : 0;
+
+    const localTarget = httpMod.createServer((req, res) => {
+      const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      if (pathname === "/with-fa") {
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self'",
+          "X-Frame-Options": "DENY",
+        });
+        res.end("<html><body>relayed</body></html>");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<html><body>relayed</body></html>");
+    });
+    await new Promise<void>((resolve) => localTarget.listen(0, "127.0.0.1", () => resolve()));
+    const localAddress = localTarget.address();
+    const localPort = typeof localAddress === "object" && localAddress ? localAddress.port : 0;
+
+    const bridge = await startLoopbackAuthBridge({ targetPort });
+    try {
+      const origin = `http://127.0.0.1:${bridge.port}`;
+      const relayPath = `${origin}/__gaolda_local_relay?gaolda_embed=${bridge.embedSecret}`;
+      const postRelay = (body: unknown) =>
+        fetch(relayPath, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+
+      // Unauthenticated and non-loopback/SSRF targets are rejected before any relay socket opens.
+      expect(
+        (
+          await fetch(`${origin}/__gaolda_local_relay`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ targetUrl: `http://127.0.0.1:${localPort}` }),
+          })
+        ).status,
+      ).toBe(403);
+      expect((await postRelay({ targetUrl: "https://example.com" })).status).toBe(400);
+      expect((await postRelay({ targetUrl: `http://127.0.0.1:${targetPort}` })).status).toBe(400);
+      expect((await postRelay({ targetUrl: "http://169.254.169.254:8080" })).status).toBe(400);
+      expect((await postRelay({ targetUrl: "http://127.0.0.1:22" })).status).toBe(400);
+
+      const relayRes = await postRelay({ targetUrl: `http://127.0.0.1:${localPort}` });
+      expect(relayRes.status).toBe(200);
+      const relayJson = (await relayRes.json()) as { relayOrigin?: string };
+      expect(relayJson.relayOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+      // Existing frame-ancestors is extended (not duplicated) and X-Frame-Options is stripped.
+      const framed = await fetch(`${relayJson.relayOrigin}/with-fa`);
+      expect(framed.status).toBe(200);
+      expect(framed.headers.get("x-frame-options")).toBeNull();
+      const framedCsp = framed.headers.get("content-security-policy") ?? "";
+      expect(framedCsp).toContain("frame-ancestors 'self' tauri://localhost");
+      expect(framedCsp).toContain("http://tauri.localhost");
+      expect(framedCsp.match(/frame-ancestors/gi)?.length).toBe(1);
+
+      // HTML without any CSP gets the Gaolda frame-ancestors baseline.
+      const plain = await fetch(`${relayJson.relayOrigin}/plain`);
+      expect(plain.status).toBe(200);
+      expect(plain.headers.get("content-security-policy")).toContain(
+        "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* tauri://localhost",
+      );
+    } finally {
+      await bridge.close();
+      await new Promise<void>((resolve) => fakeTheia.close(() => resolve()));
+      await new Promise<void>((resolve) => localTarget.close(() => resolve()));
+    }
+  });
+
+  it("serves allow-listed webview assets when the service worker is unavailable", async () => {
+    const httpMod = await import("node:http");
+    const { startLoopbackAuthBridge } = await import("../src/loopback-auth-bridge.js");
+
+    const pluginRoot = makeTempDir("gaolda-resource-root-");
+    const assetsDir = path.join(pluginRoot, "plugin", "webview", "assets");
+    fs.mkdirSync(assetsDir, { recursive: true });
+    const assetPath = path.join(assetsDir, "app.js");
+    fs.writeFileSync(assetPath, "export const answer = 42;\n");
+
+    const fakeTheia = httpMod.createServer((req, res) => {
+      const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      if (pathname.startsWith("/webview/theia-resource/")) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("not found");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("theia");
+    });
+    await new Promise<void>((resolve) => fakeTheia.listen(0, "127.0.0.1", () => resolve()));
+    const address = fakeTheia.address();
+    const targetPort = typeof address === "object" && address ? address.port : 0;
+
+    const bridge = await startLoopbackAuthBridge({ targetPort, resourceRoots: [pluginRoot] });
+    try {
+      // The service worker is what normally serves these; the bridge must answer without an
+      // embed secret so module scripts and their relative chunks can load inside WKWebView.
+      const url = `http://127.0.0.1:${bridge.port}/webview/theia-resource/file${assetPath}`;
+      const res = await fetch(url);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/javascript");
+      expect(await res.text()).toContain("answer = 42");
+
+      const head = await fetch(url, { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(head.headers.get("content-length")).toBe(String(fs.statSync(assetPath).size));
+
+      // Only files under the configured roots are served; everything else falls through to Theia
+      // (and is rejected by the embed-secret check when it is not a static asset).
+      const outside = await fetch(
+        `http://127.0.0.1:${bridge.port}/webview/theia-resource/file//etc/hosts`,
+      );
+      expect(outside.status).toBe(403);
+    } finally {
+      await bridge.close();
+      await new Promise<void>((resolve) => fakeTheia.close(() => resolve()));
+    }
+  });
+
   it("contributes Run Active File and Open Terminal actions in gaolda-fim", async () => {
     const { resolveRunCommand } = await import("../src/gaolda-fim/extension.js");
     expect(resolveRunCommand("C:\\proj\\hola.py", "win32")).toBe('python "C:\\proj\\hola.py"');
@@ -962,6 +1095,8 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       expect(response.headers.get("transfer-encoding")).toBeNull();
       const body = await response.text();
       expect(body).toContain('id="gaolda-antigravity-polish"');
+      expect(body).toContain(".theia-FileTree .theia-TreeNode {");
+      expect(body).not.toMatch(/(^|[\n;}])\.theia-TreeNode\s*\{/);
       expect(body).toContain("#theia-right-content-panel.theia-mod-collapsed");
       expect(body).toContain("max-width: 0.001px !important;");
       expect(body).toContain(
