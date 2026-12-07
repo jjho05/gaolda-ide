@@ -318,7 +318,10 @@ export function isTauriRuntime(): boolean {
     return false;
   }
   const win = window as unknown as Record<string, unknown>;
-  return "__TAURI_INTERNALS__" in win || "__TAURI__" in win;
+  return (
+    (typeof win.__TAURI_INTERNALS__ === "object" && win.__TAURI_INTERNALS__ !== null) ||
+    (typeof win.__TAURI__ === "object" && win.__TAURI__ !== null)
+  );
 }
 
 async function defaultTauriInvoke<T = unknown>(

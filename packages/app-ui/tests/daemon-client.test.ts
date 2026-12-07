@@ -4,6 +4,7 @@ import {
   DaemonRpcClientError,
   createDaemonClient,
   createModelHubRpc,
+  isTauriRuntime,
   pickNativeFile,
 } from "../src/services/daemonClient.js";
 
@@ -753,5 +754,36 @@ describe("daemonClient", () => {
     expect(results).toHaveLength(5);
     // 1 initial invoke + ONLY 1 coalesced refresh invoke (not 5!)
     expect(invokeImpl2).toHaveBeenCalledTimes(2);
+  });
+
+  it("isTauriRuntime returns false when __TAURI_INTERNALS__ or __TAURI__ is undefined/null", () => {
+    const win = window as unknown as Record<string, unknown>;
+    const prevInternals = win.__TAURI_INTERNALS__;
+    const prevTauri = win.__TAURI__;
+    try {
+      Reflect.deleteProperty(win, "__TAURI_INTERNALS__");
+      Reflect.deleteProperty(win, "__TAURI__");
+      expect(isTauriRuntime()).toBe(false);
+
+      win.__TAURI_INTERNALS__ = undefined;
+      expect(isTauriRuntime()).toBe(false);
+
+      win.__TAURI_INTERNALS__ = null;
+      expect(isTauriRuntime()).toBe(false);
+
+      win.__TAURI_INTERNALS__ = { invoke: () => Promise.resolve(null) };
+      expect(isTauriRuntime()).toBe(true);
+    } finally {
+      if (prevInternals === undefined) {
+        Reflect.deleteProperty(win, "__TAURI_INTERNALS__");
+      } else {
+        win.__TAURI_INTERNALS__ = prevInternals;
+      }
+      if (prevTauri === undefined) {
+        Reflect.deleteProperty(win, "__TAURI__");
+      } else {
+        win.__TAURI__ = prevTauri;
+      }
+    }
   });
 });

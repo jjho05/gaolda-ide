@@ -2210,7 +2210,11 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       unmount();
     } finally {
       vi.unstubAllGlobals();
-      win.__TAURI_INTERNALS__ = previousTauri;
+      if (previousTauri === undefined) {
+        Reflect.deleteProperty(win, "__TAURI_INTERNALS__");
+      } else {
+        win.__TAURI_INTERNALS__ = previousTauri;
+      }
     }
   });
 
@@ -2276,7 +2280,11 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       unmount();
     } finally {
       vi.unstubAllGlobals();
-      win.__TAURI_INTERNALS__ = previousTauri;
+      if (previousTauri === undefined) {
+        Reflect.deleteProperty(win, "__TAURI_INTERNALS__");
+      } else {
+        win.__TAURI_INTERNALS__ = previousTauri;
+      }
     }
   });
 
