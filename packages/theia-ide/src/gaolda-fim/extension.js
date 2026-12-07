@@ -131,12 +131,71 @@ function requestFimCompletion(conn, params, signal) {
   });
 }
 
+function quoteShellArg(arg, platform = process.platform) {
+  if (platform === "win32") {
+    return `"${String(arg).replaceAll('"', '""')}"`;
+  }
+  return `'${String(arg).replaceAll("'", "'\\''")}'`;
+}
+
+function buildRunCommandForFile(filePath, platform = process.platform) {
+  const ext = path.extname(filePath).toLowerCase();
+  const qFile = quoteShellArg(filePath, platform);
+  const isWin = platform === "win32";
+  const outBin = quoteShellArg(
+    path.join(os.tmpdir(), `gaolda-run-${path.basename(filePath, ext)}${isWin ? ".exe" : ""}`),
+    platform,
+  );
+
+  switch (ext) {
+    case ".js":
+    case ".mjs":
+    case ".cjs":
+      return `node ${qFile}`;
+    case ".ts":
+    case ".mts":
+    case ".cts":
+    case ".tsx":
+      return `node --experimental-strip-types ${qFile}`;
+    case ".py":
+      return `${isWin ? "python" : "python3"} ${qFile}`;
+    case ".sh":
+    case ".bash":
+      return `bash ${qFile}`;
+    case ".zsh":
+      return `zsh ${qFile}`;
+    case ".ps1":
+      return isWin ? `powershell -ExecutionPolicy Bypass -File ${qFile}` : `pwsh -File ${qFile}`;
+    case ".rb":
+      return `ruby ${qFile}`;
+    case ".go":
+      return `go run ${qFile}`;
+    case ".php":
+      return `php ${qFile}`;
+    case ".rs":
+      return isWin
+        ? `rustc ${qFile} -o ${outBin} && ${outBin}`
+        : `rustc ${qFile} -o ${outBin} && ${outBin}`;
+    case ".c":
+      return `cc ${qFile} -o ${outBin} && ${outBin}`;
+    case ".cpp":
+    case ".cc":
+    case ".cxx":
+      return `c++ -std=c++17 ${qFile} -o ${outBin} && ${outBin}`;
+    case ".java":
+      return `java ${qFile}`;
+    default:
+      return null;
+  }
+}
+
 function activate(context) {
   // Dynamically require vscode inside activate so unit tests can import helper functions outside Theia
   const vscode = require("vscode");
   let enabled = true;
   let pendingTimer = null;
   let activeAbort = null;
+  let runnerTerminal = null;
 
   const toggleCmd = vscode.commands.registerCommand("gaolda.fim.toggle", () => {
     enabled = !enabled;
@@ -145,6 +204,70 @@ function activate(context) {
       2500,
     );
   });
+
+  const runFileCmd = vscode.commands.registerCommand("gaolda.runActiveFile", async (uriArg) => {
+    const editor = vscode.window.activeTextEditor;
+    const targetUri = uriArg?.fsPath ? uriArg : editor?.document?.uri;
+    if (!targetUri || targetUri.scheme !== "file") {
+      vscode.window.showWarningMessage("Gaolda Run: Open or save a file on disk before running.");
+      return;
+    }
+    if (
+      editor &&
+      editor.document.uri.toString() === targetUri.toString() &&
+      editor.document.isDirty
+    ) {
+      await editor.document.save();
+    }
+    const filePath = targetUri.fsPath;
+    const command = buildRunCommandForFile(filePath);
+    if (!command) {
+      vscode.window.showWarningMessage(
+        `Gaolda Run: No built-in runner for "${path.extname(filePath) || path.basename(filePath)}". Run it from the integrated terminal.`,
+      );
+      return;
+    }
+
+    const cwd = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || path.dirname(filePath);
+
+    // Reuse our dedicated Gaolda Run terminal if still alive
+    const existing =
+      runnerTerminal && vscode.window.terminals.includes(runnerTerminal)
+        ? runnerTerminal
+        : vscode.window.terminals.find((term) => term.name === "Gaolda Run") || null;
+
+    const terminal =
+      existing ||
+      vscode.window.createTerminal({
+        name: "Gaolda Run",
+        cwd,
+      });
+    runnerTerminal = terminal;
+    terminal.show(false);
+    if (!existing) {
+      // Wait for freshly spawned shell PTY to finish initializing before sending the first command
+      await Promise.race([
+        Promise.resolve(terminal.processId).catch(() => undefined),
+        new Promise((r) => setTimeout(r, 900)),
+      ]);
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    terminal.sendText(command, true);
+  });
+
+  const terminalCloseSub = vscode.window.onDidCloseTerminal((closed) => {
+    if (closed === runnerTerminal) {
+      runnerTerminal = null;
+    }
+  });
+
+  // Auto-open Explorer sidebar when a workspace folder is open so Theia never greets
+  // users with an empty black canvas and collapsed file tree.
+  if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
+    setTimeout(() => {
+      Promise.resolve(vscode.commands.executeCommand("workbench.view.explorer")).catch(() => {});
+    }, 600);
+  }
 
   const provider = {
     provideInlineCompletionItems(document, position, _ctx, token) {
@@ -277,7 +400,14 @@ function activate(context) {
     syncEditorContext(vscode.window.activeTextEditor);
   }
 
-  context.subscriptions.push(toggleCmd, reg, activeEditorSub, selectionSub);
+  context.subscriptions.push(
+    toggleCmd,
+    runFileCmd,
+    terminalCloseSub,
+    reg,
+    activeEditorSub,
+    selectionSub,
+  );
 }
 
 function deactivate() {}
@@ -287,4 +417,5 @@ module.exports = {
   deactivate,
   readDaemonConnection,
   requestFimCompletion,
+  buildRunCommandForFile,
 };

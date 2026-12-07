@@ -14,7 +14,30 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
-import { type DaemonClient, callTypedRpc } from "../services/daemonClient.js";
+import { type DaemonClient, callTypedRpc, isTauriRuntime } from "../services/daemonClient.js";
+
+const NATIVE_PTY_PREFIX = "tauri-pty-";
+
+function isWindowsDesktopTauri(): boolean {
+  if (!isTauriRuntime() || typeof navigator === "undefined") {
+    return false;
+  }
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const raw = nav.userAgentData?.platform || nav.platform || nav.userAgent || "";
+  return /\b(?:windows|win32|win64)\b/i.test(raw);
+}
+
+function isNativePtySession(sessionId: string): boolean {
+  return sessionId.startsWith(NATIVE_PTY_PREFIX);
+}
+
+async function invokeTauriPty<T = unknown>(
+  command: "pty_spawn" | "pty_write" | "pty_resize" | "pty_buffer" | "pty_kill",
+  args: Record<string, unknown>,
+): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(command, args);
+}
 
 export type DeckLayout = "1x1" | "2x1" | "2x2";
 
@@ -71,11 +94,21 @@ function XtermViewport({ sessionId, initialLog, theme, client }: XtermViewportPr
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const initialLogRef = useRef<string>(initialLog);
+  const hydratedRef = useRef<boolean>(false);
+  const themeRef = useRef<ThemeId>(theme);
   const [fallbackText, setFallbackText] = useState(initialLog);
   const [xtermMounted, setXtermMounted] = useState(false);
 
+  themeRef.current = theme;
+
   useEffect(() => {
+    initialLogRef.current = initialLog;
     setFallbackText(initialLog);
+    if (termRef.current && initialLog && !hydratedRef.current) {
+      hydratedRef.current = true;
+      termRef.current.write(initialLog);
+    }
   }, [initialLog]);
 
   useEffect(() => {
@@ -85,7 +118,9 @@ function XtermViewport({ sessionId, initialLog, theme, client }: XtermViewportPr
     let term: Terminal | null = null;
     let fitAddon: FitAddon | null = null;
     let resizeObserver: ResizeObserver | null = null;
+    let fitRaf: number | null = null;
     let disposed = false;
+    hydratedRef.current = false;
 
     try {
       term = new Terminal({
@@ -95,23 +130,43 @@ function XtermViewport({ sessionId, initialLog, theme, client }: XtermViewportPr
         lineHeight: 1.35,
         scrollback: 5000,
         convertEol: false,
-        theme: buildXtermTheme(theme),
+        theme: buildXtermTheme(themeRef.current),
       });
       fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
       term.loadAddon(new WebLinksAddon());
       term.open(container);
       fitAddon.fit();
-      if (initialLog) {
-        term.write(initialLog);
+      if (typeof requestAnimationFrame === "function") {
+        fitRaf = requestAnimationFrame(() => {
+          if (!disposed && fitRef.current) {
+            try {
+              fitRef.current.fit();
+            } catch {
+              // ignore transient layout collapse
+            }
+          }
+        });
+      }
+      if (initialLogRef.current) {
+        hydratedRef.current = true;
+        term.write(initialLogRef.current);
       }
 
       term.onData((data) => {
-        void client.call("clis.sendInput", { sessionId, data }).catch(() => undefined);
+        if (isNativePtySession(sessionId)) {
+          void invokeTauriPty("pty_write", { sessionId, data }).catch(() => undefined);
+        } else {
+          void client.call("clis.sendInput", { sessionId, data }).catch(() => undefined);
+        }
       });
 
       term.onResize(({ cols, rows }) => {
-        void client.call("clis.resize", { sessionId, cols, rows }).catch(() => undefined);
+        if (isNativePtySession(sessionId)) {
+          void invokeTauriPty("pty_resize", { sessionId, cols, rows }).catch(() => undefined);
+        } else {
+          void client.call("clis.resize", { sessionId, cols, rows }).catch(() => undefined);
+        }
       });
 
       termRef.current = term;
@@ -143,21 +198,61 @@ function XtermViewport({ sessionId, initialLog, theme, client }: XtermViewportPr
         return;
       }
       if (termRef.current) {
+        hydratedRef.current = true;
         termRef.current.write(payload.chunk);
       } else {
         setFallbackText((prev) => (prev + payload.chunk).slice(-65_536));
       }
     });
 
+    let unlistenNativePty: (() => void) | null = null;
+    if (isNativePtySession(sessionId) && isTauriRuntime()) {
+      void import("@tauri-apps/api/event")
+        .then(({ listen }) =>
+          listen<{ sessionId?: string; chunk?: string }>("pty:data", (ev) => {
+            const payload = ev.payload;
+            if (!payload || payload.sessionId !== sessionId || typeof payload.chunk !== "string") {
+              return;
+            }
+            if (termRef.current) {
+              hydratedRef.current = true;
+              termRef.current.write(payload.chunk);
+            } else {
+              setFallbackText((prev) => (prev + payload.chunk).slice(-65_536));
+            }
+          }),
+        )
+        .then((fn) => {
+          if (disposed) {
+            void Promise.resolve()
+              .then(() => fn())
+              .catch(() => undefined);
+          } else {
+            unlistenNativePty = fn;
+          }
+        })
+        .catch(() => undefined);
+    }
+
     return () => {
       disposed = true;
+      if (fitRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(fitRaf);
+      }
       unsub();
+      if (unlistenNativePty) {
+        const stop = unlistenNativePty;
+        unlistenNativePty = null;
+        void Promise.resolve()
+          .then(() => stop())
+          .catch(() => undefined);
+      }
       resizeObserver?.disconnect();
       term?.dispose();
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [client, initialLog, sessionId, theme]);
+  }, [client, sessionId]);
 
   useEffect(() => {
     if (termRef.current) {
@@ -186,6 +281,7 @@ export function MultiTerminalDeck({
 
   const [clis, setClis] = useState<CliAvailability[]>([]);
   const [sessions, setSessions] = useState<CliSession[]>([]);
+  const [nativeSessions, setNativeSessions] = useState<CliSession[]>([]);
   const [worktrees, setWorktrees] = useState<WorktreeEntry[]>([]);
   const [openPaneIds, setOpenPaneIds] = useState<string[]>([]);
   const [logsById, setLogsById] = useState<Record<string, string>>({});
@@ -281,6 +377,7 @@ export function MultiTerminalDeck({
     setErrorMessage(null);
     try {
       let worktreeId: string | null = null;
+      let worktreePath: string | null = null;
       if (isolateWorktree) {
         const shortSlug = `${cliId}-${Date.now().toString(36).slice(-4)}`.replace(
           /[^a-zA-Z0-9._-]/g,
@@ -291,6 +388,53 @@ export function MultiTerminalDeck({
           taskId: shortSlug,
         });
         worktreeId = createdWt.id;
+        worktreePath = createdWt.path;
+      }
+
+      if (isWindowsDesktopTauri() && !resumeToken) {
+        const matchedCli = clis.find((c) => c.id === cliId);
+        const command = matchedCli?.resolvedPath || matchedCli?.command || "powershell.exe";
+        const nativeId = `${NATIVE_PTY_PREFIX}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const cwd = worktreePath ?? activeProject?.path ?? undefined;
+        await invokeTauriPty("pty_spawn", {
+          request: {
+            sessionId: nativeId,
+            command,
+            args: [],
+            cwd,
+            env: offlineMode ? { GAOLDA_OFFLINE_MODE: "1" } : {},
+            cols: 120,
+            rows: 32,
+          },
+        });
+        const now = new Date().toISOString();
+        const localSession: CliSession = {
+          id: nativeId,
+          projectId,
+          worktreeId,
+          cliId,
+          kind: matchedCli?.kind ?? "shell",
+          mode: "pty",
+          status: "running",
+          resumeToken: null,
+          cwd: cwd ?? activeProject?.path ?? ".",
+          pid: null,
+          exitCode: null,
+          startedAt: now,
+          endedAt: null,
+        };
+        setNativeSessions((prev) => [...prev, localSession]);
+        setOpenPaneIds((prev) => {
+          const next = prev.includes(nativeId) ? prev : [...prev, nativeId];
+          if (next.length === 2 && layout === "1x1") {
+            setLayout("2x1");
+          } else if (next.length >= 3 && layout !== "2x2") {
+            setLayout("2x2");
+          }
+          return next.slice(-4);
+        });
+        await refreshDeck();
+        return;
       }
 
       const session = await callTypedRpc(client, "clis.start", {
@@ -323,7 +467,11 @@ export function MultiTerminalDeck({
     const text = quickInputById[sessionId] ?? "";
     if (!text) return;
     try {
-      await client.call("clis.sendInput", { sessionId, data: `${text}\n` });
+      if (isNativePtySession(sessionId)) {
+        await invokeTauriPty("pty_write", { sessionId, data: `${text}\r\n` });
+      } else {
+        await client.call("clis.sendInput", { sessionId, data: `${text}\n` });
+      }
       setQuickInputById((prev) => ({ ...prev, [sessionId]: "" }));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -332,8 +480,15 @@ export function MultiTerminalDeck({
 
   async function handleStopSession(sessionId: string): Promise<void> {
     try {
-      await client.call("clis.stop", { sessionId });
-      await refreshDeck();
+      if (isNativePtySession(sessionId)) {
+        await invokeTauriPty("pty_kill", { sessionId });
+        setNativeSessions((prev) =>
+          prev.map((s) => (s.id === sessionId ? { ...s, status: "interrupted" } : s)),
+        );
+      } else {
+        await client.call("clis.stop", { sessionId });
+        await refreshDeck();
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     }
@@ -394,16 +549,21 @@ export function MultiTerminalDeck({
     }
   }
 
+  const allSessions = useMemo(() => {
+    const merged = [...nativeSessions.filter((s) => s.projectId === projectId), ...sessions];
+    return merged;
+  }, [nativeSessions, projectId, sessions]);
+
   const maxVisiblePanes = layout === "1x1" ? 1 : layout === "2x1" ? 2 : 4;
   const visibleSessions = useMemo(() => {
-    const byId = new Map(sessions.map((s) => [s.id, s]));
+    const byId = new Map(allSessions.map((s) => [s.id, s]));
     const resolved: CliSession[] = [];
     for (const id of openPaneIds) {
       const s = byId.get(id);
       if (s) resolved.push(s);
     }
     return resolved.slice(-maxVisiblePanes);
-  }, [maxVisiblePanes, openPaneIds, sessions]);
+  }, [allSessions, maxVisiblePanes, openPaneIds]);
 
   if (!activeProject) {
     return (

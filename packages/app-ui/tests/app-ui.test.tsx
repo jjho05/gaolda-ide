@@ -67,9 +67,9 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
     expect(screen.getByText(/EXPLORADOR/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^\+ Abrir carpeta$/i })).toBeInTheDocument();
     expect(screen.getByText("Gaolda IDE")).toBeInTheDocument();
-    expect(screen.getByText("⌘⌥3")).toBeInTheDocument();
-    expect(screen.getByText("⌘,")).toBeInTheDocument();
-    expect(screen.getByText("⌘O")).toBeInTheDocument();
+    expect(screen.getByText(/^(⌘⌥3|Ctrl\+Alt\+3)$/)).toBeInTheDocument();
+    expect(screen.getByText(/^(⌘,|Ctrl\+,)$/)).toBeInTheDocument();
+    expect(screen.getByText(/^(⌘O|Ctrl\+O)$/)).toBeInTheDocument();
     expect(screen.getByText(/IDE: Hibernado/i)).toBeInTheDocument();
     expect(call).not.toHaveBeenCalledWith("ide.ensure", expect.anything());
 
@@ -396,7 +396,7 @@ describe("Gaolda P2 Workbench & Dual-Mode Shell", () => {
       expect(screen.getByRole("heading", { name: /^General$/i })).toBeInTheDocument(),
     );
     const settingsRegion = screen.getByRole("region", { name: /Ajustes unificados/i });
-    expect(within(settingsRegion).getByText(/⌘,/)).toBeInTheDocument();
+    expect(within(settingsRegion).getByText(/(⌘,|Ctrl\+,)/)).toBeInTheDocument();
     expect(within(settingsRegion).getByText(/⌘K ⌘S/)).toBeInTheDocument();
 
     // Live switch ES -> EN

@@ -10,6 +10,7 @@ import type {
 import { useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n/messages.js";
 import { type DaemonClient, callTypedRpc } from "../services/daemonClient.js";
+import { localizeShortcutText } from "../utils/shortcuts.js";
 
 export type CursorOverlayTab = "inline" | "composer";
 
@@ -80,14 +81,19 @@ export function CursorOverlay({
     let alive = true;
 
     const hydrateOverlayMeta = async () => {
-      const [filesRes, localRes, routerRes, editorCtxRes] = await Promise.allSettled([
-        activeProject
-          ? callTypedRpc(client, "projects.listFiles", { projectId: activeProject.id, limit: 250 })
-          : Promise.resolve(null),
-        callTypedRpc(client, "models.activeStatus", {}),
-        callTypedRpc(client, "router.getConfig", {}),
-        callTypedRpc(client, "cursor.getEditorContext", {}),
-      ]);
+      const [filesRes, localRes, routerRes, editorCtxRes, extProvidersRes] =
+        await Promise.allSettled([
+          activeProject
+            ? callTypedRpc(client, "projects.listFiles", {
+                projectId: activeProject.id,
+                limit: 250,
+              })
+            : Promise.resolve(null),
+          callTypedRpc(client, "models.activeStatus", {}),
+          callTypedRpc(client, "router.getConfig", {}),
+          callTypedRpc(client, "cursor.getEditorContext", {}),
+          callTypedRpc(client, "providers.discover", { timeoutMs: 1200 }),
+        ]);
 
       if (!alive) return;
 
@@ -132,6 +138,23 @@ export function CursorOverlay({
         const chosen = route?.agentModel || route?.chatModel || null;
         if (chosen) {
           modelText = chosen;
+        }
+      }
+      if (
+        !modelText &&
+        extProvidersRes.status === "fulfilled" &&
+        Array.isArray(extProvidersRes.value)
+      ) {
+        const reachable = extProvidersRes.value.find(
+          (p) =>
+            p &&
+            typeof p === "object" &&
+            p.reachable &&
+            Array.isArray(p.models) &&
+            p.models.length > 0,
+        );
+        if (reachable?.models[0]) {
+          modelText = `${reachable.kind === "ollama" ? "Ollama" : "LM Studio"} · ${reachable.models[0]}`;
         }
       }
       setActiveModelLabel(modelText);
@@ -282,7 +305,7 @@ export function CursorOverlay({
               className="gaolda-tab"
               onClick={() => onSelectTab("inline")}
             >
-              {t.inlineTab}
+              {localizeShortcutText(t.inlineTab)}
             </button>
             <button
               type="button"
@@ -291,7 +314,7 @@ export function CursorOverlay({
               className="gaolda-tab"
               onClick={() => onSelectTab("composer")}
             >
-              {t.composerTab}
+              {localizeShortcutText(t.composerTab)}
             </button>
           </div>
           <div className="gaolda-actions">
@@ -311,6 +334,17 @@ export function CursorOverlay({
           </div>
         </div>
 
+        {activeModelLabel ? (
+          <p className="gaolda-setting-desc" style={{ margin: 0 }}>
+            {busy ? `${t.generateBtn}…` : ""}
+          </p>
+        ) : (
+          <output className="gaolda-banner gaolda-banner--info">
+            {t.closeBtn === "Close"
+              ? "No local or cloud model loaded yet. Configure a model in Settings → Models (Model Hub) to generate AI edits."
+              : "Aún no hay un modelo local ni cloud cargado. Activa un modelo en Ajustes → Modelos (Model Hub) para generar ediciones IA."}
+          </output>
+        )}
         {!activeProject && <p className="gaolda-setting-desc">{t.noActiveProject}</p>}
         {errorMessage && (
           <div className="gaolda-banner gaolda-banner--error" role="alert">
@@ -322,34 +356,52 @@ export function CursorOverlay({
         {activeTab === "inline" ? (
           <div className="gaolda-modal-body">
             <div className="gaolda-inline-form">
-              <input
-                type="text"
-                list="gaolda-repo-files-list"
-                className="gaolda-input"
-                aria-label={t.filePathLabel}
-                placeholder="src/index.ts"
-                value={filePath}
-                onChange={(e) => setFilePath(e.target.value)}
-              />
+              <div className="gaolda-cursor-field">
+                <label className="gaolda-cursor-field-label" htmlFor="gaolda-cursor-file">
+                  {t.filePathLabel}
+                </label>
+                <input
+                  id="gaolda-cursor-file"
+                  type="text"
+                  list="gaolda-repo-files-list"
+                  className="gaolda-input"
+                  aria-label={t.filePathLabel}
+                  placeholder="src/index.ts"
+                  value={filePath}
+                  onChange={(e) => setFilePath(e.target.value)}
+                />
+              </div>
               <datalist id="gaolda-repo-files-list">
                 {repoFiles.map((f) => (
                   <option key={f} value={f} />
                 ))}
               </datalist>
-              <input
-                type="number"
-                className="gaolda-input gaolda-input--narrow"
-                aria-label={t.startLineLabel}
-                value={startLine}
-                onChange={(e) => setStartLine(e.target.value)}
-              />
-              <input
-                type="number"
-                className="gaolda-input gaolda-input--narrow"
-                aria-label={t.endLineLabel}
-                value={endLine}
-                onChange={(e) => setEndLine(e.target.value)}
-              />
+              <div className="gaolda-cursor-field gaolda-cursor-field--narrow">
+                <label className="gaolda-cursor-field-label" htmlFor="gaolda-cursor-start">
+                  {t.startLineLabel}
+                </label>
+                <input
+                  id="gaolda-cursor-start"
+                  type="number"
+                  className="gaolda-input gaolda-input--narrow"
+                  aria-label={t.startLineLabel}
+                  value={startLine}
+                  onChange={(e) => setStartLine(e.target.value)}
+                />
+              </div>
+              <div className="gaolda-cursor-field gaolda-cursor-field--narrow">
+                <label className="gaolda-cursor-field-label" htmlFor="gaolda-cursor-end">
+                  {t.endLineLabel}
+                </label>
+                <input
+                  id="gaolda-cursor-end"
+                  type="number"
+                  className="gaolda-input gaolda-input--narrow"
+                  aria-label={t.endLineLabel}
+                  value={endLine}
+                  onChange={(e) => setEndLine(e.target.value)}
+                />
+              </div>
             </div>
             <div className="gaolda-inline-form">
               <input

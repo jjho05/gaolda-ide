@@ -48,13 +48,14 @@ export function pickRecommendedLocalModel(
   profile: ResourceProfile,
 ): CatalogModelEntry | null {
   if (catalog.length === 0) return null;
-  const nonFim = catalog.filter((entry) => !entry.supportsFim);
-  const pool = nonFim.length > 0 ? nonFim : catalog;
-  const exact = pool.find((entry) => entry.minProfile === profile);
-  if (exact) return exact;
-  const sorted = [...pool].sort((a, b) => a.sizeBytes - b.sizeBytes);
+  const sorted = [...catalog].sort((a, b) => a.sizeBytes - b.sizeBytes);
+  const matching = sorted.filter((entry) => entry.minProfile === profile);
+  if (matching.length > 0) {
+    // Always pick the lightest safe entry for Eco (e.g. 1.5B on 8 GB RAM) and the primary balanced/performance entry otherwise.
+    return matching[0] ?? null;
+  }
   if (profile === "eco") return sorted[0] ?? null;
-  if (profile === "balanced") return sorted[Math.min(1, sorted.length - 1)] ?? sorted[0] ?? null;
+  if (profile === "balanced") return sorted[Math.min(2, sorted.length - 1)] ?? sorted[0] ?? null;
   return sorted[sorted.length - 1] ?? null;
 }
 
@@ -816,8 +817,8 @@ export function OnboardingWizard({
               <h2 className="gaolda-onboarding-title">{t.readyTitle}</h2>
               <p className="gaolda-setting-desc">{t.readySubtitle}</p>
 
-              <div className="gaolda-actions">
-                {pickFolder && (
+              {pickFolder && (
+                <div className="gaolda-actions">
                   <button
                     type="button"
                     className="gaolda-btn gaolda-btn--primary"
@@ -826,16 +827,8 @@ export function OnboardingWizard({
                   >
                     {t.openFirstFolderBtn}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className={`gaolda-btn ${pickFolder ? "" : "gaolda-btn--primary"}`}
-                  onClick={() => void handleFinish()}
-                  disabled={finishing}
-                >
-                  {t.enterWorkbenchBtn}
-                </button>
-              </div>
+                </div>
+              )}
             </div>
           )}
         </div>

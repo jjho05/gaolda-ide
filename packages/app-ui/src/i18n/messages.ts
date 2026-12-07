@@ -1325,7 +1325,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     m3: {
       topbarWorktreePrefix: "Worktree",
       topbarReturnMainRepo: "Volver al repo principal",
-      topbarQuickEditBtn: "Editar / Composer (⌘K)",
+      topbarQuickEditBtn: "Editar / Composer (⌘⌥K)",
       fleet: {
         worktreesHeading: "Worktrees multi-repo",
         worktreesDesc:
@@ -2138,7 +2138,7 @@ export const MESSAGES: Record<Locale, Messages> = {
     m3: {
       topbarWorktreePrefix: "Worktree",
       topbarReturnMainRepo: "Return to main repo",
-      topbarQuickEditBtn: "Edit / Composer (⌘K)",
+      topbarQuickEditBtn: "Edit / Composer (⌘⌥K)",
       fleet: {
         worktreesHeading: "Multi-Repo Worktrees",
         worktreesDesc:

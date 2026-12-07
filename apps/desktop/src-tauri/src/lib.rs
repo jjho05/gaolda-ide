@@ -66,18 +66,23 @@ fn build_app_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
 
-    let app_submenu = SubmenuBuilder::new(app, "Gaolda IDE")
-        .item(&about_item)
-        .item(&check_updates_item)
-        .separator()
-        .item(&settings_item)
-        .separator()
-        .item(&PredefinedMenuItem::hide(app, None)?)
-        .item(&PredefinedMenuItem::hide_others(app, None)?)
-        .item(&PredefinedMenuItem::show_all(app, None)?)
-        .separator()
-        .item(&PredefinedMenuItem::quit(app, None)?)
-        .build()?;
+    let app_submenu = {
+        let builder = SubmenuBuilder::new(app, "Gaolda IDE")
+            .item(&about_item)
+            .item(&check_updates_item)
+            .separator()
+            .item(&settings_item)
+            .separator();
+        #[cfg(target_os = "macos")]
+        let builder = builder
+            .item(&PredefinedMenuItem::hide(app, None)?)
+            .item(&PredefinedMenuItem::hide_others(app, None)?)
+            .item(&PredefinedMenuItem::show_all(app, None)?)
+            .separator();
+        builder
+            .item(&PredefinedMenuItem::quit(app, None)?)
+            .build()?
+    };
 
     let open_folder_item = MenuItemBuilder::with_id("file.open_folder", "Open Folder…")
         .accelerator("CmdOrCtrl+O")

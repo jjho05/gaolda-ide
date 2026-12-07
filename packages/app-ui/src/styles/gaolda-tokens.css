@@ -641,8 +641,15 @@ textarea:focus-visible,
 
 .gaolda-inline-form {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+
+form.gaolda-inline-form {
+  flex-direction: column;
+  align-items: stretch;
   padding: 10px;
   border-bottom: 1px solid var(--gaolda-border-subtle);
   background-color: var(--gaolda-bg-elevated);
@@ -1974,7 +1981,7 @@ textarea:focus-visible,
   .gaolda-settings-sidebar {
     border-right: 0;
     border-bottom: 1px solid var(--gaolda-border-subtle);
-    max-height: 170px;
+    max-height: 46vh;
   }
 
   .gaolda-settings-nav {
@@ -2802,6 +2809,7 @@ textarea:focus-visible,
 .gaolda-browser-addressbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--gaolda-border-subtle);
@@ -2810,8 +2818,8 @@ textarea:focus-visible,
 }
 
 .gaolda-browser-url-input {
-  flex: 1 1 120px;
-  min-width: 0;
+  flex: 1 1 160px;
+  min-width: 140px;
   height: 26px;
   padding: 0 8px;
   border-radius: 5px;
@@ -3450,19 +3458,63 @@ textarea:focus-visible,
 
 .gaolda-inline-form {
   display: flex;
+  flex-direction: row;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.gaolda-inline-form .gaolda-input {
+.gaolda-inline-form > .gaolda-input {
   flex: 1 1 160px;
   min-width: 0;
+  height: 32px;
+}
+
+form.gaolda-inline-form .gaolda-input {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 32px;
 }
 
 .gaolda-input--narrow {
-  flex: 0 0 78px !important;
   width: 78px;
+  height: 32px;
+}
+
+.gaolda-inline-form > .gaolda-input--narrow {
+  flex: 0 0 78px;
+}
+
+.gaolda-cursor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.gaolda-cursor-field--narrow {
+  flex: 0 0 84px;
+}
+
+.gaolda-cursor-field > .gaolda-input {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 32px;
+}
+
+.gaolda-cursor-field-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--gaolda-text-secondary);
+}
+
+.gaolda-workspace-select {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 110px;
+  max-width: clamp(120px, 18vw, 240px);
 }
 
 .gaolda-settings-empty {

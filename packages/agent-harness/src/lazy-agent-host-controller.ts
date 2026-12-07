@@ -476,17 +476,20 @@ function createDefaultSpawnHost(
       detached: !isWindows,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
-      env: buildDshChildProcessEnv({
-        baseEnv: process.env,
-        dshHomeDir: effectiveDshHomeDir,
-        embedSecret,
-        theme: effectiveTheme,
-        locale: effectiveLocale,
-        offlineMode: effectiveOffline,
-        ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
-        ...(effectiveSecrets !== undefined ? { providerEnvSecrets: effectiveSecrets } : {}),
-        ...(effectiveEnv !== undefined ? { providerEnv: effectiveEnv } : {}),
-      }),
+      env: {
+        ...buildDshChildProcessEnv({
+          baseEnv: process.env,
+          dshHomeDir: effectiveDshHomeDir,
+          embedSecret,
+          theme: effectiveTheme,
+          locale: effectiveLocale,
+          offlineMode: effectiveOffline,
+          ...(effectiveRoutes !== undefined ? { providerRoutes: effectiveRoutes } : {}),
+          ...(effectiveSecrets !== undefined ? { providerEnvSecrets: effectiveSecrets } : {}),
+          ...(effectiveEnv !== undefined ? { providerEnv: effectiveEnv } : {}),
+        }),
+        GAOLDA_WORKSPACE_PATH: safeCwd,
+      },
     });
 
     const stderrChunks: string[] = [];

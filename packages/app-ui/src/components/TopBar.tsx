@@ -1,6 +1,7 @@
 import type { ThemeId, WorkbenchModeId } from "@gaolda/contracts";
 import type { Messages } from "../i18n/messages.js";
 import type { Project } from "../services/daemonClient.js";
+import { formatShortcut, localizeShortcutText } from "../utils/shortcuts.js";
 import { CamaraAbiertaMark } from "./CamaraAbiertaMark.js";
 
 export type WorkbenchMode = WorkbenchModeId;
@@ -67,9 +68,9 @@ export function TopBar({
   messages,
 }: TopBarProps) {
   const modeTabs: ReadonlyArray<{ mode: WorkbenchMode; label: string; shortcut: string }> = [
-    { mode: "ide", label: messages.topbar.ideTab, shortcut: "⌘⌥1" },
-    { mode: "ide-only", label: messages.topbar.ideOnlyTab, shortcut: "⌘⌥2" },
-    { mode: "app", label: messages.topbar.agentsTab, shortcut: "⌘⌥3" },
+    { mode: "ide", label: messages.topbar.ideTab, shortcut: formatShortcut("mod+alt+1") },
+    { mode: "ide-only", label: messages.topbar.ideOnlyTab, shortcut: formatShortcut("mod+alt+2") },
+    { mode: "app", label: messages.topbar.agentsTab, shortcut: formatShortcut("mod+alt+3") },
   ];
   const activeProject =
     activeProjectId !== null ? (projects.find((p) => p.id === activeProjectId) ?? null) : null;
@@ -87,7 +88,7 @@ export function TopBar({
             className={`gaolda-icon-btn ${sidebarVisible && !settingsOpen ? "gaolda-icon-btn--active" : ""}`}
             aria-label={messages.topbar.toggleSidebar}
             aria-pressed={sidebarVisible}
-            title={`${messages.topbar.toggleSidebar} (⌘⌥B)`}
+            title={`${messages.topbar.toggleSidebar} (${formatShortcut("mod+alt+b")})`}
             onClick={onToggleSidebar}
           >
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -228,7 +229,7 @@ export function TopBar({
             type="button"
             className="gaolda-topbar-kbd-btn"
             aria-label={messages.topbar.commandPalette}
-            title={`${messages.topbar.commandPalette} (⌘⇧P)`}
+            title={`${messages.topbar.commandPalette} (${formatShortcut("mod+shift+p")})`}
             onClick={onOpenCommandPalette}
           >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -240,7 +241,7 @@ export function TopBar({
                 strokeLinecap="round"
               />
             </svg>
-            <kbd>⌘⇧P</kbd>
+            <kbd>{formatShortcut("mod+shift+p")}</kbd>
           </button>
         )}
 
@@ -248,8 +249,8 @@ export function TopBar({
           <button
             type="button"
             className="gaolda-topbar-kbd-btn"
-            aria-label={messages.m3.topbarQuickEditBtn}
-            title={messages.m3.topbarQuickEditBtn}
+            aria-label={localizeShortcutText(messages.m3.topbarQuickEditBtn)}
+            title={localizeShortcutText(messages.m3.topbarQuickEditBtn)}
             onClick={onOpenCursorOverlay}
             disabled={busy}
           >
@@ -261,7 +262,7 @@ export function TopBar({
                 strokeLinejoin="round"
               />
             </svg>
-            <kbd>⌘⌥K</kbd>
+            <kbd>{formatShortcut("mod+alt+k")}</kbd>
           </button>
         )}
 
@@ -356,7 +357,7 @@ export function TopBar({
               className={`gaolda-icon-btn ${agentPanelOpen ? "gaolda-icon-btn--active" : ""}`}
               aria-label={messages.topbar.toggleAgentPanel}
               aria-pressed={agentPanelOpen}
-              title={`${messages.topbar.toggleAgentPanel} (⌘⌥L)`}
+              title={`${messages.topbar.toggleAgentPanel} (${formatShortcut("mod+alt+l")})`}
               onClick={onToggleAgentPanel}
             >
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">

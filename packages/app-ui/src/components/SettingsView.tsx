@@ -23,6 +23,7 @@ import {
   classifyUpdaterError,
   defaultDesktopUpdaterBridge,
 } from "../services/updaterClient.js";
+import { formatShortcut } from "../utils/shortcuts.js";
 import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
 import { type ModelHubTab, ModelHubView } from "./ModelHubView.js";
 import { SpecGraphView } from "./SpecGraphView.js";
@@ -591,7 +592,7 @@ export function SettingsView({
         <div className="gaolda-settings-sidebar-head">
           <div className="gaolda-settings-brand">
             <span className="gaolda-pane-heading">{t.heading}</span>
-            <kbd className="gaolda-kbd">⌘,</kbd>
+            <kbd className="gaolda-kbd">{formatShortcut("mod+,")}</kbd>
           </div>
           <button
             type="button"

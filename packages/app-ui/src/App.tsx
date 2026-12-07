@@ -33,6 +33,7 @@ import {
   pickNativeFile,
   pickNativeFolder,
 } from "./services/daemonClient.js";
+import { formatShortcut } from "./utils/shortcuts.js";
 
 export interface AppProps {
   client?: DaemonClient;
@@ -684,8 +685,17 @@ export function App({
       } else if (action === "cursor-composer") {
         setCursorOverlayTab("composer");
         setCursorOverlayOpen(true);
-      } else if (action === "terminal-deck") {
+      } else if (action === "terminal-deck" || action === "open-terminals") {
         handleOpenDockPanel("terminals");
+      } else if (action === "browser-preview") {
+        handleOpenDockPanel("preview");
+      } else if (action === "spec-graph") {
+        handleOpenDockPanel("specs");
+      } else if (action === "worktrees") {
+        handleOpenDockPanel("worktrees");
+      } else if (action === "model-hub") {
+        setSettingsSection("modelos");
+        setSettingsOpen(true);
       }
     },
     [handleOpenDockPanel, handleSelectMode, handleToggleAgentPanel, handleToggleSidebar],
@@ -742,6 +752,18 @@ export function App({
       } else if (key === "j" || code === "KeyJ") {
         event.preventDefault();
         dispatchShellShortcutAction("terminal-deck");
+      } else if (key === "p" || code === "KeyP") {
+        event.preventDefault();
+        dispatchShellShortcutAction("browser-preview");
+      } else if (key === "g" || code === "KeyG") {
+        event.preventDefault();
+        dispatchShellShortcutAction("spec-graph");
+      } else if (key === "w" || code === "KeyW") {
+        event.preventDefault();
+        dispatchShellShortcutAction("worktrees");
+      } else if (key === "m" || code === "KeyM") {
+        event.preventDefault();
+        dispatchShellShortcutAction("model-hub");
       }
     }
 
@@ -1234,7 +1256,9 @@ export function App({
       )
       .then((fn) => {
         if (disposed) {
-          fn();
+          void Promise.resolve()
+            .then(() => fn())
+            .catch(() => undefined);
         } else {
           unlisten = fn;
         }
@@ -1243,7 +1267,13 @@ export function App({
 
     return () => {
       disposed = true;
-      unlisten?.();
+      if (unlisten) {
+        const stop = unlisten;
+        unlisten = null;
+        void Promise.resolve()
+          .then(() => stop())
+          .catch(() => undefined);
+      }
     };
   }, [
     activeProject,
@@ -1265,7 +1295,7 @@ export function App({
         id: "mode-ide",
         label: a.modeIde,
         category: c.modes,
-        shortcut: "⌘⌥1",
+        shortcut: formatShortcut("mod+alt+1"),
         keywords: ["ide", "agents", "split", "dual", "editor"],
         run: () => handleSelectMode("ide"),
       },
@@ -1273,7 +1303,7 @@ export function App({
         id: "mode-ide-only",
         label: a.modeIdeOnly,
         category: c.modes,
-        shortcut: "⌘⌥2",
+        shortcut: formatShortcut("mod+alt+2"),
         keywords: ["solo ide", "ide only", "pure", "editor", "sin ia"],
         run: () => handleSelectMode("ide-only"),
       },
@@ -1281,7 +1311,7 @@ export function App({
         id: "mode-agents",
         label: a.modeAgents,
         category: c.modes,
-        shortcut: "⌘⌥3",
+        shortcut: formatShortcut("mod+alt+3"),
         keywords: ["agents", "chat", "ai", "dsh"],
         run: () => handleSelectMode("app"),
       },
@@ -1289,7 +1319,7 @@ export function App({
         id: "open-folder",
         label: a.openFolder,
         category: c.workspace,
-        shortcut: "⌘O",
+        shortcut: formatShortcut("mod+o"),
         keywords: ["folder", "carpeta", "repo", "project"],
         run: () => handleTopBarAddProject(),
       },
@@ -1313,7 +1343,7 @@ export function App({
         id: "toggle-sidebar",
         label: a.toggleSidebar,
         category: c.panels,
-        shortcut: "⌘⌥B",
+        shortcut: formatShortcut("mod+alt+b"),
         keywords: ["sidebar", "focus", "rail"],
         run: () => handleToggleSidebar(),
       },
@@ -1321,7 +1351,7 @@ export function App({
         id: "toggle-dock",
         label: a.toggleDock,
         category: c.panels,
-        shortcut: "⌘⌥L",
+        shortcut: formatShortcut("mod+alt+l"),
         keywords: ["dock", "panel", "agents"],
         run: () => handleToggleAgentPanel(),
       },
@@ -1329,7 +1359,7 @@ export function App({
         id: "open-terminals",
         label: a.openTerminals,
         category: c.panels,
-        shortcut: "⌘⌥J",
+        shortcut: formatShortcut("mod+alt+j"),
         keywords: ["terminal", "pty", "cli", "opencode", "claude", "codex", "agy"],
         run: () =>
           activeProject ? handleOpenDockPanel("terminals") : handleOpenSettings("agentes"),
@@ -1338,7 +1368,7 @@ export function App({
         id: "open-preview",
         label: a.openPreview,
         category: c.panels,
-        shortcut: "⌘⌥P",
+        shortcut: formatShortcut("mod+alt+p"),
         keywords: ["browser", "preview", "cdp", "web"],
         run: () =>
           activeProject ? handleOpenDockPanel("preview") : handleOpenSettings("browser-preview"),
@@ -1347,7 +1377,7 @@ export function App({
         id: "open-specs",
         label: a.openSpecs,
         category: c.panels,
-        shortcut: "⌘⌥G",
+        shortcut: formatShortcut("mod+alt+g"),
         keywords: ["spec", "dag", "graph"],
         run: () =>
           activeProject ? handleOpenDockPanel("specs") : handleOpenSettings("spec-graph"),
@@ -1356,7 +1386,7 @@ export function App({
         id: "open-worktrees",
         label: a.openWorktrees,
         category: c.panels,
-        shortcut: "⌘⌥W",
+        shortcut: formatShortcut("mod+alt+w"),
         keywords: ["worktree", "git", "branch", "fleet"],
         run: () =>
           activeProject ? handleOpenDockPanel("worktrees") : handleOpenSettings("agentes"),
@@ -1365,7 +1395,7 @@ export function App({
         id: "cursor-inline",
         label: a.openInlineEdit,
         category: c.ai,
-        shortcut: "⌘⌥K",
+        shortcut: formatShortcut("mod+alt+k"),
         keywords: ["inline", "edit", "diff", "ai"],
         run: () => {
           setCursorOverlayTab("inline");
@@ -1376,7 +1406,7 @@ export function App({
         id: "cursor-composer",
         label: a.openComposer,
         category: c.ai,
-        shortcut: "⌘⌥I",
+        shortcut: formatShortcut("mod+alt+i"),
         keywords: ["composer", "context", "multi-file", "ai"],
         run: () => {
           setCursorOverlayTab("composer");
@@ -1387,7 +1417,7 @@ export function App({
         id: "open-models",
         label: a.openModels,
         category: c.ai,
-        shortcut: "⌘⌥M",
+        shortcut: formatShortcut("mod+alt+m"),
         keywords: ["model", "hub", "gguf", "ollama", "api key", "cloud"],
         run: () => handleOpenSettings("modelos"),
       },
@@ -1428,7 +1458,7 @@ export function App({
         id: "open-settings",
         label: a.openSettings,
         category: c.system,
-        shortcut: "⌘,",
+        shortcut: formatShortcut("mod+,"),
         keywords: ["settings", "ajustes", "preferences"],
         run: () => handleOpenSettings("general"),
       },

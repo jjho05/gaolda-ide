@@ -193,7 +193,7 @@ export const BUILTIN_CLI_PROFILES: readonly CliHarnessProfile[] = [
     structuredArgs: [],
     promptArgFlag: null,
     resumeArgFlag: null,
-    ptyArgs: [],
+    ptyArgs: process.platform === "win32" ? [] : ["-i"],
     protocol: "pty",
     envAllowlist: [],
   },
@@ -714,13 +714,17 @@ export class ExternalCliSupervisor {
     childEnv.GAOLDA_BUS_DIR = opts.busDir
       ? path.resolve(opts.busDir)
       : path.join(cwd, ".gaolda", "bus");
+    const isWindows = process.platform === "win32";
+    // Clean zsh PROMPT_SP (%) artifact in narrow panes when launching an interactive shell
+    if (opts.profile.id === "shell" && !isWindows && !childEnv.PROMPT_EOL_MARK) {
+      childEnv.PROMPT_EOL_MARK = "";
+    }
     childEnv.TERM = childEnv.TERM || "xterm-256color";
     childEnv.COLORTERM = childEnv.COLORTERM || "truecolor";
 
     const initialCols = Math.max(20, Math.min(400, Math.floor(opts.cols ?? 120)));
     const initialRows = Math.max(5, Math.min(200, Math.floor(opts.rows ?? 32)));
     const executable = opts.resolvedExecutable ?? opts.profile.command;
-    const isWindows = process.platform === "win32";
     const pythonPty = opts.mode === "pty" ? resolvePython3ForPty() : null;
 
     let child: ChildProcess;

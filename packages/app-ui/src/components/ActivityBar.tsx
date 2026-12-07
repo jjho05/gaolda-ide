@@ -1,4 +1,5 @@
 import type { Messages } from "../i18n/messages.js";
+import { localizeShortcutText } from "../utils/shortcuts.js";
 import type { SettingsSection } from "./SettingsView.js";
 import type { WorkbenchMode } from "./TopBar.js";
 
@@ -31,9 +32,9 @@ export function ActivityBar({
         <button
           type="button"
           className={`gaolda-activity-btn ${ideActive ? "gaolda-activity-btn--active" : ""}`}
-          aria-label={messages.activityBar.ideExplorer}
+          aria-label={localizeShortcutText(messages.activityBar.ideExplorer)}
           aria-pressed={ideActive}
-          title={messages.activityBar.ideExplorer}
+          title={localizeShortcutText(messages.activityBar.ideExplorer)}
           onClick={() => onSelectMode("ide")}
         >
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -53,9 +54,9 @@ export function ActivityBar({
         <button
           type="button"
           className={`gaolda-activity-btn ${ideOnlyActive ? "gaolda-activity-btn--active" : ""}`}
-          aria-label={messages.activityBar.ideOnlyExplorer}
+          aria-label={localizeShortcutText(messages.activityBar.ideOnlyExplorer)}
           aria-pressed={ideOnlyActive}
-          title={messages.activityBar.ideOnlyExplorer}
+          title={localizeShortcutText(messages.activityBar.ideOnlyExplorer)}
           onClick={() => onSelectMode("ide-only")}
         >
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -77,9 +78,9 @@ export function ActivityBar({
         <button
           type="button"
           className={`gaolda-activity-btn ${agentsActive ? "gaolda-activity-btn--active" : ""}`}
-          aria-label={messages.activityBar.agentsChat}
+          aria-label={localizeShortcutText(messages.activityBar.agentsChat)}
           aria-pressed={agentsActive}
-          title={messages.activityBar.agentsChat}
+          title={localizeShortcutText(messages.activityBar.agentsChat)}
           onClick={() => onSelectMode("app")}
         >
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -125,9 +126,9 @@ export function ActivityBar({
         <button
           type="button"
           className={`gaolda-activity-btn ${settingsActive ? "gaolda-activity-btn--active" : ""}`}
-          aria-label={messages.activityBar.settings}
+          aria-label={localizeShortcutText(messages.activityBar.settings)}
           aria-pressed={settingsOpen}
-          title={messages.activityBar.settings}
+          title={localizeShortcutText(messages.activityBar.settings)}
           onClick={() => onOpenSettings("general")}
         >
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">

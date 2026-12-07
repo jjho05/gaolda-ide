@@ -1,8 +1,8 @@
 {
   "name": "gaolda-fim",
-  "displayName": "Gaolda Tab Autocomplete (FIM)",
-  "description": "Local-first Fill-in-the-Middle ghost-text autocomplete wired to gaolda-daemon.",
-  "version": "0.1.0",
+  "displayName": "Gaolda Tab Autocomplete & Code Runner",
+  "description": "Local-first Fill-in-the-Middle autocomplete, editor context bridge, and 1-click cross-OS Run File wired to gaolda-daemon.",
+  "version": "0.2.0",
   "publisher": "gaolda",
   "license": "MIT",
   "engines": {
@@ -15,7 +15,37 @@
       {
         "command": "gaolda.fim.toggle",
         "title": "Gaolda: Toggle Tab Autocomplete (FIM)"
+      },
+      {
+        "command": "gaolda.runActiveFile",
+        "title": "Run Code (Gaolda)",
+        "category": "Gaolda",
+        "icon": "$(play)"
       }
-    ]
+    ],
+    "keybindings": [
+      {
+        "command": "gaolda.runActiveFile",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "editorTextFocus"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "gaolda.runActiveFile",
+          "group": "navigation@1",
+          "when": "resourceScheme == file"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "gaolda.runActiveFile",
+          "group": "1_modification@1",
+          "when": "resourceScheme == file"
+        }
+      ]
+    }
   }
 }

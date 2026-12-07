@@ -2,7 +2,15 @@ import type { Context } from "@deepseek-ai/cordis";
 import { EMBED_HEADER_NAME, EMBED_QUERY_PARAM } from "./loopback-gateway.js";
 
 export const name = "gaolda-bridge";
-export const inject = ["webServer"] as const;
+export const inject = {
+  required: ["webServer"],
+  optional: ["workspaceRegistry"],
+} as const;
+
+interface WorkspaceRegistryLike {
+  create(dirPath: string, title?: string): Promise<unknown>;
+  list?: () => unknown[];
+}
 
 interface IndexInjection {
   kind: "style" | "html";
@@ -16,6 +24,11 @@ interface DshContextLike {
     event: "webserver/index-inject",
     listener: (table: IndexInjection[], peer: unknown) => void,
   ): () => boolean;
+  inject?(
+    deps: readonly string[],
+    callback: (scoped: { workspaceRegistry?: WorkspaceRegistryLike }) => void,
+  ): void;
+  workspaceRegistry?: WorkspaceRegistryLike;
 }
 
 function buildGaoldaMarkDataUri(isLight: boolean): string {
@@ -291,6 +304,22 @@ function buildEmbedBootstrapScript(themeId: string): string {
             ev.preventDefault();
             ev.stopPropagation();
             sendShortcut("terminal-deck");
+          } else if (k === "p" || code === "KeyP") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("browser-preview");
+          } else if (k === "g" || code === "KeyG") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("spec-graph");
+          } else if (k === "w" || code === "KeyW") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("worktrees");
+          } else if (k === "m" || code === "KeyM") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendShortcut("model-hub");
           }
         }
       }, true);
@@ -321,4 +350,21 @@ export function apply(rawCtx: Context): void {
       html: buildEmbedBootstrapScript(themeId),
     });
   });
+
+  // Automatically register Gaolda's active project folder in DSH's workspaceRegistry
+  // so users never hit an empty "Choose workspace" dead end.
+  const workspacePath = (process.env.GAOLDA_WORKSPACE_PATH || process.cwd() || "").trim();
+  const ensureWorkspaceRegistered = (registry: WorkspaceRegistryLike | undefined) => {
+    if (!registry || !workspacePath) return;
+    void registry.create(workspacePath).catch(() => {
+      // Non-fatal: workspace may already exist or path may not be canonicalizable in test mocks
+    });
+  };
+  if (ctx.workspaceRegistry) {
+    ensureWorkspaceRegistered(ctx.workspaceRegistry);
+  } else if (typeof ctx.inject === "function") {
+    ctx.inject(["workspaceRegistry"], (scoped) => {
+      ensureWorkspaceRegistered(scoped.workspaceRegistry);
+    });
+  }
 }

@@ -31,6 +31,29 @@ function isLoopbackHttpUrl(raw: string): boolean {
   }
 }
 
+function isSelfOriginUrl(raw: string): boolean {
+  if (typeof window === "undefined" || !window.location?.origin) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    const current = new URL(window.location.origin);
+    const samePort =
+      (parsed.port || (parsed.protocol === "https:" ? "443" : "80")) ===
+      (current.port || (current.protocol === "https:" ? "443" : "80"));
+    const loopbacks = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+    const bothLoopback =
+      loopbacks.has(parsed.hostname.toLowerCase()) && loopbacks.has(current.hostname.toLowerCase());
+    return samePort && (parsed.hostname === current.hostname || bothLoopback);
+  } catch {
+    return false;
+  }
+}
+
+function getOwnUiPort(): number | null {
+  if (typeof window === "undefined" || !window.location?.port) return null;
+  const port = Number.parseInt(window.location.port, 10);
+  return Number.isInteger(port) && port > 0 ? port : null;
+}
+
 export function BrowserPreviewPanel({
   client,
   offlineMode,
@@ -40,7 +63,7 @@ export function BrowserPreviewPanel({
   const [candidates, setCandidates] = useState<BrowserCandidate[]>([]);
   const [status, setStatus] = useState<BrowserPreviewStatus | null>(null);
   const [ports, setPorts] = useState<number[]>([]);
-  const [urlInput, setUrlInput] = useState("http://127.0.0.1:5173/");
+  const [urlInput, setUrlInput] = useState("http://127.0.0.1:3000/");
   const [liveUrl, setLiveUrl] = useState<string | null>(null);
   const [liveReloadKey, setLiveReloadKey] = useState(0);
   const [viewportMode, setViewportMode] = useState<ViewportMode>("desktop");
@@ -74,13 +97,16 @@ export function BrowserPreviewPanel({
       if (st.activeUrl) setUrlInput(st.activeUrl);
     }
     if (portsRes.status === "fulfilled" && Array.isArray(portsRes.value)) {
-      const detected = portsRes.value as number[];
+      const ownPort = getOwnUiPort();
+      const detected = (portsRes.value as number[]).filter((p) => p !== ownPort);
       setPorts(detected);
       if (detected.length > 0) {
         const firstPort = detected[0];
         if (firstPort !== undefined) {
           const autoUrl = `http://127.0.0.1:${firstPort}/`;
-          setUrlInput((curr) => (curr === "http://127.0.0.1:5173/" ? autoUrl : curr));
+          setUrlInput((curr) =>
+            curr === "http://127.0.0.1:3000/" || curr === "http://127.0.0.1:5173/" ? autoUrl : curr,
+          );
           if (compact) {
             setLiveUrl((curr) => curr ?? autoUrl);
           }
@@ -95,6 +121,12 @@ export function BrowserPreviewPanel({
     if (!isLoopbackHttpUrl(trimmed)) {
       setError(
         "Live embedded preview only supports http://127.0.0.1:* or http://localhost:* URLs.",
+      );
+      return;
+    }
+    if (isSelfOriginUrl(trimmed)) {
+      setError(
+        "Cannot preview Gaolda IDE inside itself. Start your app's dev server on another local port (e.g. :3000, :4000, :8080).",
       );
       return;
     }

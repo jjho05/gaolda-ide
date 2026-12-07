@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { Messages } from "../i18n/messages.js";
 import type { DaemonClient, IdeHostStatus, Project } from "../services/daemonClient.js";
+import { formatShortcut } from "../utils/shortcuts.js";
 import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
 import { CamaraAbiertaMark } from "./CamaraAbiertaMark.js";
 import { MultiTerminalDeck } from "./MultiTerminalDeck.js";
@@ -633,7 +634,7 @@ export function LazyIdeFrame({
             <div className="gaolda-shortcut-list">
               <button type="button" className="gaolda-shortcut-row" onClick={onGoToAgents}>
                 <span>{t.shortcutAgents}</span>
-                <kbd className="gaolda-kbd">⌘⌥3</kbd>
+                <kbd className="gaolda-kbd">{formatShortcut("mod+alt+3")}</kbd>
               </button>
               <button
                 type="button"
@@ -641,7 +642,7 @@ export function LazyIdeFrame({
                 onClick={() => onOpenSettings("general")}
               >
                 <span>{t.shortcutSettings}</span>
-                <kbd className="gaolda-kbd">⌘,</kbd>
+                <kbd className="gaolda-kbd">{formatShortcut("mod+,")}</kbd>
               </button>
               <button
                 type="button"
@@ -649,7 +650,7 @@ export function LazyIdeFrame({
                 onClick={() => void handleOpenFolderClick()}
               >
                 <span>{t.shortcutOpenFolder}</span>
-                <kbd className="gaolda-kbd">⌘O</kbd>
+                <kbd className="gaolda-kbd">{formatShortcut("mod+o")}</kbd>
               </button>
             </div>
           </div>
@@ -854,7 +855,7 @@ export function LazyIdeFrame({
                           type="button"
                           className="gaolda-icon-btn"
                           aria-label={messages.topbar.toggleAgentPanel}
-                          title={`${messages.topbar.toggleAgentPanel} (⌘⌥L)`}
+                          title={`${messages.topbar.toggleAgentPanel} (${formatShortcut("mod+alt+l")})`}
                           onClick={onToggleAgentPanel}
                         >
                           <svg
@@ -1015,7 +1016,7 @@ export function LazyIdeFrame({
                 role="tab"
                 aria-selected={agentPanelOpen && activeDockTab === "agents"}
                 aria-label={dockMeta.agents.label}
-                title={`${dockMeta.agents.label} (⌘⌥L)`}
+                title={`${dockMeta.agents.label} (${formatShortcut("mod+alt+l")})`}
                 className={`gaolda-right-rail-btn ${agentPanelOpen && activeDockTab === "agents" ? "gaolda-right-rail-btn--active" : ""}`}
                 onClick={() => handleRailTabClick("agents")}
               >
@@ -1036,7 +1037,7 @@ export function LazyIdeFrame({
                 role="tab"
                 aria-selected={agentPanelOpen && activeDockTab === "terminals"}
                 aria-label={dockMeta.terminals.label}
-                title={`${dockMeta.terminals.label} (⌘⌥J)`}
+                title={`${dockMeta.terminals.label} (${formatShortcut("mod+alt+j")})`}
                 className={`gaolda-right-rail-btn ${agentPanelOpen && activeDockTab === "terminals" ? "gaolda-right-rail-btn--active" : ""}`}
                 onClick={() => handleRailTabClick("terminals")}
               >

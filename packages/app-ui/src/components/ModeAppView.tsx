@@ -7,6 +7,7 @@ import type {
   IdeHostStatus,
   Project,
 } from "../services/daemonClient.js";
+import { formatShortcut } from "../utils/shortcuts.js";
 import { BrowserPreviewPanel } from "./BrowserPreviewPanel.js";
 import { MultiTerminalDeck } from "./MultiTerminalDeck.js";
 import { SpecGraphView } from "./SpecGraphView.js";
@@ -380,7 +381,7 @@ export function ModeAppView({
                     type="button"
                     className="gaolda-icon-btn"
                     aria-label={messages.topbar.toggleAgentPanel}
-                    title={`${messages.topbar.toggleAgentPanel} (⌘⌥L)`}
+                    title={`${messages.topbar.toggleAgentPanel} (${formatShortcut("mod+alt+l")})`}
                     onClick={onToggleDock}
                   >
                     ✕
