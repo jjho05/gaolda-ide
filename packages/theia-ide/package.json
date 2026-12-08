@@ -15,7 +15,8 @@
     "build:controller": "tsc -p tsconfig.json && node -e \"const fs=require('node:fs');fs.writeFileSync('dist/package.json', JSON.stringify({type:'module'},null,2)+'\\n');\"",
     "build:plugins": "node -e \"const fs=require('node:fs');fs.cpSync('src/gaolda-theme','lib/plugins/gaolda-theme',{recursive:true,force:true});fs.cpSync('src/gaolda-fim','lib/plugins/gaolda-fim',{recursive:true,force:true});\" && node scripts/build-languages-plugin.mjs",
     "build:theia": "theia build --mode production",
-    "build": "pnpm run build:controller && pnpm run build:theia && pnpm run build:plugins",
+    "postbuild:theia": "node scripts/inject-relay-guard.mjs",
+    "build": "pnpm run build:controller && pnpm run build:theia && pnpm run postbuild:theia && pnpm run build:plugins",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --testTimeout=20000"
   },

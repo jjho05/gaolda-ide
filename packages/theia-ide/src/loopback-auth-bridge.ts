@@ -372,7 +372,7 @@ interface LoopbackPortRelay {
 }
 
 function injectCsrfCaptureScript(html: string): string {
-  const script = `<script>(function(){var origFetch=window.fetch&&window.fetch.bind(window);if(origFetch){window.fetch=function(input,init){try{var u=typeof input==="string"?new URL(input,window.location.origin):(input instanceof URL?input:new URL(input.url,window.location.origin));if(u.origin===window.location.origin&&(u.pathname==="/auth"||u.pathname==="/auth/mint")&&(!init||init.method==="POST"||init.method==="post")){return origFetch(input,init).then(function(r){var ct=r.headers.get("content-type")||"";if(ct.includes("application/json")){var cloned=r.clone();return cloned.json().then(function(j){if(j&&j.sessionToken){try{var k;(k=window).__APP_CONFIG__??(k.__APP_CONFIG__={});k.csrfToken=j.sessionToken;}catch(_){}}return r;});}return r;});}}catch(_){}return origFetch(input,init);};}})();<\/script>`;
+  const script = `<script>(function(){var rep=function(k,m){try{navigator.sendBeacon("/__gaolda_diag",JSON.stringify({k:k,m:String(m).slice(0,900)}));}catch(_){}};window.addEventListener("message",function(e){var d=e.data;rep("msg","o="+e.origin+" fromParent="+(e.source===window.parent)+" d="+(d&&typeof d==="object"?JSON.stringify(Object.keys(d)).slice(0,120)+" type="+(d.type||d.source||""):typeof d));},true);try{var pp=window.parent.postMessage.bind(window.parent);window.parent.postMessage=function(m,o){rep("out",(m&&typeof m==="object"?JSON.stringify(Object.keys(m)).slice(0,120):typeof m)+" to "+o);return pp(m,o);};}catch(_){}window.addEventListener("error",function(e){rep("error",(e.message||"")+" @"+(e.filename||"")+":"+e.lineno+":"+e.colno);});window.addEventListener("unhandledrejection",function(e){rep("rejection",e.reason&&(e.reason.stack||e.reason.message)||e.reason);});var ce=console.error;console.error=function(){rep("console.error",[].slice.call(arguments).join(" "));return ce.apply(console,arguments);};var cw=console.warn;console.warn=function(){rep("console.warn",[].slice.call(arguments).join(" "));return cw.apply(console,arguments);};[1500,4000,9000].forEach(function(t){setTimeout(function(){rep("snap"+t,"root="+((document.getElementById("root")||{children:[]}).children.length)+" anc="+(location.ancestorOrigins?[].slice.call(location.ancestorOrigins).join(","):"n/a")+" cookie="+(document.cookie?"y":"n")+" csrf="+(window.__APP_CONFIG__?.csrfToken?"y":"n"));},t);});var origFetch=window.fetch&&window.fetch.bind(window);if(origFetch){window.fetch=function(input,init){try{var u=typeof input==="string"?new URL(input,window.location.origin):(input instanceof URL?input:new URL(input.url,window.location.origin));var isAuth=u.pathname==="/auth"||u.pathname==="/auth/mint";if(isAuth||u.origin===window.location.origin){rep("fetch","req "+u.pathname+(init&&init.method?" "+init.method:"")+" auth="+isAuth);return origFetch(input,init).then(function(r){rep("fetch","res "+u.pathname+" "+r.status);if(isAuth){var ct=r.headers.get("content-type")||"";if(ct.includes("application/json")){var cloned=r.clone();return cloned.json().then(function(j){if(j&&j.sessionToken){rep("auth-fetch","token captured");try{var k;(k=window).__APP_CONFIG__??(k.__APP_CONFIG__={});k.csrfToken=j.sessionToken;try{window.localStorage?.setItem("agy_session_csrf_token",j.sessionToken);}catch(_){}}return r;});}}return r;});}}catch(_){}return origFetch(input,init);};}var OrigWS=window.WebSocket;if(OrigWS){window.WebSocket=function(url,protocols){rep("ws","new "+url);var ws=protocols!==undefined?new OrigWS(url,protocols):new OrigWS(url);ws.addEventListener("open",function(){rep("ws","open "+url);});ws.addEventListener("error",function(e){rep("ws","error "+url);});ws.addEventListener("close",function(e){rep("ws","close "+url+" "+e.code);});return ws;};}try{var origCreateRoot=window.ReactDOM?.createRoot;if(origCreateRoot){window.ReactDOM.createRoot=function(){rep("react","createRoot called");return origCreateRoot.apply(this,arguments);};}var origRootRender=window.ReactDOM?.createRoot?.prototype?.render;if(origRootRender){window.ReactDOM.createRoot.prototype.render=function(){rep("react","root.render called");return origRootRender.apply(this,arguments);};}}catch(_){}try{if(window.F9){var origF9=window.F9;window.F9=function(){rep("F9","called");try{var r=origF9.apply(this,arguments);rep("F9","returned "+r);return r;}catch(e){rep("F9","threw "+(e.message||e));throw e;}};}}catch(_){}try{if(window.wOe){var origWOe=window.wOe;window.wOe=function(){rep("wOe","called");var p=origWOe.apply(this,arguments);p.then(function(){rep("wOe","resolved");},function(e){rep("wOe","rejected "+(e.message||e));});return p;};}}catch(_){}try{if(window.kxe){var origKxe=window.kxe;window.kxe=function(){rep("kxe","called");var p=origKxe.apply(this,arguments);p.then(function(){rep("kxe","resolved");},function(e){rep("kxe","rejected "+(e.message||e));});return p;};}}catch(_){}<\/script>`;
   const headEnd = /<\/head>/i.exec(html);
   if (headEnd && headEnd.index !== undefined) {
     return html.slice(0, headEnd.index) + script + html.slice(headEnd.index);
@@ -422,6 +422,21 @@ async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortR
   };
 
   const relayServer = http.createServer((req, res) => {
+    if (req.method === "POST" && (req.url ?? "") === "/__gaolda_diag") {
+      const parts: Buffer[] = [];
+      req.on("data", (c: Buffer) => parts.length < 8 && parts.push(c));
+      req.on("end", () => {
+        try {
+          fs.appendFileSync(
+            path.join(process.env.HOME ?? "/tmp", ".gaolda", "run", "agy-diag.log"),
+            `${Buffer.concat(parts).toString("utf8")}\n`,
+          );
+        } catch {}
+        res.writeHead(204);
+        res.end();
+      });
+      return;
+    }
     if (relayClosing) {
       res.writeHead(503, { "Content-Type": "text/plain" });
       res.end("Relay closing");
