@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import path from "node:path";
 import type { Duplex } from "node:stream";
@@ -371,6 +372,23 @@ interface LoopbackPortRelay {
   close: () => Promise<void>;
 }
 
+function injectRelayGuardScript(html: string): string {
+  const script = `<script>(function(){var AGY_HUB_PORTS=new Set();function isAgyHubUrl(url){try{var u=new URL(url,window.location.href);return u.protocol==='http:'&&(u.hostname==='127.0.0.1'||u.hostname==='localhost')&&u.port&&parseInt(u.port,10)>=50000&&parseInt(u.port,10)<=65535;}catch(e){return false;}}function getRelayForHub(hubOrigin){var secret=window.sessionStorage?.getItem('__gaolda_theia_embed')||'';return fetch('/__gaolda_local_relay',{method:'POST',headers:{'content-type':'application/json','x-gaolda-embed':secret},body:JSON.stringify({targetUrl:hubOrigin})}).then(function(r){return r.json();}).then(function(j){return j.relayOrigin;}).catch(function(){return null;});}function rewriteIframe(iframe){var src=iframe.getAttribute('src');if(!src||iframe.__gaoldaRelayDone)return;if(!isAgyHubUrl(src))return;var hubOrigin;try{hubOrigin=new URL(src,window.location.href).origin;}catch(e){return;}getRelayForHub(hubOrigin).then(function(relayOrigin){if(!relayOrigin)return;var u=new URL(src,window.location.href);iframe.setAttribute('src',relayOrigin+u.pathname+u.search+u.hash);iframe.__gaoldaRelayDone=true;console.log('[Gaolda] Rewrote AGY iframe to relay:',relayOrigin);});}function sweep(){var iframes=document.querySelectorAll('iframe[src]');for(var i=0;i<iframes.length;i++){rewriteIframe(iframes[i]);}}if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',sweep);}else{sweep();}var mo=new MutationObserver(sweep);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});})();</script>`;
+  const headEnd = /<\/head>/i.exec(html);
+  if (headEnd && headEnd.index !== undefined) {
+    return html.slice(0, headEnd.index) + script + html.slice(headEnd.index);
+  }
+  const bodyStart = /<body[^>]*>/i.exec(html);
+  if (bodyStart && bodyStart.index !== undefined) {
+    return (
+      html.slice(0, bodyStart.index + bodyStart[0].length) +
+      script +
+      html.slice(bodyStart.index + bodyStart[0].length)
+    );
+  }
+  return script + html;
+}
+
 function injectCsrfCaptureScript(html: string): string {
   const script = `<script>(function(){var rep=function(k,m){try{navigator.sendBeacon("/__gaolda_diag",JSON.stringify({k:k,m:String(m).slice(0,900)}));}catch(_){}};window.addEventListener("message",function(e){var d=e.data;rep("msg","o="+e.origin+" fromParent="+(e.source===window.parent)+" d="+(d&&typeof d==="object"?JSON.stringify(Object.keys(d)).slice(0,120)+" type="+(d.type||d.source||""):typeof d));},true);try{var pp=window.parent.postMessage.bind(window.parent);window.parent.postMessage=function(m,o){rep("out",(m&&typeof m==="object"?JSON.stringify(Object.keys(m)).slice(0,120):typeof m)+" to "+o);return pp(m,o);};}catch(_){}window.addEventListener("error",function(e){rep("error",(e.message||"")+" @"+(e.filename||"")+":"+e.lineno+":"+e.colno);});window.addEventListener("unhandledrejection",function(e){rep("rejection",e.reason&&(e.reason.stack||e.reason.message)||e.reason);});var ce=console.error;console.error=function(){rep("console.error",[].slice.call(arguments).join(" "));return ce.apply(console,arguments);};var cw=console.warn;console.warn=function(){rep("console.warn",[].slice.call(arguments).join(" "));return cw.apply(console,arguments);};[1500,4000,9000].forEach(function(t){setTimeout(function(){rep("snap"+t,"root="+((document.getElementById("root")||{children:[]}).children.length)+" anc="+(location.ancestorOrigins?[].slice.call(location.ancestorOrigins).join(","):"n/a")+" cookie="+(document.cookie?"y":"n")+" csrf="+(window.__APP_CONFIG__?.csrfToken?"y":"n"));},t);});var origFetch=window.fetch&&window.fetch.bind(window);if(origFetch){window.fetch=function(input,init){try{var u=typeof input==="string"?new URL(input,window.location.origin):(input instanceof URL?input:new URL(input.url,window.location.origin));var isAuth=u.pathname==="/auth"||u.pathname==="/auth/mint";if(isAuth||u.origin===window.location.origin){rep("fetch","req "+u.pathname+(init&&init.method?" "+init.method:"")+" auth="+isAuth);return origFetch(input,init).then(function(r){rep("fetch","res "+u.pathname+" "+r.status);if(isAuth){var ct=r.headers.get("content-type")||"";if(ct.includes("application/json")){var cloned=r.clone();return cloned.json().then(function(j){if(j&&j.sessionToken){rep("auth-fetch","token captured");try{var k;(k=window).__APP_CONFIG__??(k.__APP_CONFIG__={});k.csrfToken=j.sessionToken;try{window.localStorage?.setItem("agy_session_csrf_token",j.sessionToken);}catch(_){}}return r;});}}return r;});}}catch(_){}return origFetch(input,init);};}var OrigWS=window.WebSocket;if(OrigWS){window.WebSocket=function(url,protocols){rep("ws","new "+url);var ws=protocols!==undefined?new OrigWS(url,protocols):new OrigWS(url);ws.addEventListener("open",function(){rep("ws","open "+url);});ws.addEventListener("error",function(e){rep("ws","error "+url);});ws.addEventListener("close",function(e){rep("ws","close "+url+" "+e.code);});return ws;};}try{var origCreateRoot=window.ReactDOM?.createRoot;if(origCreateRoot){window.ReactDOM.createRoot=function(){rep("react","createRoot called");return origCreateRoot.apply(this,arguments);};}var origRootRender=window.ReactDOM?.createRoot?.prototype?.render;if(origRootRender){window.ReactDOM.createRoot.prototype.render=function(){rep("react","root.render called");return origRootRender.apply(this,arguments);};}}catch(_){}try{if(window.F9){var origF9=window.F9;window.F9=function(){rep("F9","called");try{var r=origF9.apply(this,arguments);rep("F9","returned "+r);return r;}catch(e){rep("F9","threw "+(e.message||e));throw e;}};}}catch(_){}try{if(window.wOe){var origWOe=window.wOe;window.wOe=function(){rep("wOe","called");var p=origWOe.apply(this,arguments);p.then(function(){rep("wOe","resolved");},function(e){rep("wOe","rejected "+(e.message||e));});return p;};}}catch(_){}try{if(window.kxe){var origKxe=window.kxe;window.kxe=function(){rep("kxe","called");var p=origKxe.apply(this,arguments);p.then(function(){rep("kxe","resolved");},function(e){rep("kxe","rejected "+(e.message||e));});return p;};}}catch(_){}<\/script>`;
   const headEnd = /<\/head>/i.exec(html);
@@ -388,7 +406,13 @@ function injectCsrfCaptureScript(html: string): string {
   return script + html;
 }
 
-function parseValidatedLoopbackRelayTargetPort(rawTargetUrl: unknown): number | null {
+interface ParsedLoopbackTarget {
+  scheme: "http:" | "https:";
+  host: string;
+  port: number;
+}
+
+function parseValidatedLoopbackRelayTarget(rawTargetUrl: unknown): ParsedLoopbackTarget | null {
   if (typeof rawTargetUrl !== "string" || !rawTargetUrl.trim()) {
     return null;
   }
@@ -398,7 +422,7 @@ function parseValidatedLoopbackRelayTargetPort(rawTargetUrl: unknown): number | 
   } catch {
     return null;
   }
-  if (parsed.protocol !== "http:") {
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return null;
   }
   const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
@@ -409,10 +433,15 @@ function parseValidatedLoopbackRelayTargetPort(rawTargetUrl: unknown): number | 
   if (!Number.isInteger(portNum) || portNum < 1024 || portNum > 65535) {
     return null;
   }
-  return portNum;
+  return { scheme: parsed.protocol, host, port: portNum };
 }
 
-async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortRelay> {
+function parseValidatedLoopbackRelayTargetPort(rawTargetUrl: unknown): number | null {
+  const parsed = parseValidatedLoopbackRelayTarget(rawTargetUrl);
+  return parsed ? parsed.port : null;
+}
+
+async function startLoopbackPortRelay(target: ParsedLoopbackTarget): Promise<LoopbackPortRelay> {
   const relaySockets = new Set<Duplex>();
   let relayPort = 0;
   let relayClosing = false;
@@ -420,6 +449,8 @@ async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortR
     relaySockets.add(s);
     s.once("close", () => relaySockets.delete(s));
   };
+
+  const requestModule = target.scheme === "https:" ? https : http;
 
   const relayServer = http.createServer((req, res) => {
     if (req.method === "POST" && (req.url ?? "") === "/__gaolda_diag") {
@@ -460,23 +491,25 @@ async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortR
     if (mayBeHtml) {
       headers["accept-encoding"] = "identity";
     }
-    headers.host = `127.0.0.1:${targetPort}`;
+    const targetOrigin = `${target.scheme}//${target.host}:${target.port}`;
+    headers.host = `${target.host}:${target.port}`;
     if (typeof req.headers.origin === "string") {
-      headers.origin = `http://127.0.0.1:${targetPort}`;
+      headers.origin = targetOrigin;
     }
     if (typeof req.headers.referer === "string") {
       headers.referer = req.headers.referer
-        .replace(`http://127.0.0.1:${relayPort}`, `http://127.0.0.1:${targetPort}`)
-        .replace(`http://localhost:${relayPort}`, `http://127.0.0.1:${targetPort}`);
+        .replace(`http://127.0.0.1:${relayPort}`, targetOrigin)
+        .replace(`http://localhost:${relayPort}`, targetOrigin);
     }
 
-    const upstreamReq = http.request(
+    const upstreamReq = requestModule.request(
       {
-        host: "127.0.0.1",
-        port: targetPort,
+        host: target.host,
+        port: target.port,
         method: req.method,
         path: req.url ?? "/",
         headers,
+        rejectUnauthorized: false,
       },
       (upstreamRes) => {
         const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
@@ -505,6 +538,7 @@ async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortR
           upstreamRes.on("end", () => {
             let body = Buffer.concat(chunks).toString("utf8");
             body = injectCsrfCaptureScript(body);
+            body = injectRelayGuardScript(body);
             const bodyBuf = Buffer.from(body, "utf8");
             outHeaders["content-length"] = String(bodyBuf.length);
             res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.statusMessage, outHeaders);
@@ -531,12 +565,13 @@ async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortR
       clientSocket.destroy();
       return;
     }
-    const upstreamSocket = net.connect(targetPort, "127.0.0.1");
+    const upstreamSocket = net.connect(target.port, target.host);
     track(upstreamSocket);
     const teardown = () => {
       if (!clientSocket.destroyed) clientSocket.destroy();
       if (!upstreamSocket.destroyed) upstreamSocket.destroy();
     };
+    const targetOrigin = `${target.scheme}//${target.host}:${target.port}`;
     upstreamSocket.on("error", teardown);
     clientSocket.on("error", teardown);
     upstreamSocket.once("connect", () => {
@@ -546,9 +581,9 @@ async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortR
         const lower = k.toLowerCase();
         const val =
           lower === "host"
-            ? `127.0.0.1:${targetPort}`
+            ? `${target.host}:${target.port}`
             : lower === "origin"
-              ? `http://127.0.0.1:${targetPort}`
+              ? targetOrigin
               : v;
         if (Array.isArray(val)) {
           for (const item of val) lines.push(`${k}: ${item}`);
@@ -754,7 +789,16 @@ export async function startLoopbackAuthBridge(
     }
 
     const isStaticAsset = isReadOnlyStaticAssetRequest(req, parsedUrl.pathname);
-    if (!isStaticAsset) {
+    const acceptHeader = String(req.headers.accept ?? "").toLowerCase();
+    const mayBeHtml =
+      !isStaticAsset &&
+      (parsedUrl.pathname === "/" ||
+        parsedUrl.pathname.endsWith(".html") ||
+        acceptHeader.includes("text/html"));
+
+    const isDiagEndpoint = req.method === "POST" && parsedUrl.pathname === "/__gaolda_diag";
+
+    if (!isStaticAsset && !mayBeHtml && !isDiagEndpoint) {
       const presented = extractPresentedEmbedSecret(req, parsedUrl);
       if (!verifyTheiaEmbedSecret(presented, embedSecret)) {
         res.writeHead(403, { "Content-Type": "text/plain" });
@@ -771,31 +815,31 @@ export async function startLoopbackAuthBridge(
         if (total <= 16384) chunks.push(c);
       });
       req.on("end", () => {
-        let targetPortNum: number | null = null;
+        let parsedTarget: ParsedLoopbackTarget | null = null;
         try {
           const parsedBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
             targetUrl?: unknown;
           };
-          targetPortNum = parseValidatedLoopbackRelayTargetPort(parsedBody.targetUrl);
+          parsedTarget = parseValidatedLoopbackRelayTarget(parsedBody.targetUrl);
         } catch {
-          targetPortNum = null;
+          parsedTarget = null;
         }
         if (
-          targetPortNum === null ||
-          targetPortNum === targetPort ||
-          targetPortNum === bridgePort
+          parsedTarget === null ||
+          parsedTarget.port === targetPort ||
+          parsedTarget.port === bridgePort
         ) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "Invalid loopback target" }));
           return;
         }
-        let pending = relaysByTargetPort.get(targetPortNum);
+        let pending = relaysByTargetPort.get(parsedTarget.port);
         if (!pending) {
-          pending = startLoopbackPortRelay(targetPortNum).catch((err) => {
-            relaysByTargetPort.delete(targetPortNum as number);
+          pending = startLoopbackPortRelay(parsedTarget).catch((err) => {
+            relaysByTargetPort.delete(parsedTarget.port);
             throw err;
           });
-          relaysByTargetPort.set(targetPortNum, pending);
+          relaysByTargetPort.set(parsedTarget.port, pending);
         }
         void pending
           .then((relay) => {
@@ -809,13 +853,6 @@ export async function startLoopbackAuthBridge(
       });
       return;
     }
-
-    const acceptHeader = String(req.headers.accept ?? "").toLowerCase();
-    const mayBeHtml =
-      !isStaticAsset &&
-      (parsedUrl.pathname === "/" ||
-        parsedUrl.pathname.endsWith(".html") ||
-        acceptHeader.includes("text/html"));
 
     const upstreamPath = stripEmbedParamRaw(rawUrl);
     const upstreamHeaders = rewriteUpstreamHeaders(
@@ -889,7 +926,7 @@ export async function startLoopbackAuthBridge(
           });
           upstreamRes.on("end", () => {
             const html = Buffer.concat(chunks).toString("utf8");
-            const injected = injectHtmlBootstrapScript(html);
+            const injected = injectRelayGuardScript(injectHtmlBootstrapScript(html));
             const buf = Buffer.from(injected, "utf8");
             const { "transfer-encoding": _te, ...cleanOutHeaders } = outHeaders;
             cleanOutHeaders["content-length"] = String(buf.byteLength);
@@ -959,7 +996,7 @@ export async function startLoopbackAuthBridge(
     }
 
     const upstreamPath = stripEmbedParamRaw(rawUpgradeUrl);
-    const upstreamSocket = net.connect(targetPort, "127.0.0.1");
+    const upstreamSocket = net.connect(Number(parsedUrl.port), parsedUrl.hostname);
     trackSocket(upstreamSocket);
 
     const teardown = () => {
@@ -974,7 +1011,7 @@ export async function startLoopbackAuthBridge(
       const upstreamHeaders = rewriteUpstreamHeaders(
         req.headers,
         bridgePort,
-        targetPort,
+        Number(parsedUrl.port),
         capturedToken,
       );
       const headerLines: string[] = [`${req.method ?? "GET"} ${upstreamPath} HTTP/1.1`];
