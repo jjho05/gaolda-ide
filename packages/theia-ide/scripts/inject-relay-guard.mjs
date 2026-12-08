@@ -1,12 +1,12 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const projectRoot = path.resolve(__dirname, '..');
+const projectRoot = path.resolve(__dirname, "..");
 
-const indexHtmlPath = path.join(projectRoot, 'lib', 'frontend', 'index.html');
+const indexHtmlPath = path.join(projectRoot, "lib", "frontend", "index.html");
 
 const relayGuardScript = `<script>
 (function() {
@@ -67,20 +67,20 @@ const relayGuardScript = `<script>
 </script>`;
 
 try {
-  let html = fs.readFileSync(indexHtmlPath, 'utf8');
-  if (html.includes('AGY_HUB_PORTS')) {
-    console.log('Relay guard already injected');
+  let html = fs.readFileSync(indexHtmlPath, "utf8");
+  if (html.includes("AGY_HUB_PORTS")) {
+    console.log("Relay guard already injected");
     process.exit(0);
   }
-  const headEnd = html.indexOf('</head>');
+  const headEnd = html.indexOf("</head>");
   if (headEnd === -1) {
-    console.error('Could not find </head> in index.html');
+    console.error("Could not find </head> in index.html");
     process.exit(1);
   }
   html = html.slice(0, headEnd) + relayGuardScript + html.slice(headEnd);
-  fs.writeFileSync(indexHtmlPath, html, 'utf8');
-  console.log('Relay guard script injected into index.html');
+  fs.writeFileSync(indexHtmlPath, html, "utf8");
+  console.log("Relay guard script injected into index.html");
 } catch (err) {
-  console.error('Failed to inject relay guard:', err);
+  console.error("Failed to inject relay guard:", err);
   process.exit(1);
 }
