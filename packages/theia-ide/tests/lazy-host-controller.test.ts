@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { IdeHostStatusSchema } from "@gaolda/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type IdeHostProcess, LazyIdeHostController } from "../src/lazy-host-controller.js";
@@ -946,6 +947,24 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
         res.end("<html><body>relayed</body></html>");
         return;
       }
+      if (pathname === "/gzip-if-accepted") {
+        const acceptsGzip = /gzip/i.test(String(req.headers["accept-encoding"] ?? ""));
+        const body = Buffer.from("<html><body>relayed gzip</body></html>", "utf8");
+        res.setHeader("x-seen-accept-encoding", String(req.headers["accept-encoding"] ?? ""));
+        if (acceptsGzip) {
+          const compressed = gzipSync(body);
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Encoding": "gzip",
+            "Content-Length": String(compressed.byteLength),
+          });
+          res.end(compressed);
+        } else {
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.end(body);
+        }
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end("<html><body>relayed</body></html>");
     });
@@ -1010,6 +1029,16 @@ describe("Gaolda Theia package config & P2 Neutral Graphite Dark theme (Paso 0.1
       expect(plain.headers.get("content-security-policy")).toContain(
         "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* tauri://localhost",
       );
+
+      // HTML is buffered for script injection, so the relay must not let the browser
+      // decode a compressed body that was already converted to plain UTF-8.
+      const gzipProbe = await fetch(`${relayJson.relayOrigin}/gzip-if-accepted`, {
+        headers: { Accept: "text/html" },
+      });
+      expect(gzipProbe.status).toBe(200);
+      expect(gzipProbe.headers.get("x-seen-accept-encoding")).toBe("identity");
+      expect(gzipProbe.headers.get("content-encoding")).toBeNull();
+      expect(await gzipProbe.text()).toContain("relayed gzip");
     } finally {
       await bridge.close();
       await new Promise<void>((resolve) => fakeTheia.close(() => resolve()));

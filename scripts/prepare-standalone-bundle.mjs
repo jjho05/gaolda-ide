@@ -307,6 +307,10 @@ export function prepareStandaloneBundle(options = {}) {
 
     fs.mkdirSync(binariesDir, { recursive: true });
     fs.mkdirSync(resourcesDir, { recursive: true });
+    // Overwriting a signed Mach-O in place keeps the destination inode and can
+    // leave macOS executing it with SIGKILL. Remove it first so the sidecar gets
+    // a fresh inode, then copy the clean Node binary.
+    fs.rmSync(sidecarDestPath, { force: true });
     fs.copyFileSync(nodeBinaryPath, sidecarDestPath);
     if (!targetTriple.includes("windows")) {
       fs.chmodSync(sidecarDestPath, 0o755);

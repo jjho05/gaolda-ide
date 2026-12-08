@@ -1,57 +1,53 @@
 {
-    "$schema": "https://schema.tauri.app/config/2",
-    "productName": "Gaolda IDE",
-    "version": "0.1.0",
-    "identifier": "com.gaolda.ide",
-    "build": {
-        "beforeDevCommand": "pnpm --filter @gaolda/app-ui dev",
-        "devUrl": "http://localhost:5173",
-        "beforeBuildCommand": "pnpm --filter @gaolda/app-ui build",
-        "frontendDist": "../../../packages/app-ui/dist"
-    },
-    "app": {
-        "windows": [
-            {
-                "label": "main",
-                "title": "Gaolda IDE",
-                "minWidth": 720,
-                "minHeight": 520,
-                "visible": false,
-                "resizable": true
-            }
-        ],
-        "security": {
-            "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*; frame-src http://127.0.0.1:* http://localhost:*"
-        }
-    },
-    "bundle": {
-        "active": true,
-        "targets": "all",
-        "icon": [
-            "icons/32x32.png",
-            "icons/128x128.png",
-            "icons/128x128@2x.png",
-            "icons/icon.icns",
-            "icons/icon.ico"
-        ],
-        "externalBin": [
-            "binaries/gaolda-daemon"
-        ],
-        "resources": [
-            "resources/daemon/dist/**/*",
-            "resources/daemon/node_modules/**/*",
-            "resources/daemon/package.json"
-        ]
-    },
-    "plugins": {
-        "updater": {
-            "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCMTI3RUIyQjMxQkY2OTgKUldTWTlodXpzbjRTcXdsVTRiemhFTlhOV2xmbEJhTE9KcVpNTnVUSE1jWHBxbERLS3dHWXhoaTMK",
-            "endpoints": [
-                "https://github.com/jjho05/gaolda-ide/releases/latest/download/latest.json"
-            ],
-            "windows": {
-                "installMode": "passive"
-            }
-        }
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Gaolda IDE",
+  "version": "0.1.0",
+  "identifier": "com.gaolda.ide",
+  "build": {
+    "beforeDevCommand": "pnpm --filter @gaolda/app-ui dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "pnpm --filter @gaolda/app-ui build",
+    "frontendDist": "../../../packages/app-ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Gaolda IDE",
+        "minWidth": 720,
+        "minHeight": 520,
+        "visible": false,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*; frame-src http://127.0.0.1:* http://localhost:*"
     }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "externalBin": ["binaries/gaolda-node"],
+    "resources": [
+      "resources/daemon/dist/**/*",
+      "resources/daemon/node_modules/**/*",
+      "resources/daemon/package.json"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCMTI3RUIyQjMxQkY2OTgKUldTWTlodXpzbjRTcXdsVTRiemhFTlhOV2xmbEJhTE9KcVpNTnVUSE1jWHBxbERLS3dHWXhoaTMK",
+      "endpoints": ["https://github.com/jjho05/gaolda-ide/releases/latest/download/latest.json"],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
 }

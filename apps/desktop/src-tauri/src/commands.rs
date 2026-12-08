@@ -523,6 +523,12 @@ pub fn find_daemon_entrypoint_with_resources(
                 .join("dist")
                 .join("index.js"),
             root.join("daemon").join("dist").join("index.js"),
+            // `tauri.conf.json` keeps the `resources/` prefix when copying the daemon
+            // bundle, so the entrypoint lands at `$RESOURCE/resources/daemon/dist`.
+            root.join("resources")
+                .join("daemon")
+                .join("dist")
+                .join("index.js"),
         ];
         for candidate in candidates {
             if candidate.is_file() {
@@ -2058,6 +2064,29 @@ mod tests {
             Some(&fake_exe_dir),
             &[ws_root],
         );
+        assert_eq!(resolved, Some(bundled_entry));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn finds_daemon_under_tauri_resources_prefix() {
+        let base =
+            std::env::temp_dir().join(format!("gaolda-tauri-resprefix-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // Tauri preserves the configured `resources/` prefix when bundling,
+        // so `resources/daemon/dist/index.js` lands at `$RESOURCE/resources/daemon/...`.
+        let res_dir = base.join("Contents/Resources");
+        let bundled_entry = res_dir.join("resources/daemon/dist/index.js");
+        fs::create_dir_all(bundled_entry.parent().unwrap()).expect("create res dir");
+        fs::write(&bundled_entry, "// bundled").expect("write bundled");
+
+        let exe_dir = base.join("Contents/MacOS");
+        fs::create_dir_all(&exe_dir).expect("create exe dir");
+
+        let resolved =
+            find_daemon_entrypoint_with_resources(Some(&res_dir), Some(&exe_dir), &[]);
         assert_eq!(resolved, Some(bundled_entry));
 
         let _ = fs::remove_dir_all(&base);

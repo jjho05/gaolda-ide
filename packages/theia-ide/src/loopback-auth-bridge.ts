@@ -379,7 +379,11 @@ function injectCsrfCaptureScript(html: string): string {
   }
   const bodyStart = /<body[^>]*>/i.exec(html);
   if (bodyStart && bodyStart.index !== undefined) {
-    return html.slice(0, bodyStart.index + bodyStart[0].length) + script + html.slice(bodyStart.index + bodyStart[0].length);
+    return (
+      html.slice(0, bodyStart.index + bodyStart[0].length) +
+      script +
+      html.slice(bodyStart.index + bodyStart[0].length)
+    );
   }
   return script + html;
 }
@@ -423,12 +427,23 @@ async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortR
       res.end("Relay closing");
       return;
     }
+    const acceptHeader = String(req.headers.accept ?? "").toLowerCase();
+    const requestPath = (req.url ?? "/").split("?", 1)[0] ?? "/";
+    const mayBeHtml =
+      requestPath === "/" || requestPath.endsWith(".html") || acceptHeader.includes("text/html");
     const headers: http.OutgoingHttpHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) {
       if (v === undefined) continue;
       const lower = k.toLowerCase();
       if (lower === "host" || lower === "origin" || lower === "referer") continue;
+      // The HTML branch below buffers and rewrites the body, so compressed upstream
+      // bodies cannot be forwarded verbatim: forcing identity avoids sending a
+      // plain-text body that still claims `content-encoding: gzip`.
+      if (mayBeHtml && lower === "accept-encoding") continue;
       headers[k] = v;
+    }
+    if (mayBeHtml) {
+      headers["accept-encoding"] = "identity";
     }
     headers.host = `127.0.0.1:${targetPort}`;
     if (typeof req.headers.origin === "string") {
@@ -449,21 +464,24 @@ async function startLoopbackPortRelay(targetPort: number): Promise<LoopbackPortR
         headers,
       },
       (upstreamRes) => {
+        const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
+        const isHtml = ct.includes("text/html");
         const outHeaders: http.OutgoingHttpHeaders = {};
         for (const [k, v] of Object.entries(upstreamRes.headers)) {
           if (v === undefined) continue;
           const lower = k.toLowerCase();
           if (lower === "x-frame-options") continue;
+          // The HTML branch buffers and rewrites the body as plain UTF-8, so upstream
+          // framing/encoding headers cannot be forwarded verbatim.
+          if (isHtml && (lower === "transfer-encoding" || lower === "content-encoding")) {
+            continue;
+          }
           outHeaders[k] = v;
         }
-        const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
-        const isHtml = ct.includes("text/html");
         if (isHtml) {
           outHeaders["content-security-policy"] = mergeFrameAncestorsCsp(
             outHeaders["content-security-policy"],
           );
-          // Remove transfer-encoding since we'll buffer and send full body with content-length
-          delete outHeaders["transfer-encoding"];
         }
 
         if (isHtml) {
