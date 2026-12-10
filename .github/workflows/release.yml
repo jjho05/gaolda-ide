@@ -148,11 +148,11 @@ jobs:
             "- **Cursor Layer (`⌘⌥K` / `⌘⌥I` / `Tab`) & Safety Guards**: Editor-synced Inline Edit & multi-file Composer with automatic `.gaolda/rollback/` snapshots, bounded big-doc diffing, Anti-SSRF context protection, and safe Git conflict auto-abort.",
             "- **Full MCP (`tools/call` + SSE), Dual Spec Graph & Browser Preview On-Demand**: Real Spec Graph worker execution in worktrees and zero-Chromium loopback CDP preview.",
             "- **Hardened & Verified**: Passed zero-telemetry (0), license (0), 8 GB Eco offline rehearsal, Rust tests, and 18/18 Extreme Chaos QA scenarios (`C01`–`C18`).",
-            "- **Native Desktop Installers & Auto-Updates**: `.dmg` (Apple Silicon & Intel), `.AppImage` / `.deb` (Linux x64 & ARM64), and `.msi` / `.exe` (Windows x64 & ARM64) with signed in-app updates via `tauri-plugin-updater` (disabled in Offline Mode).",
+            "- **Native Desktop Installers & Auto-Updates**: `.dmg` (Apple Silicon & Intel), `.deb` / `.rpm` / `.AppImage` (Linux x64 & ARM64), and `.msi` / `.exe` (Windows x64 & ARM64) with signed in-app updates via `tauri-plugin-updater` (disabled in Offline Mode).",
             "",
             "### First-run notes (unsigned OS binaries)",
             "- **macOS (`.dmg`)**: If Gatekeeper blocks launch, run `xattr -cr \"/Applications/Gaolda IDE.app\"` or right-click → **Open**.",
-            "- **Linux (`.AppImage` / `.deb`)**: Run `chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage` or `sudo apt install ./gaolda-ide*.deb`.",
+            "- **Linux (`.deb` / `.rpm` / `.AppImage`)**: Run `bash INSTALAR-Linux.sh`, or `sudo apt install ./Gaolda*.deb` (Ubuntu/Debian), `sudo dnf install ./Gaolda*.rpm` (Fedora), or `chmod +x Gaolda*.AppImage && ./Gaolda*.AppImage`.",
             "- **Windows (`.msi` / `.exe`)**: On SmartScreen, click **More info → Run anyway**.",
           ].join("\n");
           (async () => {
@@ -201,11 +201,11 @@ jobs:
             platform: macos-15-intel
             target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin --config src-tauri/tauri.standalone.conf.json"
-          - label: Linux x64 (.AppImage / .deb)
+          - label: Linux x64 (.deb / .rpm / .AppImage)
             platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             args: "--config src-tauri/tauri.standalone.conf.json"
-          - label: Linux ARM64 (.AppImage / .deb)
+          - label: Linux ARM64 (.deb / .rpm / .AppImage)
             platform: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             args: "--config src-tauri/tauri.standalone.conf.json"
@@ -280,16 +280,24 @@ jobs:
       - name: Stage standalone zero-Node sidecar & manifest
         run: node scripts/prepare-standalone-bundle.mjs --target=${{ matrix.target }}
 
-      - name: Enable signed updater artifacts when signing key secret is configured
+      - name: Resolve Tauri build args (signed updater artifacts, Linux bundle split)
         shell: bash
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
+          ARGS="${{ matrix.args }}"
           if [ "$HAS_SIGNING_KEY" = "true" ]; then
-            echo "TAURI_BUILD_ARGS=${{ matrix.args }} --config src-tauri/tauri.updater.conf.json" >> "$GITHUB_ENV"
+            ARGS="$ARGS --config src-tauri/tauri.updater.conf.json"
           else
             echo "::notice::TAURI_SIGNING_PRIVATE_KEY secret not set; skipping .sig and latest.json updater artifact generation."
-            echo "TAURI_BUILD_ARGS=${{ matrix.args }}" >> "$GITHUB_ENV"
+          fi
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            # linuxdeploy (AppImage) can fail on the bundled daemon node_modules. Ship .deb/.rpm
+            # from the main step so Linux always gets installers; the AppImage is tried below.
+            echo "TAURI_BUILD_ARGS=$ARGS --bundles deb,rpm" >> "$GITHUB_ENV"
+            echo "TAURI_APPIMAGE_ARGS=$ARGS --bundles appimage --verbose" >> "$GITHUB_ENV"
+          else
+            echo "TAURI_BUILD_ARGS=$ARGS" >> "$GITHUB_ENV"
           fi
 
       - name: Build Tauri installers & upload to GitHub Release
@@ -312,13 +320,35 @@ jobs:
             - **Cursor Layer (`⌘⌥K` / `⌘⌥I` / `Tab`) & Safety Guards**: Editor-synced Inline Edit & multi-file Composer with automatic `.gaolda/rollback/` snapshots, bounded big-doc diffing, Anti-SSRF context protection, and safe Git conflict auto-abort.
             - **Full MCP (`tools/call` + SSE), Dual Spec Graph & Browser Preview On-Demand**: Real Spec Graph worker execution in worktrees and zero-Chromium loopback CDP preview.
             - **Hardened & Verified**: Passed zero-telemetry (0), license (0), 8 GB Eco offline rehearsal, 19 Rust tests, and 18/18 Extreme Chaos QA scenarios (`C01`–`C18`).
-            - **Native Desktop Installers & Auto-Updates**: `.dmg` (Apple Silicon & Intel), `.AppImage` / `.deb` (Linux x64 & ARM64), and `.msi` / `.exe` (Windows x64 & ARM64) with signed in-app updates via `tauri-plugin-updater` (disabled in Offline Mode).
+            - **Native Desktop Installers & Auto-Updates**: `.dmg` (Apple Silicon & Intel), `.deb` / `.rpm` / `.AppImage` (Linux x64 & ARM64), and `.msi` / `.exe` (Windows x64 & ARM64) with signed in-app updates via `tauri-plugin-updater` (disabled in Offline Mode).
 
             ### First-run notes (unsigned OS binaries)
             - **macOS (`.dmg`)**: If Gatekeeper blocks launch, run `xattr -cr "/Applications/Gaolda IDE.app"` or right-click → **Open**.
-            - **Linux (`.AppImage` / `.deb`)**: Run `chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage` or `sudo apt install ./gaolda-ide*.deb`.
+            - **Linux (`.deb` / `.rpm` / `.AppImage`)**: Run `bash INSTALAR-Linux.sh`, or `sudo apt install ./Gaolda*.deb` (Ubuntu/Debian), `sudo dnf install ./Gaolda*.rpm` (Fedora), or `chmod +x Gaolda*.AppImage && ./Gaolda*.AppImage`.
             - **Windows (`.msi` / `.exe`)**: On SmartScreen, click **More info → Run anyway**.
           releaseDraft: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release }}
           prerelease: ${{ contains(needs.preflight.outputs.release_tag, '-') }}
           includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           args: ${{ env.TAURI_BUILD_ARGS }}
+
+      # Best effort: a linuxdeploy failure must not block the .deb/.rpm already uploaded above.
+      # --verbose surfaces linuxdeploy's own output; NO_STRIP avoids the common strip failure
+      # on prebuilt binaries, and APPIMAGE_EXTRACT_AND_RUN removes the FUSE requirement.
+      - name: Build Linux AppImage (best effort) & upload to GitHub Release
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        with:
+          projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          tagName: ${{ needs.preflight.outputs.release_tag }}
+          releaseName: "Gaolda IDE ${{ needs.preflight.outputs.release_tag }}"
+          releaseDraft: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release }}
+          prerelease: ${{ contains(needs.preflight.outputs.release_tag, '-') }}
+          includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          args: ${{ env.TAURI_APPIMAGE_ARGS }}

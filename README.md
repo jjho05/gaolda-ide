@@ -38,7 +38,7 @@
 |---|---|---|
 | **Windows** (x64 / ARM64) | `.exe` o `.msi` en [Releases](https://github.com/jjho05/gaolda-ide/releases) | Doble clic en `INSTALAR-Windows.bat` |
 | **macOS** (Apple Silicon / Intel) | `.dmg` en [Releases](https://github.com/jjho05/gaolda-ide/releases) | Clic derecho → Abrir en `INSTALAR-Mac.command` |
-| **Linux** (x64 / ARM64) | `.AppImage` o `.deb` en [Releases](https://github.com/jjho05/gaolda-ide/releases) | `bash INSTALAR-Linux.sh` |
+| **Linux** (x64 / ARM64) | `.deb`, `.rpm` o `.AppImage` en [Releases](https://github.com/jjho05/gaolda-ide/releases) | `bash INSTALAR-Linux.sh` |
 
 Los instaladores de un clic detectan tu sistema, descargan la versión más reciente y la instalan. Guía completa, primera apertura y compilación desde el código: **[INSTALAR.md](INSTALAR.md)**.
 

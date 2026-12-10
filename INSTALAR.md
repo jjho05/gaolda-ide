@@ -20,7 +20,8 @@ Entra a **[Releases](https://github.com/jjho05/gaolda-ide/releases)** y descarga
 | macOS Apple Silicon (M1, M2, M3, M4) | `..._aarch64.dmg` | Abre el `.dmg` y arrastra **Gaolda IDE** a **Aplicaciones** |
 | macOS Intel | `..._x64.dmg` | Igual que el anterior |
 | Linux (Ubuntu, Debian) | `..._amd64.deb` | `sudo apt install ./Gaolda*.deb` |
-| Linux (cualquier distribución) | `..._amd64.AppImage` | `chmod +x Gaolda*.AppImage` y luego `./Gaolda*.AppImage` |
+| Linux (Fedora, RHEL, openSUSE) | `...x86_64.rpm` | `sudo dnf install ./Gaolda*.rpm` |
+| Linux (cualquier distribución) | `..._amd64.AppImage` (si está publicado) | `chmod +x Gaolda*.AppImage` y luego `./Gaolda*.AppImage` |
 
 En equipos ARM con Linux, busca los archivos con `aarch64` o `arm64` en el nombre.
 
@@ -40,7 +41,7 @@ En equipos ARM con Linux, busca los archivos con `aarch64` o `arm64` en el nombr
 
 El instalador detecta tu sistema y tu procesador, descarga la versión más reciente desde Releases, la instala y abre Gaolda IDE.
 
-- **Linux:** por defecto instala la AppImage en tu usuario, sin `sudo`. Para instalar el paquete `.deb`, usa `bash INSTALAR-Linux.sh --deb`.
+- **Linux:** por defecto instala la AppImage en tu usuario, sin `sudo`. Si no hay AppImage publicada, instala el paquete de tu sistema: `.deb` con apt o `.rpm` con dnf, yum o zypper (pide tu contraseña). Para elegir el formato, usa `--appimage`, `--deb` o `--rpm`.
 - **Probar sin instalar nada:** agrega `--dry-run` (Mac y Linux) o `-DryRun` (Windows) para ver qué archivo se descargaría.
 
 > El ZIP del repositorio contiene el código fuente, no la aplicación compilada. Por eso el instalador de un clic descarga la aplicación ya lista desde Releases. Si todavía no hay ninguna versión publicada, te lo indicará; en ese caso usa la opción 3.
