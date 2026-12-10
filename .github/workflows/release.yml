@@ -189,6 +189,8 @@ jobs:
     needs: [preflight, prepare-release]
     if: always() && needs.preflight.result == 'success' && needs.prepare-release.result == 'success'
     runs-on: ${{ matrix.platform }}
+    # Slowest healthy job (Windows ARM64) takes ~35 min; cap hangs instead of the 6 h default.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -200,7 +202,8 @@ jobs:
           - label: macOS Intel (.dmg)
             platform: macos-15-intel
             target: x86_64-apple-darwin
-            args: "--target x86_64-apple-darwin --config src-tauri/tauri.standalone.conf.json"
+            # --verbose: the v0.1.3 Intel build hung >75 min in this step and left no log.
+            args: "--target x86_64-apple-darwin --config src-tauri/tauri.standalone.conf.json --verbose"
           - label: Linux x64 (.deb / .rpm / .AppImage)
             platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -301,6 +304,8 @@ jobs:
           fi
 
       - name: Build Tauri installers & upload to GitHub Release
+        # A step timeout ends a hung build while the runner can still upload its log.
+        timeout-minutes: 60
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -337,6 +342,7 @@ jobs:
       - name: Build Linux AppImage (best effort) & upload to GitHub Release
         if: runner.os == 'Linux'
         continue-on-error: true
+        timeout-minutes: 20
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
