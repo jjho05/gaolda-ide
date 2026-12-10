@@ -76,8 +76,15 @@ jobs:
           workspaces: apps/desktop/src-tauri
       - name: Install Linux WebKitGTK / Tauri v2 dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 5
+          done
       - name: Stage standalone daemon resources for Tauri build script
         run: node scripts/prepare-standalone-bundle.mjs
       - name: Run Rust / Tauri desktop tests
@@ -251,8 +258,15 @@ jobs:
       - name: Install Linux WebKitGTK / Tauri v2 build dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 5
+          done
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile || pnpm install
