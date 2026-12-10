@@ -31,8 +31,24 @@ const MUTATION_TOOL_NAMES = new Set([
   "str_replace",
 ]);
 
+const INSPECTION_TOOL_NAMES = new Set([
+  "read",
+  "read_file",
+  "read_image",
+  "glob",
+  "grep",
+  "ls",
+  "list_dir",
+  "find_files",
+  "pwsh",
+  "bash",
+  "powershell",
+  "terminal",
+]);
+
 const EDIT_RETRY_MARKER = "[GAOLDA_EDIT_RETRY]";
 const MAX_PROXY_BODY_BYTES = 16 * 1024 * 1024;
+const MIN_LOCAL_OUTPUT_TOKENS = 1024;
 
 function prependOrMergeSystemMessage(messages: unknown[], content: string): unknown[] {
   const first = messages[0];
@@ -54,7 +70,16 @@ const AFFIRMATIVE_FOLLOWUP_REGEX =
   /^(?:[¡¿\s])*(?:s[ií]|yes|ok|okay|vale|dale|hazlo|adelante|por\s+favor|claro|confirmo|do\s+it|go\s+ahead|apply|save)(?:\s+(?:guarda(?:lo)?|aplica(?:lo)?|hazlo|corrig[ea](?:lo)?|edita(?:lo)?|por\s+favor))?(?:[!?.¡¿,\s]*)$/i;
 
 const FAKE_COMPLETION_OR_DEFER_REGEX =
-  /(?:ha sido actualizado|fue actualizado|archivo actualizado|he corregido|he actualizado|se ha guardado|guardado correctamente|has been updated|file (?:is |was )?updated|i have (?:updated|fixed|edited|saved)|te gustar[ií]a que lo guarde|quieres que lo guarde|deseas que lo guarde|please confirm|confirm if|you can use the .*(?:edit|write).* (?:function|tool)|puedes usar la herramienta)/i;
+  /(?:ha sido actualizado|fue actualizado|archivo actualizado|he corregido|he actualizado|se ha guardado|guardado correctamente|aqu[ií] est[aá] el c[oó]digo corregido|c[oó]digo corregido|has been updated|file (?:is |was )?updated|i have (?:updated|fixed|edited|saved)|here is the (?:corrected|updated|fixed) code|te gustar[ií]a que lo guarde|quieres que lo guarde|deseas que lo guarde|please confirm|confirm if|you can use the .*(?:edit|write).* (?:function|tool)|puedes usar la herramienta)/i;
+
+const ASKING_USER_FOR_CONTEXT_REGEX =
+  /(?:proporci[oó]n(?:a|ame|e|enme)\s+el\s+(?:contenido|c[oó]digo|archivo|error)|compart(?:e|eme)\s+el\s+(?:contenido|c[oó]digo|archivo|error)|env[ií]a(?:me)?\s+el\s+(?:contenido|c[oó]digo|archivo|error)|pega\s+(?:el|tu)\s+(?:c[oó]digo|archivo|error)|(?:necesito|requiero)\s+(?:ver|que\s+me\s+(?:des|env[ií]es|compartas|muestres|proporciones))\s+el\s+(?:contenido|c[oó]digo|archivo|error)|no\s+(?:tengo|veo|puedo\s+ver|tengo\s+acceso\s+a)\s+(?:el\s+)?(?:contenido|c[oó]digo|archivo|error)|(?:provide|share|paste|send|show)(?:\s+me)?\s+the\s+(?:current\s+)?(?:file|code|contents?|error)|i\s+(?:don't|do\s+not|cannot|can't)\s+(?:have|see|access)\s+the\s+(?:file|code|contents?|error))/i;
+
+const WORKSPACE_SUBJECT_REGEX =
+  /(?:\b(?:archivo|fichero|carpeta|directorio|proyecto|entorno(?:\s+de\s+trabajo)?|workspace|c[oó]digo|programa|script|m[oó]dulo|error|fall[ao]|bug|traceback|excepci[oó]n|sintaxis|terminal|consola|salida|file|folder|directory|project|code|program)\b|\.[A-Za-z0-9]{1,8}\b)/i;
+
+const WORKSPACE_ACTION_REGEX =
+  /\b(revis[ae]\w*|lee\w*|le[ea]\w*|analiz[ae]\w*|diagnostic[ae]\w*|verific[ae]\w*|chec[ae]\w*|inspeccion[ae]\w*|explor[ae]\w*|list[ae]\w*|busc[ae]\w*|encuentr[ae]\w*|ejecut[ae]\w*|corr[ea]\w*|prueb[ae]\w*|depur[ae]\w*|corrig[ea]\w*|arregl[ae]\w*|solucion[ae]\w*|detect[ae]\w*|qu[eé]\s+(?:error|fall[ao]|tiene|hay|pasa)|cu[aá]l\s+es\s+el\s+error|por\s+qu[eé]\s+(?:no\s+funciona|falla|da\s+error)|no\s+funciona|roto|read\w*|check\w*|inspect\w*|analy[sz]\w*|diagnos\w*|verif\w*|explor\w*|list\w*|find\w*|search\w*|run\w*|test\w*|debug\w*|fix\w*|detect\w*|broken|not\s+working)\b/i;
 
 const GREETING_ONLY_REGEX =
   /^(?:[¡¿\s])*(?:hola+|buen(?:os|as)\s+(?:d[ií]as|tardes|noches)|qu[eé]\s+tal|c[oó]mo\s+est[aá]s|hey+|hi+|hello+|good\s+(?:morning|afternoon|evening)|gracias|muchas\s+gracias|ok|vale|perfecto|listo)(?:\s+(?:agente|gaolda|amigo))?(?:[!?.¡¿,\s]*)$/i;
@@ -363,6 +388,42 @@ export function normalizeToolCallArgsObject(
     }
   }
 
+  if (toolName === "glob") {
+    if (argsObject.pattern === undefined) {
+      for (const alias of ["glob", "query", "path"] as const) {
+        if (typeof argsObject[alias] === "string") {
+          argsObject.pattern = argsObject[alias];
+          Reflect.deleteProperty(argsObject, alias);
+          break;
+        }
+      }
+    }
+  }
+
+  if (toolName === "ls" || toolName === "list_dir") {
+    if (argsObject.path === undefined) {
+      for (const alias of ["dir", "directory", "folder", "target"] as const) {
+        if (typeof argsObject[alias] === "string") {
+          argsObject.path = argsObject[alias];
+          Reflect.deleteProperty(argsObject, alias);
+          break;
+        }
+      }
+    }
+  }
+
+  if (toolName === "pwsh" || toolName === "bash" || toolName === "powershell") {
+    if (argsObject.command === undefined) {
+      for (const alias of ["cmd", "script"] as const) {
+        if (typeof argsObject[alias] === "string") {
+          argsObject.command = argsObject[alias];
+          Reflect.deleteProperty(argsObject, alias);
+          break;
+        }
+      }
+    }
+  }
+
   // Strip accidental chat-mention '@' prefix from file paths (e.g. "@hola.py" -> "hola.py").
   for (const key of ["file_path", "path"] as const) {
     const val = argsObject[key];
@@ -377,21 +438,216 @@ export function normalizeToolCallArgsObject(
   return argsObject;
 }
 
-function normalizeToolCallArgsJson(toolName: string, rawArguments: string): string {
+export interface LocalToolMessageContext {
+  readContents: string[];
+  recentFilePath?: string;
+}
+
+const DSH_EOF_FOOTER_REGEX = /(?:\r?\n)+\(End of file[^)\r\n]*\)\s*$/i;
+const DSH_LINE_PREFIX_REGEX = /^\d+:\s?/;
+
+function stripDshReadEofFooter(text: string): string {
+  return text.replace(DSH_EOF_FOOTER_REGEX, "");
+}
+
+function stripDshReadLinePrefixes(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.replace(DSH_LINE_PREFIX_REGEX, ""))
+    .join("\n");
+}
+
+function stripLeadingChatMention(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  const match = /^@([^@\s]+\.[A-Za-z0-9]{1,8})$/.exec(trimmed);
+  return match?.[1] ?? trimmed;
+}
+
+/**
+ * Extracts prior DSH `read` `<content>` blocks and the most recently referenced
+ * file path from OpenAI chat history so local model `edit` / `write` calls can be
+ * reconciled automatically.
+ */
+export function extractLocalToolMessageContext(messages: unknown): LocalToolMessageContext {
+  const readContents: string[] = [];
+  let recentFilePath: string | undefined;
+  if (!Array.isArray(messages)) {
+    return { readContents };
+  }
+
+  let lastUserText = "";
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") continue;
+    const rec = msg as {
+      role?: unknown;
+      content?: unknown;
+      tool_calls?: Array<{ function?: { name?: unknown; arguments?: unknown } }>;
+    };
+    if (rec.role === "user") {
+      const cleaned = stripInjectedContextTags(extractMessageText(rec.content));
+      if (cleaned.length > 0) {
+        lastUserText = cleaned;
+      }
+    } else if (rec.role === "assistant" && Array.isArray(rec.tool_calls)) {
+      for (const tc of rec.tool_calls) {
+        const name = typeof tc.function?.name === "string" ? tc.function.name : "";
+        if (!MUTATION_TOOL_NAMES.has(name) && name !== "read" && name !== "read_file") continue;
+        const rawArgs = tc.function?.arguments;
+        if (typeof rawArgs === "string") {
+          try {
+            const parsed = JSON.parse(rawArgs) as { file_path?: unknown; path?: unknown };
+            const candidate =
+              typeof parsed.file_path === "string"
+                ? parsed.file_path
+                : typeof parsed.path === "string"
+                  ? parsed.path
+                  : undefined;
+            if (candidate && candidate.trim().length > 0) {
+              recentFilePath = stripLeadingChatMention(candidate);
+            }
+          } catch {
+            // Ignore malformed args in history
+          }
+        }
+      }
+    } else if (rec.role === "tool") {
+      const text = extractMessageText(rec.content);
+      const pathMatch = /<path>([\s\S]*?)<\/path>/i.exec(text);
+      if (pathMatch?.[1]?.trim()) {
+        recentFilePath = stripLeadingChatMention(pathMatch[1]);
+      }
+      for (const match of text.matchAll(/<content>\r?\n?([\s\S]*?)\r?\n?<\/content>/gi)) {
+        if (match[1]) {
+          readContents.push(match[1]);
+        }
+      }
+    }
+  }
+
+  if (!recentFilePath && lastUserText) {
+    const mentions = [...lastUserText.matchAll(/@([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8})/g)]
+      .map((m) => m[1])
+      .filter((v): v is string => Boolean(v));
+    const uniqueMentions = new Set(mentions);
+    if (uniqueMentions.size === 1) {
+      recentFilePath = mentions[0];
+    }
+  }
+
+  return {
+    readContents,
+    ...(recentFilePath ? { recentFilePath } : {}),
+  };
+}
+
+function stripDshReadFormattingFromOldString(
+  rawOld: string,
+  readContents: readonly string[],
+): string {
+  const withoutFooter = stripDshReadEofFooter(rawOld);
+  const lineStripped = stripDshReadLinePrefixes(withoutFooter);
+
+  if (readContents.length > 0) {
+    for (let i = readContents.length - 1; i >= 0; i -= 1) {
+      const block = readContents[i] ?? "";
+      const diskPreview = stripDshReadLinePrefixes(stripDshReadEofFooter(block));
+      if (diskPreview.includes(rawOld)) {
+        return rawOld;
+      }
+      if (withoutFooter !== rawOld && diskPreview.includes(withoutFooter)) {
+        return withoutFooter;
+      }
+      if (lineStripped !== withoutFooter && diskPreview.includes(lineStripped)) {
+        return lineStripped;
+      }
+    }
+  }
+
+  // Always strip DSH's synthetic "(End of file - total N lines)" footer if present.
+  return withoutFooter !== rawOld && DSH_LINE_PREFIX_REGEX.test(withoutFooter)
+    ? lineStripped
+    : withoutFooter;
+}
+
+function reconcileLocalToolCall(
+  rawToolName: string,
+  rawArgs: Record<string, unknown>,
+  allowedToolNames?: ReadonlySet<string>,
+  context?: LocalToolMessageContext,
+): { name: string; argsObject: Record<string, unknown> } {
+  let toolName = rawToolName;
+  let argsObject = normalizeToolCallArgsObject(toolName, rawArgs);
+
+  if (toolName === "edit" || toolName === "edit_file") {
+    if (argsObject.file_path === undefined && context?.recentFilePath) {
+      argsObject.file_path = context.recentFilePath;
+    }
+    const writeTarget = allowedToolNames?.has("write")
+      ? "write"
+      : allowedToolNames?.has("write_file")
+        ? "write_file"
+        : null;
+    if (
+      writeTarget &&
+      argsObject.old_string === undefined &&
+      argsObject.new_string === undefined &&
+      typeof argsObject.content === "string"
+    ) {
+      toolName = writeTarget;
+      const writeArgs: Record<string, unknown> = { content: argsObject.content };
+      if (typeof argsObject.file_path === "string") {
+        writeArgs.file_path = argsObject.file_path;
+      }
+      argsObject = normalizeToolCallArgsObject(toolName, writeArgs);
+    } else if (typeof argsObject.old_string === "string" && argsObject.old_string.length > 0) {
+      argsObject.old_string = stripDshReadFormattingFromOldString(
+        argsObject.old_string,
+        context?.readContents ?? [],
+      );
+    }
+  } else if (
+    (toolName === "write" || toolName === "write_file") &&
+    argsObject.file_path === undefined
+  ) {
+    if (context?.recentFilePath) {
+      argsObject.file_path = context.recentFilePath;
+    }
+  }
+
+  return { name: toolName, argsObject };
+}
+
+function normalizeToolCallArgsJson(
+  toolName: string,
+  rawArguments: string,
+  allowedToolNames?: ReadonlySet<string>,
+  context?: LocalToolMessageContext,
+): { name: string; argumentsJson: string } {
   try {
     const parsed = JSON.parse(rawArguments) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return JSON.stringify(
-        normalizeToolCallArgsObject(toolName, parsed as Record<string, unknown>),
+      const reconciled = reconcileLocalToolCall(
+        toolName,
+        parsed as Record<string, unknown>,
+        allowedToolNames,
+        context,
       );
+      return {
+        name: reconciled.name,
+        argumentsJson: JSON.stringify(reconciled.argsObject),
+      };
     }
   } catch {
     // Preserve raw arguments if incomplete/non-JSON
   }
-  return rawArguments;
+  return { name: toolName, argumentsJson: rawArguments };
 }
 
-function normalizeNativeToolCallsList(toolCalls: unknown[]): ParsedInlineToolCall[] | null {
+function normalizeNativeToolCallsList(
+  toolCalls: unknown[],
+  allowedToolNames?: ReadonlySet<string>,
+  context?: LocalToolMessageContext,
+): ParsedInlineToolCall[] | null {
   const normalized: ParsedInlineToolCall[] = [];
   for (let i = 0; i < toolCalls.length; i += 1) {
     const tc = toolCalls[i];
@@ -403,20 +659,28 @@ function normalizeNativeToolCallsList(toolCalls: unknown[]): ParsedInlineToolCal
     const fnName = typeof rec.function?.name === "string" ? rec.function.name : null;
     if (!fnName) continue;
     const rawArgs = rec.function?.arguments;
+    let resolvedName = fnName;
     let argsJson = "{}";
     if (typeof rawArgs === "string") {
-      argsJson = normalizeToolCallArgsJson(fnName, rawArgs);
+      const result = normalizeToolCallArgsJson(fnName, rawArgs, allowedToolNames, context);
+      resolvedName = result.name;
+      argsJson = result.argumentsJson;
     } else if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
-      argsJson = JSON.stringify(
-        normalizeToolCallArgsObject(fnName, rawArgs as Record<string, unknown>),
+      const result = reconcileLocalToolCall(
+        fnName,
+        rawArgs as Record<string, unknown>,
+        allowedToolNames,
+        context,
       );
+      resolvedName = result.name;
+      argsJson = JSON.stringify(result.argsObject);
     }
     normalized.push({
       id:
         typeof rec.id === "string" && rec.id.length > 0
           ? rec.id
           : `call_gaolda_native_${Date.now().toString(36)}_${i}`,
-      name: fnName,
+      name: resolvedName,
       argumentsJson: argsJson,
     });
   }
@@ -427,6 +691,7 @@ function normalizeParsedToolObject(
   parsed: unknown,
   allowedToolNames: ReadonlySet<string>,
   index: number,
+  context?: LocalToolMessageContext,
 ): ParsedInlineToolCall | null {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return null;
@@ -471,12 +736,12 @@ function normalizeParsedToolObject(
     return null;
   }
 
-  const normalizedArgs = normalizeToolCallArgsObject(rawName, argsObject);
+  const reconciled = reconcileLocalToolCall(rawName, argsObject, allowedToolNames, context);
 
   return {
     id: `call_gaolda_local_${Date.now().toString(36)}_${index}`,
-    name: rawName,
-    argumentsJson: JSON.stringify(normalizedArgs),
+    name: reconciled.name,
+    argumentsJson: JSON.stringify(reconciled.argsObject),
   };
 }
 
@@ -487,6 +752,7 @@ function normalizeParsedToolObject(
 export function extractInlineToolCalls(
   rawContent: string,
   allowedToolNames: ReadonlySet<string>,
+  context?: LocalToolMessageContext,
 ): ExtractedInlineToolCalls | null {
   if (!rawContent || allowedToolNames.size === 0) {
     return null;
@@ -513,7 +779,7 @@ export function extractInlineToolCalls(
     } catch {
       return null;
     }
-    const call = normalizeParsedToolObject(parsed, allowedToolNames, toolCalls.length);
+    const call = normalizeParsedToolObject(parsed, allowedToolNames, toolCalls.length, context);
     if (!call) {
       return null;
     }
@@ -705,26 +971,34 @@ function isToolErrorResultText(text: string): boolean {
   );
 }
 
+type ForcedToolRetryKind = "none" | "inspection" | "mutation";
+
+function isWorkspaceInspectionRequest(text: string): boolean {
+  return WORKSPACE_SUBJECT_REGEX.test(text) && WORKSPACE_ACTION_REGEX.test(text);
+}
+
 /**
- * Determines whether a local coding model replied with plain prose/code or a
- * fake confirmation instead of calling `edit`/`write` to apply requested file changes.
+ * Classifies whether a local coding model requires a forced `inspection` or
+ * `mutation` tool call retry instead of plain prose, deferrals, or asking the
+ * user to paste workspace contents/errors.
  */
-export function needsFileMutationToolRetry(opts: {
+export function classifyRequiredToolRetry(opts: {
   messages: unknown;
   assistantText: string;
   allowedToolNames: ReadonlySet<string>;
-}): boolean {
+}): ForcedToolRetryKind {
   const { messages, assistantText, allowedToolNames } = opts;
   const hasMutationTool = [...MUTATION_TOOL_NAMES].some((name) => allowedToolNames.has(name));
-  if (!hasMutationTool || !Array.isArray(messages)) {
-    return false;
+  const hasInspectionTool = [...INSPECTION_TOOL_NAMES].some((name) => allowedToolNames.has(name));
+  if ((!hasMutationTool && !hasInspectionTool) || !Array.isArray(messages)) {
+    return "none";
   }
 
   for (const msg of messages) {
     if (!msg || typeof msg !== "object") continue;
     const rec = msg as { role?: unknown; content?: unknown };
     if (rec.role === "system" && extractMessageText(rec.content).includes(EDIT_RETRY_MARKER)) {
-      return false;
+      return "none";
     }
   }
 
@@ -743,12 +1017,15 @@ export function needsFileMutationToolRetry(opts: {
     }
   }
   if (lastUserIdx === -1) {
-    return false;
+    return "none";
   }
 
-  const mutationCallSucceededById = new Map<string, boolean>();
+  const toolCallsById = new Map<string, { kind: "mutation" | "inspection"; ok: boolean }>();
   let sawAnyMutationTool = false;
+  let sawAnyInspectionTool = false;
   let sawSuccessfulMutationTool = false;
+  let sawSuccessfulInspectionTool = false;
+
   for (let i = lastUserIdx + 1; i < messages.length; i += 1) {
     const msg = messages[i];
     if (!msg || typeof msg !== "object") continue;
@@ -761,49 +1038,81 @@ export function needsFileMutationToolRetry(opts: {
     if (rec.role === "assistant" && Array.isArray(rec.tool_calls)) {
       for (const tc of rec.tool_calls) {
         const name = typeof tc.function?.name === "string" ? tc.function.name : "";
-        if (MUTATION_TOOL_NAMES.has(name)) {
+        const kind = MUTATION_TOOL_NAMES.has(name)
+          ? "mutation"
+          : INSPECTION_TOOL_NAMES.has(name)
+            ? "inspection"
+            : null;
+        if (!kind) continue;
+        if (kind === "mutation") {
           sawAnyMutationTool = true;
-          if (typeof tc.id === "string" && tc.id.length > 0) {
-            mutationCallSucceededById.set(tc.id, true);
-          } else {
-            sawSuccessfulMutationTool = true;
-          }
+        } else {
+          sawAnyInspectionTool = true;
+        }
+        if (typeof tc.id === "string" && tc.id.length > 0) {
+          toolCallsById.set(tc.id, { kind, ok: true });
+        } else if (kind === "mutation") {
+          sawSuccessfulMutationTool = true;
+        } else {
+          sawSuccessfulInspectionTool = true;
         }
       }
     } else if (rec.role === "tool") {
       const id = typeof rec.tool_call_id === "string" ? rec.tool_call_id : "";
       const text = extractMessageText(rec.content);
       const isErr = isToolErrorResultText(text);
-      if (id && mutationCallSucceededById.has(id)) {
-        mutationCallSucceededById.set(id, !isErr);
-      } else if (sawAnyMutationTool && !isErr) {
-        sawSuccessfulMutationTool = true;
+      const tracked = id ? toolCallsById.get(id) : undefined;
+      if (tracked) {
+        tracked.ok = !isErr;
+      } else if (!isErr) {
+        if (sawAnyMutationTool) sawSuccessfulMutationTool = true;
+        if (sawAnyInspectionTool) sawSuccessfulInspectionTool = true;
       }
     }
   }
 
-  if (sawSuccessfulMutationTool) {
-    return false;
-  }
-  for (const ok of mutationCallSucceededById.values()) {
-    if (ok) {
-      return false;
+  for (const entry of toolCallsById.values()) {
+    if (!entry.ok) continue;
+    if (entry.kind === "mutation") {
+      sawSuccessfulMutationTool = true;
+    } else {
+      sawSuccessfulInspectionTool = true;
     }
   }
 
-  if (FAKE_COMPLETION_OR_DEFER_REGEX.test(assistantText)) {
-    return true;
+  if (sawSuccessfulMutationTool) {
+    return "none";
+  }
+
+  if (hasMutationTool && FAKE_COMPLETION_OR_DEFER_REGEX.test(assistantText)) {
+    return "mutation";
+  }
+
+  if (
+    hasInspectionTool &&
+    !sawSuccessfulInspectionTool &&
+    ASKING_USER_FOR_CONTEXT_REGEX.test(assistantText)
+  ) {
+    return "inspection";
+  }
+
+  if (
+    hasInspectionTool &&
+    !sawSuccessfulInspectionTool &&
+    isWorkspaceInspectionRequest(lastUserText)
+  ) {
+    return "inspection";
+  }
+
+  if (hasMutationTool && MUTATION_INTENT_REGEX.test(lastUserText)) {
+    return "mutation";
   }
 
   if (QUESTION_PREFIX_REGEX.test(lastUserText)) {
-    return false;
+    return "none";
   }
 
-  if (MUTATION_INTENT_REGEX.test(lastUserText)) {
-    return true;
-  }
-
-  if (AFFIRMATIVE_FOLLOWUP_REGEX.test(lastUserText)) {
+  if (hasMutationTool && AFFIRMATIVE_FOLLOWUP_REGEX.test(lastUserText)) {
     for (let i = lastUserIdx - 1; i >= 0; i -= 1) {
       const msg = messages[i];
       if (!msg || typeof msg !== "object") continue;
@@ -811,11 +1120,11 @@ export function needsFileMutationToolRetry(opts: {
       if (rec.role === "assistant") {
         const prevText = extractMessageText(rec.content);
         if (prevText.length > 0) {
-          return (
-            FAKE_COMPLETION_OR_DEFER_REGEX.test(prevText) ||
+          return FAKE_COMPLETION_OR_DEFER_REGEX.test(prevText) ||
             /```/.test(prevText) ||
             /[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,8}/.test(prevText)
-          );
+            ? "mutation"
+            : "none";
         }
         break;
       }
@@ -825,55 +1134,489 @@ export function needsFileMutationToolRetry(opts: {
     }
   }
 
-  return false;
+  return "none";
 }
 
-async function requestForcedToolCallRetry(opts: {
-  targetUrl: string;
-  forwardHeaders: Readonly<Record<string, string>>;
-  parsedRequest: Record<string, unknown>;
-  assistantDraft: string;
+/**
+ * Determines whether a local coding model replied with plain prose/code, asked
+ * for workspace contents/errors, or made a fake confirmation instead of calling tools.
+ */
+export function needsFileMutationToolRetry(opts: {
+  messages: unknown;
+  assistantText: string;
   allowedToolNames: ReadonlySet<string>;
-}): Promise<ExtractedInlineToolCalls | null> {
-  const { targetUrl, forwardHeaders, parsedRequest, assistantDraft, allowedToolNames } = opts;
-  const baseMessages = Array.isArray(parsedRequest.messages) ? parsedRequest.messages : [];
-  const retryMessages = [
-    ...baseMessages,
-    ...(assistantDraft.trim().length > 0 ? [{ role: "assistant", content: assistantDraft }] : []),
-    {
-      role: "system",
-      content: `${EDIT_RETRY_MARKER} STOP. You did NOT call any edit or write tool yet, so the file on disk was NOT modified. Do NOT answer with prose, markdown code blocks, confirmation questions, or claims that the file was updated. You MUST emit a tool_call right now: call \`read\` (only if you have not read the target file yet in this turn) or call \`edit\` / \`write\` directly using exact \`file_path\` (without leading '@') to apply the change to disk.`,
-    },
-  ];
+}): boolean {
+  return classifyRequiredToolRetry(opts) !== "none";
+}
 
-  const attempt = async (withRequiredToolChoice: boolean): Promise<Response> => {
-    const bodyObj: Record<string, unknown> = {
-      ...parsedRequest,
-      stream: false,
-      messages: retryMessages,
-      ...(withRequiredToolChoice ? { tool_choice: "required" } : {}),
-    };
-    if (!withRequiredToolChoice) {
-      Reflect.deleteProperty(bodyObj, "tool_choice");
+interface OllamaTransportContext {
+  ollamaChatUrl: string;
+  contextWindow: number;
+  probeNativeOllama: () => Promise<boolean>;
+}
+
+function extractBase64FromDataUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  const dataMatch = /^data:image\/[^;]+;base64,(.+)$/is.exec(trimmed);
+  if (dataMatch?.[1]) {
+    return dataMatch[1];
+  }
+  return null;
+}
+
+function convertOpenAiContentForOllama(content: unknown): { text: string; images: string[] } {
+  if (typeof content === "string") {
+    return { text: content, images: [] };
+  }
+  if (!Array.isArray(content)) {
+    return { text: extractMessageText(content), images: [] };
+  }
+  const texts: string[] = [];
+  const images: string[] = [];
+  for (const part of content) {
+    if (typeof part === "string") {
+      texts.push(part);
+      continue;
     }
-    const headers: Record<string, string> = { ...forwardHeaders };
-    const bodyBuf = Buffer.from(JSON.stringify(bodyObj), "utf8");
-    headers["content-length"] = String(bodyBuf.byteLength);
-    return fetch(targetUrl, {
+    if (!part || typeof part !== "object") continue;
+    const rec = part as { type?: unknown; text?: unknown; image_url?: unknown };
+    if (rec.type === "text" && typeof rec.text === "string") {
+      texts.push(rec.text);
+    } else if (rec.type === "image_url") {
+      const urlVal =
+        typeof rec.image_url === "string"
+          ? rec.image_url
+          : rec.image_url && typeof rec.image_url === "object"
+            ? (rec.image_url as { url?: unknown }).url
+            : undefined;
+      if (typeof urlVal === "string") {
+        const b64 = extractBase64FromDataUrl(urlVal);
+        if (b64) {
+          images.push(b64);
+        }
+      }
+    }
+  }
+  return { text: texts.join("\n"), images };
+}
+
+function buildOllamaChatRequestBody(
+  openAiBody: Record<string, unknown>,
+  contextWindow: number,
+  includeThink = true,
+  ollamaFormat?: unknown,
+  omitTools = false,
+): Record<string, unknown> {
+  const toolCallIdToName = new Map<string, string>();
+  const rawMessages = Array.isArray(openAiBody.messages) ? openAiBody.messages : [];
+  const ollamaMessages: Array<Record<string, unknown>> = [];
+
+  for (const msg of rawMessages) {
+    if (!msg || typeof msg !== "object") continue;
+    const rec = msg as Record<string, unknown>;
+    const role = typeof rec.role === "string" ? rec.role : "user";
+    const { text, images } = convertOpenAiContentForOllama(rec.content);
+
+    if (role === "assistant" && Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0) {
+      const ollamaToolCalls: Array<Record<string, unknown>> = [];
+      for (const tc of rec.tool_calls) {
+        if (!tc || typeof tc !== "object") continue;
+        const tcRec = tc as {
+          id?: unknown;
+          function?: { name?: unknown; arguments?: unknown };
+        };
+        const name = typeof tcRec.function?.name === "string" ? tcRec.function.name : "";
+        if (!name) continue;
+        const id = typeof tcRec.id === "string" ? tcRec.id : "";
+        if (id) {
+          toolCallIdToName.set(id, name);
+        }
+        let parsedArgs: unknown = tcRec.function?.arguments;
+        if (typeof parsedArgs === "string") {
+          try {
+            parsedArgs = JSON.parse(parsedArgs);
+          } catch {
+            parsedArgs = {};
+          }
+        }
+        if (!parsedArgs || typeof parsedArgs !== "object" || Array.isArray(parsedArgs)) {
+          parsedArgs = {};
+        }
+        ollamaToolCalls.push({
+          ...(id ? { id } : {}),
+          function: { name, arguments: parsedArgs },
+        });
+      }
+      ollamaMessages.push({
+        role: "assistant",
+        content: text,
+        ...(ollamaToolCalls.length > 0 ? { tool_calls: ollamaToolCalls } : {}),
+      });
+      continue;
+    }
+
+    if (role === "tool") {
+      const toolCallId = typeof rec.tool_call_id === "string" ? rec.tool_call_id : "";
+      const mappedName =
+        (typeof rec.name === "string" && rec.name) ||
+        (toolCallId ? toolCallIdToName.get(toolCallId) : undefined);
+      ollamaMessages.push({
+        role: "tool",
+        content: text,
+        ...(mappedName ? { tool_name: mappedName } : {}),
+      });
+      continue;
+    }
+
+    ollamaMessages.push({
+      role,
+      content: text,
+      ...(images.length > 0 ? { images } : {}),
+    });
+  }
+
+  const maxTokens =
+    typeof openAiBody.max_completion_tokens === "number"
+      ? openAiBody.max_completion_tokens
+      : typeof openAiBody.max_tokens === "number"
+        ? openAiBody.max_tokens
+        : undefined;
+  const effectiveNumPredict =
+    typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
+      ? Math.max(MIN_LOCAL_OUTPUT_TOKENS, Math.trunc(maxTokens))
+      : undefined;
+
+  let approxPromptChars = 0;
+  for (const m of ollamaMessages) {
+    if (typeof m.content === "string") approxPromptChars += m.content.length;
+    if (Array.isArray(m.tool_calls)) approxPromptChars += JSON.stringify(m.tool_calls).length;
+  }
+  if (!omitTools && Array.isArray(openAiBody.tools) && openAiBody.tools.length > 0) {
+    approxPromptChars += JSON.stringify(openAiBody.tools).length;
+  }
+  const approxPromptTokens = Math.ceil(approxPromptChars / 3);
+  const baseCtx = Math.max(4096, Math.trunc(contextWindow));
+  const neededCtx = approxPromptTokens + (effectiveNumPredict ?? MIN_LOCAL_OUTPUT_TOKENS) + 512;
+  const effectiveNumCtx =
+    neededCtx > baseCtx
+      ? Math.min(32768, Math.max(baseCtx, Math.ceil(neededCtx / 2048) * 2048))
+      : baseCtx;
+
+  const options: Record<string, unknown> = {
+    num_ctx: effectiveNumCtx,
+  };
+  if (effectiveNumPredict !== undefined) {
+    options.num_predict = effectiveNumPredict;
+  }
+  if (typeof openAiBody.temperature === "number" && Number.isFinite(openAiBody.temperature)) {
+    options.temperature = openAiBody.temperature;
+  }
+  if (typeof openAiBody.top_p === "number" && Number.isFinite(openAiBody.top_p)) {
+    options.top_p = openAiBody.top_p;
+  }
+
+  const out: Record<string, unknown> = {
+    model: openAiBody.model,
+    messages: ollamaMessages,
+    stream: openAiBody.stream === true,
+    options,
+  };
+  if (includeThink && openAiBody.reasoning_effort === "none") {
+    out.think = false;
+  }
+  if (ollamaFormat !== undefined) {
+    out.format = ollamaFormat;
+  }
+  if (!omitTools && Array.isArray(openAiBody.tools) && openAiBody.tools.length > 0) {
+    out.tools = openAiBody.tools;
+  }
+  return out;
+}
+
+function convertOllamaToolCallsToOpenAi(rawToolCalls: unknown): Array<{
+  index: number;
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}> {
+  if (!Array.isArray(rawToolCalls)) return [];
+  const out: Array<{
+    index: number;
+    id: string;
+    type: "function";
+    function: { name: string; arguments: string };
+  }> = [];
+  for (let i = 0; i < rawToolCalls.length; i += 1) {
+    const tc = rawToolCalls[i];
+    if (!tc || typeof tc !== "object") continue;
+    const rec = tc as {
+      id?: unknown;
+      function?: { index?: unknown; name?: unknown; arguments?: unknown };
+    };
+    const name = typeof rec.function?.name === "string" ? rec.function.name : "";
+    if (!name) continue;
+    const index = typeof rec.function?.index === "number" ? rec.function.index : i;
+    const id =
+      typeof rec.id === "string" && rec.id.length > 0
+        ? rec.id
+        : `call_ollama_${Date.now().toString(36)}_${i}`;
+    const rawArgs = rec.function?.arguments;
+    const argsStr = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? {});
+    out.push({
+      index,
+      id,
+      type: "function",
+      function: { name, arguments: argsStr },
+    });
+  }
+  return out;
+}
+
+function convertOllamaJsonToOpenAiResponse(ollamaResText: string, fallbackModel: string): string {
+  const parsed = JSON.parse(ollamaResText) as {
+    model?: unknown;
+    message?: { content?: unknown; tool_calls?: unknown };
+    done_reason?: unknown;
+    prompt_eval_count?: unknown;
+    eval_count?: unknown;
+  };
+  const model = typeof parsed.model === "string" ? parsed.model : fallbackModel;
+  const content = typeof parsed.message?.content === "string" ? parsed.message.content : "";
+  const toolCalls = convertOllamaToolCallsToOpenAi(parsed.message?.tool_calls);
+  const finishReason =
+    toolCalls.length > 0 ? "tool_calls" : parsed.done_reason === "length" ? "length" : "stop";
+  const promptTokens = typeof parsed.prompt_eval_count === "number" ? parsed.prompt_eval_count : 0;
+  const completionTokens = typeof parsed.eval_count === "number" ? parsed.eval_count : 0;
+
+  return JSON.stringify({
+    id: `chatcmpl-ollama-${Date.now().toString(36)}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: "assistant",
+          content,
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        },
+        finish_reason: finishReason,
+      },
+    ],
+    usage: {
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      total_tokens: promptTokens + completionTokens,
+    },
+  });
+}
+
+function convertOllamaNdjsonToOpenAiSseStream(
+  ndjsonStream: ReadableStream<Uint8Array>,
+  fallbackModel: string,
+): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const reader = ndjsonStream.getReader();
+  const chatId = `chatcmpl-ollama-${Date.now().toString(36)}`;
+  const created = Math.floor(Date.now() / 1000);
+  let remainder = "";
+  let sentRole = false;
+  let sawToolCalls = false;
+  let sentDone = false;
+
+  const translateLine = (rawLine: string): string[] => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return [];
+    let chunk: {
+      model?: unknown;
+      message?: { content?: unknown; tool_calls?: unknown };
+      done?: unknown;
+      done_reason?: unknown;
+      prompt_eval_count?: unknown;
+      eval_count?: unknown;
+    };
+    try {
+      chunk = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+    const model = typeof chunk.model === "string" ? chunk.model : fallbackModel;
+    const frames: string[] = [];
+    const deltaContent = typeof chunk.message?.content === "string" ? chunk.message.content : "";
+    const toolCalls = convertOllamaToolCallsToOpenAi(chunk.message?.tool_calls);
+
+    if (deltaContent.length > 0 || toolCalls.length > 0 || (!sentRole && chunk.done !== true)) {
+      if (toolCalls.length > 0) {
+        sawToolCalls = true;
+      }
+      const delta: Record<string, unknown> = {};
+      if (!sentRole) {
+        delta.role = "assistant";
+        sentRole = true;
+      }
+      if (deltaContent.length > 0) {
+        delta.content = deltaContent;
+      }
+      if (toolCalls.length > 0) {
+        delta.tool_calls = toolCalls;
+      }
+      frames.push(
+        `data: ${JSON.stringify({
+          id: chatId,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [{ index: 0, delta, finish_reason: null }],
+        })}\n\n`,
+      );
+    }
+
+    if (chunk.done === true && !sentDone) {
+      sentDone = true;
+      const finishReason = sawToolCalls
+        ? "tool_calls"
+        : chunk.done_reason === "length"
+          ? "length"
+          : "stop";
+      const promptTokens =
+        typeof chunk.prompt_eval_count === "number" ? chunk.prompt_eval_count : 0;
+      const completionTokens = typeof chunk.eval_count === "number" ? chunk.eval_count : 0;
+      frames.push(
+        `data: ${JSON.stringify({
+          id: chatId,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [
+            {
+              index: 0,
+              delta: sentRole ? {} : { role: "assistant", content: "" },
+              finish_reason: finishReason,
+            },
+          ],
+          usage: {
+            prompt_tokens: promptTokens,
+            completion_tokens: completionTokens,
+            total_tokens: promptTokens + completionTokens,
+          },
+        })}\n\n`,
+        "data: [DONE]\n\n",
+      );
+    }
+    return frames;
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          remainder += decoder.decode();
+          if (remainder.trim().length > 0) {
+            for (const f of translateLine(remainder)) {
+              controller.enqueue(encoder.encode(f));
+            }
+          }
+          if (!sentDone) {
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          }
+          controller.close();
+          return;
+        }
+        remainder += decoder.decode(value, { stream: true });
+        const lines = remainder.split("\n");
+        remainder = lines.pop() ?? "";
+        let enqueued = false;
+        for (const line of lines) {
+          for (const f of translateLine(line)) {
+            controller.enqueue(encoder.encode(f));
+            enqueued = true;
+          }
+        }
+        if (enqueued) return;
+      }
+    },
+    async cancel(reason) {
+      await reader.cancel(reason);
+    },
+  });
+}
+
+async function fetchOllamaChatAsOpenAiResponse(opts: {
+  ollamaChatUrl: string;
+  forwardHeaders: Readonly<Record<string, string>>;
+  openAiBody: Record<string, unknown>;
+  contextWindow: number;
+  ollamaFormat?: unknown;
+  omitTools?: boolean;
+}): Promise<Response> {
+  const fallbackModel = typeof opts.openAiBody.model === "string" ? opts.openAiBody.model : "";
+  const isStream = opts.openAiBody.stream === true;
+
+  const send = async (includeThink: boolean): Promise<Response> => {
+    const ollamaBody = buildOllamaChatRequestBody(
+      opts.openAiBody,
+      opts.contextWindow,
+      includeThink,
+      opts.ollamaFormat,
+      opts.omitTools === true,
+    );
+    const bodyBuf = Buffer.from(JSON.stringify(ollamaBody), "utf8");
+    const headers: Record<string, string> = {
+      ...opts.forwardHeaders,
+      "content-type": "application/json",
+      "content-length": String(bodyBuf.byteLength),
+    };
+    return fetch(opts.ollamaChatUrl, {
       method: "POST",
       headers,
       body: new Uint8Array(bodyBuf),
     });
   };
 
-  let retryRes = await attempt(true);
-  if (retryRes.status === 400 || retryRes.status === 422) {
-    retryRes = await attempt(false);
+  let res = await send(true);
+  if ((res.status === 400 || res.status === 422) && opts.openAiBody.reasoning_effort === "none") {
+    await res.body?.cancel().catch(() => undefined);
+    res = await send(false);
   }
+
+  if (!res.ok) {
+    return res;
+  }
+
+  if (isStream && res.body) {
+    const sseStream = convertOllamaNdjsonToOpenAiSseStream(res.body, fallbackModel);
+    return new Response(sseStream, {
+      status: res.status,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+    });
+  }
+
+  const rawText = await res.text();
+  try {
+    const openAiJson = convertOllamaJsonToOpenAiResponse(rawText, fallbackModel);
+    return new Response(openAiJson, {
+      status: res.status,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    });
+  } catch {
+    return new Response(rawText, {
+      status: res.status,
+      headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+    });
+  }
+}
+
+async function parseOpenAiToolRetryResponse(
+  retryRes: Response,
+  allowedToolNames: ReadonlySet<string>,
+  context?: LocalToolMessageContext,
+): Promise<ExtractedInlineToolCalls | null> {
   if (!retryRes.ok) {
     return null;
   }
-
   try {
     const raw = await retryRes.text();
     const json = JSON.parse(raw) as {
@@ -887,17 +1630,148 @@ async function requestForcedToolCallRetry(opts: {
     const msg = json.choices?.[0]?.message;
     if (!msg) return null;
     if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
-      const normalized = normalizeNativeToolCallsList(msg.tool_calls);
+      const normalized = normalizeNativeToolCallsList(msg.tool_calls, allowedToolNames, context);
       if (normalized) {
         return { prefixText: "", toolCalls: normalized };
       }
     }
     if (typeof msg.content === "string") {
-      return extractInlineToolCalls(msg.content, allowedToolNames);
+      return extractInlineToolCalls(msg.content, allowedToolNames, context);
     }
   } catch {
     return null;
   }
+  return null;
+}
+
+function buildCompactToolShapeHints(candidateTools: readonly string[]): string {
+  const shapes: Record<string, string> = {
+    read: 'read: {"file_path":"<path>"}',
+    glob: 'glob: {"pattern":"**/*.ext"}',
+    ls: 'ls: {"path":"."}',
+    grep: 'grep: {"pattern":"<text>"}',
+    pwsh: 'pwsh: {"command":"<command>"}',
+    edit: 'edit: {"file_path":"<path>","old_string":"<exact literal text WITHOUT 1: line numbers>","new_string":"<replacement>"}',
+    write: 'write: {"file_path":"<path>","content":"<full file text>"}',
+  };
+  return candidateTools.map((t) => shapes[t] ?? `${t}: {...}`).join(" | ");
+}
+
+async function requestForcedToolCallRetry(opts: {
+  targetUrl: string;
+  forwardHeaders: Readonly<Record<string, string>>;
+  parsedRequest: Record<string, unknown>;
+  assistantDraft: string;
+  allowedToolNames: ReadonlySet<string>;
+  retryKind: Exclude<ForcedToolRetryKind, "none">;
+  toolContext?: LocalToolMessageContext;
+  ollamaTransport?: OllamaTransportContext | null;
+}): Promise<ExtractedInlineToolCalls | null> {
+  const { targetUrl, forwardHeaders, parsedRequest, assistantDraft, allowedToolNames, retryKind } =
+    opts;
+  const baseMessages = Array.isArray(parsedRequest.messages) ? parsedRequest.messages : [];
+  const shouldKeepDraft =
+    assistantDraft.trim().length > 0 && !ASKING_USER_FOR_CONTEXT_REGEX.test(assistantDraft);
+  const directive =
+    retryKind === "inspection"
+      ? `${EDIT_RETRY_MARKER} STOP. Workspace files and terminal errors can change at any time via user edits or external runs. NEVER ask the user to paste file contents or error messages. You MUST inspect the workspace right now via tool_calls: call \`glob\` (e.g. {"pattern":"**/*.py"}) or \`ls\` to locate files, \`read\` to inspect current file contents on disk, \`grep\` to search, or \`pwsh\` to check/run commands and errors (omit any leading '@').`
+      : `${EDIT_RETRY_MARKER} STOP. You did NOT call any edit or write tool yet in this turn, so the file on disk was NOT modified. Do NOT answer with prose, markdown code blocks, confirmation questions, or ask the user to paste contents/errors. Emit a tool_call right now: call \`read\`/\`glob\` first if you have not inspected the current file on disk in this turn, or call \`edit\` / \`write\` directly using exact \`file_path\` (without leading '@') to apply the fix to disk.`;
+  const retryMessages = [
+    ...baseMessages,
+    ...(shouldKeepDraft ? [{ role: "assistant", content: assistantDraft }] : []),
+    {
+      role: "system",
+      content: directive,
+    },
+  ];
+
+  const isNativeOllama = Boolean(
+    opts.ollamaTransport && (await opts.ollamaTransport.probeNativeOllama()),
+  );
+
+  const attemptNativeOrOpenAi = async (
+    withRequiredToolChoice: boolean,
+    jsonSchemaOptions?: { format: Record<string, unknown>; messages: unknown[] },
+  ): Promise<Response> => {
+    const bodyObj: Record<string, unknown> = {
+      ...parsedRequest,
+      stream: false,
+      messages: jsonSchemaOptions ? jsonSchemaOptions.messages : retryMessages,
+      ...(withRequiredToolChoice && !jsonSchemaOptions ? { tool_choice: "required" } : {}),
+    };
+    if (!withRequiredToolChoice || jsonSchemaOptions) {
+      Reflect.deleteProperty(bodyObj, "tool_choice");
+    }
+    if (isNativeOllama && opts.ollamaTransport) {
+      return fetchOllamaChatAsOpenAiResponse({
+        ollamaChatUrl: opts.ollamaTransport.ollamaChatUrl,
+        forwardHeaders,
+        openAiBody: bodyObj,
+        contextWindow: opts.ollamaTransport.contextWindow,
+        ...(jsonSchemaOptions ? { ollamaFormat: jsonSchemaOptions.format, omitTools: true } : {}),
+      });
+    }
+    const headers: Record<string, string> = { ...forwardHeaders };
+    const bodyBuf = Buffer.from(JSON.stringify(bodyObj), "utf8");
+    headers["content-length"] = String(bodyBuf.byteLength);
+    return fetch(targetUrl, {
+      method: "POST",
+      headers,
+      body: new Uint8Array(bodyBuf),
+    });
+  };
+
+  let retryRes = await attemptNativeOrOpenAi(true);
+  if (retryRes.status === 400 || retryRes.status === 422) {
+    retryRes = await attemptNativeOrOpenAi(false);
+  }
+  const firstParsed = await parseOpenAiToolRetryResponse(
+    retryRes,
+    allowedToolNames,
+    opts.toolContext,
+  );
+  if (firstParsed) {
+    return firstParsed;
+  }
+
+  // Some local Ollama models (e.g., gemma4) still refuse native tool calls and ask
+  // for user input; constrain the output via Ollama structured JSON format schema.
+  if (isNativeOllama) {
+    const candidateTools = [...allowedToolNames].filter((name) =>
+      ALLOWED_LOCAL_TOOL_NAMES.has(name),
+    );
+    if (candidateTools.length > 0) {
+      const schema = {
+        type: "object",
+        properties: {
+          name: { type: "string", enum: candidateTools },
+          arguments: { type: "object" },
+        },
+        required: ["name", "arguments"],
+      };
+      const shapeHints = buildCompactToolShapeHints(candidateTools);
+      const schemaMessages = [
+        ...baseMessages,
+        {
+          role: "system",
+          content: `${directive}\n\nRespond ONLY with a single JSON object containing keys "name" (one of: ${candidateTools.join(", ")}) and "arguments". Argument shapes: ${shapeHints}`,
+        },
+      ];
+      const schemaRes = await attemptNativeOrOpenAi(false, {
+        format: schema,
+        messages: schemaMessages,
+      });
+      const schemaParsed = await parseOpenAiToolRetryResponse(
+        schemaRes,
+        allowedToolNames,
+        opts.toolContext,
+      );
+      if (schemaParsed) {
+        return schemaParsed;
+      }
+    }
+  }
+
   return null;
 }
 
@@ -908,10 +1782,24 @@ async function requestForcedToolCallRetry(opts: {
  */
 export async function startLocalToolProxy(opts: {
   upstreamBaseUrl: string;
+  contextWindow?: number;
+  preferNativeOllamaApi?: boolean;
 }): Promise<LocalToolProxyHandle> {
   const upstreamBase = opts.upstreamBaseUrl.replace(/\/+$/, "");
   const upstreamParsed = new URL(upstreamBase);
   const upstreamPathPrefix = upstreamParsed.pathname.replace(/\/+$/, "");
+  const configuredContextWindow =
+    typeof opts.contextWindow === "number" &&
+    Number.isFinite(opts.contextWindow) &&
+    opts.contextWindow > 0
+      ? Math.trunc(opts.contextWindow)
+      : 8192;
+  let nativeOllamaSupported = opts.preferNativeOllamaApi === true;
+  const ollamaTransport: OllamaTransportContext = {
+    ollamaChatUrl: `${upstreamParsed.origin}/api/chat`,
+    contextWindow: configuredContextWindow,
+    probeNativeOllama: async (): Promise<boolean> => nativeOllamaSupported,
+  };
 
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -930,10 +1818,36 @@ export async function startLocalToolProxy(opts: {
       let parsedRequest: Record<string, unknown> | null = null;
       let allowedToolNames = new Set<string>();
       let isStreaming = false;
+      let injectedReasoningNone = false;
 
       if (isChatCompletions && bodyBuf.byteLength > 0) {
         try {
           const parsed = JSON.parse(bodyBuf.toString("utf8")) as Record<string, unknown>;
+          if (parsed.reasoning_effort === undefined) {
+            // Ollama thinking models (e.g. gemma4) burn the entire max_tokens output budget on
+            // hidden `reasoning` when `reasoning_effort` is omitted, hitting finish_reason="length"
+            // with empty `content`. Default to `"none"` unless explicitly requested.
+            parsed.reasoning_effort = "none";
+            injectedReasoningNone = true;
+          }
+          // `@earendil-works/pi-ai` subtracts a 4096-token cloud safety margin in
+          // `clampMaxTokensToContext`, starving 8K local models down to `maxTokens = 1` past ~50% fill.
+          if (
+            typeof parsed.max_completion_tokens === "number" &&
+            Number.isFinite(parsed.max_completion_tokens) &&
+            parsed.max_completion_tokens > 0 &&
+            parsed.max_completion_tokens < MIN_LOCAL_OUTPUT_TOKENS
+          ) {
+            parsed.max_completion_tokens = MIN_LOCAL_OUTPUT_TOKENS;
+          }
+          if (
+            typeof parsed.max_tokens === "number" &&
+            Number.isFinite(parsed.max_tokens) &&
+            parsed.max_tokens > 0 &&
+            parsed.max_tokens < MIN_LOCAL_OUTPUT_TOKENS
+          ) {
+            parsed.max_tokens = MIN_LOCAL_OUTPUT_TOKENS;
+          }
           if (Array.isArray(parsed.messages)) {
             parsed.messages = stripSkillCatalogMessages(parsed.messages);
           }
@@ -958,7 +1872,7 @@ export async function startLocalToolProxy(opts: {
             if (allowedToolNames.size > 0 && Array.isArray(parsed.messages)) {
               parsed.messages = prependOrMergeSystemMessage(
                 parsed.messages,
-                "When the user asks to fix, edit, update, save, or create a file, you MUST apply the change directly on disk via `edit` or `write` tool_calls—NEVER ask for confirmation (such as '¿Te gustaría que lo guarde?'), NEVER tell the user to edit it, and NEVER claim a file was updated before calling `edit`/`write` and observing its tool result. Always call `read` first to inspect exact file contents before calling `edit` or `write`—never guess `old_string`. Call tools directly via tool_calls and omit any leading '@' from `file_path`.",
+                "Workspace files and terminal state can change between turns via user edits or external runs. NEVER ask the user to paste file contents, directory listings, or error messages—always inspect the current workspace directly using `glob`, `ls`, `grep`, `read`, or `pwsh`. When calling `edit`, never copy line-number prefixes like `1: ` or `(End of file...)` from `read` output into `old_string`; provide full literal line(s), or use `write` with full `content`. NEVER ask for confirmation (such as '¿Te gustaría que lo guarde?'), NEVER tell the user to edit it, and NEVER claim a file was updated before calling `edit`/`write` and observing its tool result. Call tools directly via tool_calls and omit any leading '@' from `file_path`.",
               );
             }
           }
@@ -982,15 +1896,63 @@ export async function startLocalToolProxy(opts: {
         forwardHeaders["content-length"] = String(forwardBody.byteLength);
       }
 
-      const upstreamRes = await fetch(targetUrl, {
-        method: req.method ?? "GET",
-        headers: forwardHeaders,
-        ...(req.method !== "GET" && req.method !== "HEAD" && forwardBody.byteLength > 0
-          ? { body: new Uint8Array(forwardBody) }
-          : {}),
-      });
+      let useNativeOllama =
+        isChatCompletions && parsedRequest !== null && (await ollamaTransport.probeNativeOllama());
+
+      let upstreamRes =
+        useNativeOllama && parsedRequest
+          ? await fetchOllamaChatAsOpenAiResponse({
+              ollamaChatUrl: ollamaTransport.ollamaChatUrl,
+              forwardHeaders,
+              openAiBody: parsedRequest,
+              contextWindow: ollamaTransport.contextWindow,
+            })
+          : await fetch(targetUrl, {
+              method: req.method ?? "GET",
+              headers: forwardHeaders,
+              ...(req.method !== "GET" && req.method !== "HEAD" && forwardBody.byteLength > 0
+                ? { body: new Uint8Array(forwardBody) }
+                : {}),
+            });
+
+      if (
+        useNativeOllama &&
+        (upstreamRes.status === 404 || upstreamRes.status === 405 || upstreamRes.status === 501)
+      ) {
+        await upstreamRes.body?.cancel().catch(() => undefined);
+        nativeOllamaSupported = false;
+        useNativeOllama = false;
+        upstreamRes = await fetch(targetUrl, {
+          method: req.method ?? "GET",
+          headers: forwardHeaders,
+          ...(req.method !== "GET" && req.method !== "HEAD" && forwardBody.byteLength > 0
+            ? { body: new Uint8Array(forwardBody) }
+            : {}),
+        });
+      }
+
+      if (
+        !useNativeOllama &&
+        injectedReasoningNone &&
+        (upstreamRes.status === 400 || upstreamRes.status === 422) &&
+        parsedRequest
+      ) {
+        await upstreamRes.body?.cancel().catch(() => undefined);
+        Reflect.deleteProperty(parsedRequest, "reasoning_effort");
+        const fallbackBody = Buffer.from(JSON.stringify(parsedRequest), "utf8");
+        forwardHeaders["content-length"] = String(fallbackBody.byteLength);
+        upstreamRes = await fetch(targetUrl, {
+          method: req.method ?? "GET",
+          headers: forwardHeaders,
+          body: new Uint8Array(fallbackBody),
+        });
+      }
 
       const contentType = (upstreamRes.headers.get("content-type") ?? "").toLowerCase();
+      const toolMessageContext =
+        parsedRequest && Array.isArray(parsedRequest.messages)
+          ? extractLocalToolMessageContext(parsedRequest.messages)
+          : undefined;
 
       // Non-streaming chat completion recovery
       if (isChatCompletions && !isStreaming && contentType.includes("application/json")) {
@@ -1009,7 +1971,11 @@ export async function startLocalToolProxy(opts: {
           const firstChoice = json.choices?.[0];
           const msg = firstChoice?.message;
           if (msg && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
-            const normalizedNative = normalizeNativeToolCallsList(msg.tool_calls);
+            const normalizedNative = normalizeNativeToolCallsList(
+              msg.tool_calls,
+              allowedToolNames,
+              toolMessageContext,
+            );
             if (normalizedNative) {
               msg.tool_calls = normalizedNative.map((call, index) => ({
                 index,
@@ -1029,7 +1995,11 @@ export async function startLocalToolProxy(opts: {
             (!Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0) &&
             typeof msg.content === "string"
           ) {
-            const extracted = extractInlineToolCalls(msg.content, allowedToolNames);
+            const extracted = extractInlineToolCalls(
+              msg.content,
+              allowedToolNames,
+              toolMessageContext,
+            );
             if (extracted) {
               msg.content = extracted.prefixText;
               msg.tool_calls = extracted.toolCalls.map((call, index) => ({
@@ -1045,20 +2015,23 @@ export async function startLocalToolProxy(opts: {
               writeJsonResponse(res, upstreamRes.status, json);
               return;
             }
-            if (
-              parsedRequest &&
-              needsFileMutationToolRetry({
-                messages: parsedRequest.messages,
-                assistantText: msg.content,
-                allowedToolNames,
-              })
-            ) {
+            const retryKind = parsedRequest
+              ? classifyRequiredToolRetry({
+                  messages: parsedRequest.messages,
+                  assistantText: msg.content,
+                  allowedToolNames,
+                })
+              : "none";
+            if (parsedRequest && retryKind !== "none") {
               const retried = await requestForcedToolCallRetry({
                 targetUrl,
                 forwardHeaders,
                 parsedRequest,
                 assistantDraft: msg.content,
                 allowedToolNames,
+                retryKind,
+                toolContext: toolMessageContext,
+                ollamaTransport: useNativeOllama ? ollamaTransport : null,
               });
               if (retried) {
                 msg.content = retried.prefixText;
@@ -1136,10 +2109,16 @@ export async function startLocalToolProxy(opts: {
             for (const idx of sortedIndices) {
               const entry = nativeToolCallsMap.get(idx);
               if (!entry || !entry.name) continue;
+              const normalizedCall = normalizeToolCallArgsJson(
+                entry.name,
+                entry.argumentsText,
+                allowedToolNames,
+                toolMessageContext,
+              );
               toolCalls.push({
                 id: entry.id || `call_gaolda_native_${Date.now().toString(36)}_${idx}`,
-                name: entry.name,
-                argumentsJson: normalizeToolCallArgsJson(entry.name, entry.argumentsText),
+                name: normalizedCall.name,
+                argumentsJson: normalizedCall.argumentsJson,
               });
             }
             if (toolCalls.length > 0) {
@@ -1155,7 +2134,7 @@ export async function startLocalToolProxy(opts: {
             }
           }
           const extracted = !sawNativeToolCalls
-            ? extractInlineToolCalls(bufferedContent, allowedToolNames)
+            ? extractInlineToolCalls(bufferedContent, allowedToolNames, toolMessageContext)
             : null;
           if (extracted) {
             emitExtractedSseToolCalls(res, extracted, lastMeta, lastUsage);
@@ -1163,21 +2142,24 @@ export async function startLocalToolProxy(opts: {
             passthrough = true;
             return true;
           }
-          if (
-            !sawNativeToolCalls &&
-            parsedRequest &&
-            needsFileMutationToolRetry({
-              messages: parsedRequest.messages,
-              assistantText: bufferedContent,
-              allowedToolNames,
-            })
-          ) {
+          const retryKind =
+            !sawNativeToolCalls && parsedRequest
+              ? classifyRequiredToolRetry({
+                  messages: parsedRequest.messages,
+                  assistantText: bufferedContent,
+                  allowedToolNames,
+                })
+              : "none";
+          if (parsedRequest && retryKind !== "none") {
             const retried = await requestForcedToolCallRetry({
               targetUrl,
               forwardHeaders,
               parsedRequest,
               assistantDraft: bufferedContent,
               allowedToolNames,
+              retryKind,
+              toolContext: toolMessageContext,
+              ollamaTransport: useNativeOllama ? ollamaTransport : null,
             });
             if (retried) {
               emitExtractedSseToolCalls(res, retried, lastMeta, lastUsage);

@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   apply as applyGaoldaBridge,
+  buildEmbedBootstrapScript,
   buildP2ThemeCss,
   sanitizeToolBatchInput,
 } from "../src/gaolda-plugin.js";
@@ -14,8 +15,10 @@ import {
   LazyAgentHostController,
   buildDshChildProcessEnv,
   buildGaoldaDshPatchYaml,
+  classifyRequiredToolRetry,
   extractDshAuthCookiePair,
   extractInlineToolCalls,
+  extractLocalToolMessageContext,
   filterLocalNoisyTools,
   hasRepeatedToolCallLoop,
   isConversationalGreetingOnly,
@@ -1447,5 +1450,598 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
       rest += decoder.decode(value, { stream: true });
     }
     expect(rest).toContain("funciona.");
+  });
+
+  it("injects __DSH_FILE_UPLOAD__ and XMLHttpRequest auth hooks in DSH embed bootstrap", () => {
+    const html = buildEmbedBootstrapScript("gaolda-dark", "C:\\workspace\\demo");
+    expect(html).toContain("__DSH_FILE_UPLOAD__");
+    expect(html).toContain("window.XMLHttpRequest");
+    expect(html).toContain("x-gaolda-embed");
+  });
+
+  it("injects reasoning_effort='none' by default for local Ollama models and falls back if upstream rejects it", async () => {
+    const seenEfforts: Array<unknown> = [];
+    const mockUpstream = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        reasoning_effort?: unknown;
+        messages?: Array<{ content?: string }>;
+      };
+      seenEfforts.push(parsed.reasoning_effort);
+
+      // Simulate an older server that rejects `reasoning_effort` on the first request
+      if (parsed.messages?.[0]?.content === "fallback" && parsed.reasoning_effort === "none") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "unknown field reasoning_effort" } }));
+        return;
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl-test",
+          choices: [
+            { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+          ],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => mockUpstream.listen(0, "127.0.0.1", () => resolve()));
+    const upstreamPort = (mockUpstream.address() as { port: number }).port;
+    closeables.push(() => new Promise<void>((resolve) => mockUpstream.close(() => resolve())));
+
+    const proxy = await startLocalToolProxy({
+      upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+    });
+    closeables.push(() => proxy.close());
+
+    // 1. Default omitted reasoning_effort -> injects "none"
+    const res1 = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gemma4:e2b", messages: [{ role: "user", content: "hola" }] }),
+    });
+    expect(res1.status).toBe(200);
+
+    // 2. Explicit reasoning_effort is preserved untouched
+    const res2 = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gemma4:e2b",
+        reasoning_effort: "low",
+        messages: [{ role: "user", content: "hola" }],
+      }),
+    });
+    expect(res2.status).toBe(200);
+
+    // 3. Upstream returning 400 on injected reasoning_effort triggers clean fallback without it
+    const res3 = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "legacy-local",
+        messages: [{ role: "user", content: "fallback" }],
+      }),
+    });
+    expect(res3.status).toBe(200);
+
+    expect(seenEfforts).toEqual(["none", "low", "none", undefined]);
+  });
+
+  it("routes native Ollama /api/chat with options.num_ctx, think=false, base64 images, tool_name, and NDJSON->SSE translation", async () => {
+    let seenPath = "";
+    let seenBody: Record<string, unknown> | null = null;
+    const mockOllama = http.createServer(async (req, res) => {
+      if (req.url === "/api/version") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ version: "0.40.21" }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      seenPath = req.url ?? "";
+      seenBody = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+
+      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      res.write(
+        `${JSON.stringify({
+          model: "gemma4:e2b",
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: "call_native_1",
+                function: {
+                  index: 0,
+                  name: "edit",
+                  arguments: { path: "@App.java", old_text: "a", new_text: "b" },
+                },
+              },
+            ],
+          },
+          done: false,
+        })}\n`,
+      );
+      res.write(
+        `${JSON.stringify({
+          model: "gemma4:e2b",
+          message: { role: "assistant", content: "" },
+          done: true,
+          done_reason: "stop",
+          prompt_eval_count: 100,
+          eval_count: 20,
+        })}\n`,
+      );
+      res.end();
+    });
+    await new Promise<void>((resolve) => mockOllama.listen(0, "127.0.0.1", () => resolve()));
+    const upstreamPort = (mockOllama.address() as { port: number }).port;
+    closeables.push(() => new Promise<void>((resolve) => mockOllama.close(() => resolve())));
+
+    const proxy = await startLocalToolProxy({
+      upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+      contextWindow: 16384,
+      preferNativeOllamaApi: true,
+    });
+    closeables.push(() => proxy.close());
+
+    const sseRes = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gemma4:e2b",
+        stream: true,
+        max_tokens: 2048,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+              { type: "text", text: "Dime por qué falla y corrige @App.java" },
+            ],
+          },
+          {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: "call_r1",
+                type: "function",
+                function: { name: "read", arguments: '{"file_path":"App.java"}' },
+              },
+            ],
+          },
+          { role: "tool", tool_call_id: "call_r1", content: "public class App {}" },
+        ],
+        tools: [{ type: "function", function: { name: "edit", parameters: {} } }],
+      }),
+    });
+
+    expect(sseRes.status).toBe(200);
+    const sseText = await sseRes.text();
+    expect(seenPath).toBe("/api/chat");
+    expect(seenBody).toMatchObject({
+      model: "gemma4:e2b",
+      stream: true,
+      think: false,
+      options: { num_ctx: 16384, num_predict: 2048 },
+    });
+    const sentMessages = (seenBody as unknown as { messages: Array<Record<string, unknown>> })
+      .messages;
+    expect(sentMessages.find((m) => m.role === "user")?.images).toEqual(["AAAA"]);
+    expect(sentMessages.find((m) => m.role === "tool")?.tool_name).toBe("read");
+    expect(sseText).toContain('"name":"edit"');
+    expect(sseText).toContain('\\"file_path\\":\\"App.java\\"');
+    expect(sseText).toContain('\\"old_string\\":\\"a\\"');
+    expect(sseText).toContain("data: [DONE]");
+
+    expect(
+      needsFileMutationToolRetry({
+        messages: [{ role: "user", content: "Dime por qué falla y corrige @App.java" }],
+        assistantText: "Aquí está el código corregido:\n```java\n```",
+        allowedToolNames: new Set(["edit"]),
+      }),
+    ).toBe(true);
+  });
+
+  it("forces workspace inspection via Ollama JSON schema when a local model asks for file contents or errors", async () => {
+    const allowed = new Set(["glob", "ls", "read", "grep", "pwsh", "edit", "write"]);
+    const priorTurnMessages = [
+      { role: "user", content: "Crea un archivo .py" },
+      {
+        role: "assistant",
+        tool_calls: [{ id: "w1", function: { name: "write", arguments: "{}" } }],
+      },
+      { role: "tool", tool_call_id: "w1", content: "Wrote hola_mundo.py" },
+      { role: "user", content: "Corrige el error del archivo .py" },
+    ];
+
+    expect(
+      classifyRequiredToolRetry({
+        messages: priorTurnMessages,
+        assistantText:
+          "Por favor, proporcióname el contenido actual del archivo `hola_mundo.py` o el error específico que estás experimentando.",
+        allowedToolNames: allowed,
+      }),
+    ).toBe("inspection");
+
+    expect(
+      classifyRequiredToolRetry({
+        messages: [
+          ...priorTurnMessages,
+          {
+            role: "assistant",
+            tool_calls: [{ id: "r1", function: { name: "read", arguments: "{}" } }],
+          },
+          { role: "tool", tool_call_id: "r1", content: 'Sysrem("Hola Mundo")' },
+        ],
+        assistantText: "El error es Sysrem en lugar de print.",
+        allowedToolNames: allowed,
+      }),
+    ).toBe("mutation");
+
+    expect(
+      classifyRequiredToolRetry({
+        messages: [{ role: "user", content: "¿Por qué mi programa .py no funciona?" }],
+        assistantText: "",
+        allowedToolNames: allowed,
+      }),
+    ).toBe("inspection");
+
+    expect(
+      classifyRequiredToolRetry({
+        messages: [
+          { role: "user", content: "¿Por qué mi programa .py no funciona?" },
+          {
+            role: "assistant",
+            tool_calls: [{ id: "r2", function: { name: "read", arguments: "{}" } }],
+          },
+          { role: "tool", tool_call_id: "r2", content: 'Sysrem("Hola Mundo")' },
+        ],
+        assistantText: "Tiene un error tipográfico: Sysrem en lugar de print.",
+        allowedToolNames: allowed,
+      }),
+    ).toBe("none");
+
+    expect(
+      classifyRequiredToolRetry({
+        messages: [{ role: "user", content: "¿Cómo funciona un loop for en Python?" }],
+        assistantText: "",
+        allowedToolNames: allowed,
+      }),
+    ).toBe("none");
+
+    expect(normalizeToolCallArgsObject("glob", { path: "**/*.py" })).toEqual({
+      pattern: "**/*.py",
+    });
+    expect(normalizeToolCallArgsObject("ls", { directory: "." })).toEqual({ path: "." });
+    expect(normalizeToolCallArgsObject("pwsh", { cmd: "python hola_mundo.py" })).toEqual({
+      command: "python hola_mundo.py",
+    });
+
+    const httpMod = await import("node:http");
+    const seenRequests: Array<Record<string, unknown>> = [];
+    let chatCalls = 0;
+
+    const mockOllama = httpMod.createServer(async (req, res) => {
+      if (req.url === "/api/version") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ version: "0.19.0" }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      seenRequests.push(payload);
+      chatCalls += 1;
+
+      if (chatCalls === 1) {
+        // Initial streamed response asks user to paste the file/error instead of reading it
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        res.write(
+          `${JSON.stringify({
+            model: "gemma4:e2b",
+            message: {
+              role: "assistant",
+              content:
+                "Por favor, proporcióname el contenido actual del archivo `hola_mundo.py` o el error.",
+            },
+            done: false,
+          })}\n`,
+        );
+        res.write(
+          `${JSON.stringify({
+            model: "gemma4:e2b",
+            message: { role: "assistant", content: "" },
+            done: true,
+            done_reason: "stop",
+          })}\n`,
+        );
+        res.end();
+        return;
+      }
+
+      if (chatCalls === 2) {
+        // First retry (native tools) still refuses to call a tool
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            model: "gemma4:e2b",
+            message: {
+              role: "assistant",
+              content: "Necesito ver el código primero.",
+            },
+            done: true,
+            done_reason: "stop",
+          }),
+        );
+        return;
+      }
+
+      // Second retry uses structured format schema and returns a valid tool JSON object
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          model: "gemma4:e2b",
+          message: {
+            role: "assistant",
+            content: JSON.stringify({
+              name: "read",
+              arguments: { path: "@hola_mundo.py" },
+            }),
+          },
+          done: true,
+          done_reason: "stop",
+        }),
+      );
+    });
+
+    await new Promise<void>((resolve) => mockOllama.listen(0, "127.0.0.1", () => resolve()));
+    const upstreamPort = (mockOllama.address() as { port: number }).port;
+    closeables.push(() => new Promise<void>((resolve) => mockOllama.close(() => resolve())));
+
+    const proxy = await startLocalToolProxy({
+      upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+      preferNativeOllamaApi: true,
+      contextWindow: 16384,
+    });
+    closeables.push(() => proxy.close());
+
+    const sseRes = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gemma4:e2b",
+        stream: true,
+        messages: priorTurnMessages,
+        tools: [
+          { type: "function", function: { name: "glob", parameters: {} } },
+          { type: "function", function: { name: "read", parameters: {} } },
+          { type: "function", function: { name: "edit", parameters: {} } },
+          { type: "function", function: { name: "write", parameters: {} } },
+        ],
+      }),
+    });
+
+    expect(sseRes.status).toBe(200);
+    const sseText = await sseRes.text();
+    expect(chatCalls).toBe(3);
+    expect(seenRequests[1]?.messages).toBeDefined();
+    // Refusal draft should NOT be echoed back into retry history
+    const secondMessages = seenRequests[1]?.messages as Array<{ role?: string; content?: string }>;
+    expect(
+      secondMessages.some(
+        (m) =>
+          m.role === "assistant" &&
+          typeof m.content === "string" &&
+          m.content.includes("proporcióname"),
+      ),
+    ).toBe(false);
+    // Third call should pass Ollama structured format schema and omit native tools
+    expect(seenRequests[2]?.format).toMatchObject({
+      type: "object",
+      required: ["name", "arguments"],
+    });
+    expect(seenRequests[2]?.tools).toBeUndefined();
+    expect(sseText).toContain('"name":"read"');
+    expect(sseText).toContain('\\"file_path\\":\\"hola_mundo.py\\"');
+    expect(sseText).not.toContain("proporcióname");
+    expect(sseText).toContain("data: [DONE]");
+  });
+
+  it("unclamps starved max_completion_tokens=1, scales num_ctx, strips DSH read prefixes in edit, and promotes whole-file edit({content}) to write", async () => {
+    const httpMod = await import("node:http");
+    const seenBodies: Array<Record<string, unknown>> = [];
+    let callNum = 0;
+
+    const mockOllama = httpMod.createServer(async (req, res) => {
+      if (req.url === "/api/version") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ version: "0.19.0" }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      seenBodies.push(
+        JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
+      );
+      callNum += 1;
+
+      if (callNum === 1) {
+        // Case 1: Model copies DSH read line prefix "1: " and EOF footer into edit.old_string
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        res.write(
+          `${JSON.stringify({
+            model: "gemma4:e2b",
+            message: {
+              role: "assistant",
+              content: "",
+              tool_calls: [
+                {
+                  id: "call_e1",
+                  function: {
+                    index: 0,
+                    name: "edit",
+                    arguments: {
+                      file_path: "@hola_mundo.py",
+                      old_string: '1: Sysrem("Hola Mundo")\n\n(End of file - total 1 lines)',
+                      new_string: 'print("Hola Mundo")',
+                    },
+                  },
+                },
+              ],
+            },
+            done: false,
+          })}\n`,
+        );
+        res.write(
+          `${JSON.stringify({
+            model: "gemma4:e2b",
+            message: { role: "assistant", content: "" },
+            done: true,
+            done_reason: "stop",
+          })}\n`,
+        );
+        res.end();
+        return;
+      }
+
+      // Case 2: Model emits edit({content}) without file_path/old_string -> promote to write
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          model: "gemma4:e2b",
+          message: {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              {
+                id: "call_e2",
+                function: {
+                  index: 0,
+                  name: "edit",
+                  arguments: { content: 'print("Hola Mundo")\n' },
+                },
+              },
+            ],
+          },
+          done: true,
+          done_reason: "stop",
+        }),
+      );
+    });
+
+    await new Promise<void>((resolve) => mockOllama.listen(0, "127.0.0.1", () => resolve()));
+    const upstreamPort = (mockOllama.address() as { port: number }).port;
+    closeables.push(() => new Promise<void>((resolve) => mockOllama.close(() => resolve())));
+
+    const proxy = await startLocalToolProxy({
+      upstreamBaseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+      contextWindow: 8192,
+      preferNativeOllamaApi: true,
+    });
+    closeables.push(() => proxy.close());
+
+    const readHistory = [
+      { role: "user", content: "corrige el error del archivo @hola_mundo.py" },
+      {
+        role: "assistant",
+        tool_calls: [
+          {
+            id: "r1",
+            type: "function",
+            function: { name: "read", arguments: '{"file_path":"hola_mundo.py"}' },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "r1",
+        content:
+          '<path>C:\\Users\\Hp\\Desktop\\Gabz_Tareas\\Proyectos\\Pruebas\\hola_mundo.py</path>\n<type>file</type>\n<content>\n1: Sysrem("Hola Mundo")\n\n(End of file - total 1 lines)\n</content>',
+      },
+    ];
+
+    const sseRes = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gemma4:e2b",
+        stream: true,
+        max_completion_tokens: 1,
+        messages: readHistory,
+        tools: [
+          { type: "function", function: { name: "read", parameters: {} } },
+          { type: "function", function: { name: "edit", parameters: {} } },
+          { type: "function", function: { name: "write", parameters: {} } },
+        ],
+      }),
+    });
+    const sseText = await sseRes.text();
+    const sentOptions1 = seenBodies[0]?.options as { num_ctx?: number; num_predict?: number };
+    expect(sentOptions1.num_predict).toBeGreaterThanOrEqual(1024);
+    expect(sentOptions1.num_ctx).toBeGreaterThanOrEqual(8192);
+    expect(sseText).toContain('"name":"edit"');
+    expect(sseText).toContain('\\"file_path\\":\\"hola_mundo.py\\"');
+    expect(sseText).toContain('\\"old_string\\":\\"Sysrem(\\\\\\"Hola Mundo\\\\\\")\\"');
+    expect(sseText).not.toContain("(End of file");
+
+    // Verify whole-file edit({content}) promotion + inferred file_path in non-stream response
+    const nonStreamRes = await fetch(`${proxy.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "gemma4:e2b",
+        stream: false,
+        max_tokens: 12,
+        messages: [
+          ...readHistory,
+          { role: "user", content: "y si edit falla reemplaza el archivo @hola_mundo.py" },
+        ],
+        tools: [
+          { type: "function", function: { name: "read", parameters: {} } },
+          { type: "function", function: { name: "edit", parameters: {} } },
+          { type: "function", function: { name: "write", parameters: {} } },
+        ],
+      }),
+    });
+    const nonStreamJson = (await nonStreamRes.json()) as {
+      choices?: Array<{
+        message?: { tool_calls?: Array<{ function?: { name?: string; arguments?: string } }> };
+      }>;
+    };
+    const sentOptions2 = seenBodies[1]?.options as { num_predict?: number };
+    expect(sentOptions2.num_predict).toBeGreaterThanOrEqual(1024);
+    const promotedCall = nonStreamJson.choices?.[0]?.message?.tool_calls?.[0]?.function;
+    expect(promotedCall?.name).toBe("write");
+    expect(JSON.parse(promotedCall?.arguments ?? "{}")).toEqual({
+      file_path: "C:\\Users\\Hp\\Desktop\\Gabz_Tareas\\Proyectos\\Pruebas\\hola_mundo.py",
+      content: 'print("Hola Mundo")\n',
+    });
+
+    // Preserve literal "1: foo" in old_string when file actually contains "1: foo"
+    const literalNumCtx = extractLocalToolMessageContext([
+      { role: "tool", content: "<path>map.yaml</path>\n<content>\n1: 1: foo\n</content>" },
+    ]);
+    const preservedCall = extractInlineToolCalls(
+      JSON.stringify({
+        name: "edit",
+        arguments: { file_path: "map.yaml", old_string: "1: foo", new_string: "1: bar" },
+      }),
+      new Set(["edit", "write"]),
+      literalNumCtx,
+    );
+    expect(JSON.parse(preservedCall?.toolCalls[0]?.argumentsJson ?? "{}")).toEqual({
+      file_path: "map.yaml",
+      old_string: "1: foo",
+      new_string: "1: bar",
+    });
   });
 });

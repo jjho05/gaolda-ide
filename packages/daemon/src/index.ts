@@ -50,6 +50,26 @@ function parseDaemonCliArgs(argv: string[]): DaemonServerOptions {
   return opts;
 }
 
+export function isMatchingEntrypointPath(
+  argPath: string,
+  selfPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const normalize = (value: string): string => {
+    if (platform !== "win32") {
+      return value;
+    }
+    let clean = value;
+    if (clean.startsWith("\\\\?\\UNC\\")) {
+      clean = `\\\\${clean.slice("\\\\?\\UNC\\".length)}`;
+    } else if (clean.startsWith("\\\\?\\")) {
+      clean = clean.slice("\\\\?\\".length);
+    }
+    return clean.toLowerCase();
+  };
+  return normalize(argPath) === normalize(selfPath);
+}
+
 function isMainEntrypoint(): boolean {
   const arg1 = process.argv[1];
   if (!arg1) {
@@ -58,7 +78,7 @@ function isMainEntrypoint(): boolean {
   try {
     const resolvedArg = fs.realpathSync(path.resolve(arg1));
     const resolvedSelf = fs.realpathSync(fileURLToPath(import.meta.url));
-    return resolvedArg === resolvedSelf;
+    return isMatchingEntrypointPath(resolvedArg, resolvedSelf);
   } catch {
     return false;
   }

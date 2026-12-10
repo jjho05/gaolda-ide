@@ -63,6 +63,7 @@ import {
   importLocalGguf,
   importLocalLlamaRuntime,
   inferQuantizationFromFilename,
+  isLikelyVisionModelName,
   isLoopbackUrl,
   isSupportedRuntimeArchiveName,
   maskApiKey,
@@ -707,7 +708,13 @@ export function createModelHubContext(opts: ModelHubContextOptions): ModelHubCon
       const matchingRoute = providersYamlEntries.find((route) => route.id === resolved.providerId);
       if (matchingRoute) {
         if (!matchingRoute.models.some((m) => m.id === resolved.model)) {
-          matchingRoute.models.push({ id: resolved.model, name: resolved.model });
+          matchingRoute.models.push({
+            id: resolved.model,
+            name: resolved.model,
+            ...(isLikelyVisionModelName(resolved.model)
+              ? { input: ["text", "image"] as Array<"text" | "image"> }
+              : {}),
+          });
         }
         defaultAgentModel = {
           provider: resolved.providerId,

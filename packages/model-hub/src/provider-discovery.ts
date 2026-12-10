@@ -162,6 +162,7 @@ function roundLatencyMs(ms: number): number {
 interface ProbeSuccess {
   ok: true;
   models: string[];
+  visionModels?: string[];
   latencyMs: number;
 }
 
@@ -184,6 +185,17 @@ function extractUniqueStrings(values: Array<string | undefined>): string[] {
   return out;
 }
 
+const VISION_MODEL_NAME_REGEX =
+  /(?:^|[-_:/])(?:vision|vl|llava|bakllava|moondream|minicpm[-_]?v|pixtral|gemma[-_]?[34])(?:$|[-_:/])/i;
+
+/**
+ * Heuristic fallback for identifying multimodal vision models when the provider does not
+ * return explicit `capabilities` metadata (for example LM Studio `/v1/models`).
+ */
+export function isLikelyVisionModelName(modelName: string): boolean {
+  return VISION_MODEL_NAME_REGEX.test(modelName.trim());
+}
+
 async function probeOllamaEndpoint(
   baseUrl: string,
   fetchImpl: typeof fetch,
@@ -202,7 +214,13 @@ async function probeOllamaEndpoint(
       return { ok: false };
     }
     const payload = (await res.json()) as {
-      models?: Array<{ name?: unknown; model?: unknown; id?: unknown; size?: unknown }>;
+      models?: Array<{
+        name?: unknown;
+        model?: unknown;
+        id?: unknown;
+        size?: unknown;
+        capabilities?: unknown;
+      }>;
     };
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.models)) {
       return { ok: false };
@@ -220,9 +238,12 @@ async function probeOllamaEndpoint(
                 : null;
         if (!rawName || !rawName.trim()) return null;
         const size = typeof entry.size === "number" && entry.size > 0 ? entry.size : null;
-        const isVision = /(?:^|[-_:/])(?:vision|vl|llava|bakllava|moondream)(?:$|[-_:/])/i.test(
-          rawName,
-        );
+        const hasVisionCap =
+          Array.isArray(entry.capabilities) &&
+          entry.capabilities.some(
+            (cap) => typeof cap === "string" && cap.trim().toLowerCase() === "vision",
+          );
+        const isVision = hasVisionCap || isLikelyVisionModelName(rawName);
         return { name: rawName.trim(), size, isVision, idx };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -235,9 +256,13 @@ async function probeOllamaEndpoint(
     });
 
     const models = extractUniqueStrings(candidates.map((c) => c.name));
+    const visionModels = extractUniqueStrings(
+      candidates.filter((c) => c.isVision).map((c) => c.name),
+    );
     return {
       ok: true,
       models,
+      ...(visionModels.length > 0 ? { visionModels } : {}),
       latencyMs: roundLatencyMs(performance.now() - start),
     };
   } catch {
@@ -274,9 +299,11 @@ async function probeLmStudioEndpoint(
         return typeof entry.id === "string" ? entry.id : undefined;
       }),
     );
+    const visionModels = models.filter((name) => isLikelyVisionModelName(name));
     return {
       ok: true,
       models,
+      ...(visionModels.length > 0 ? { visionModels } : {}),
       latencyMs: roundLatencyMs(performance.now() - start),
     };
   } catch {
@@ -299,6 +326,9 @@ function buildDiscoveryRecord(
     baseUrl,
     reachable: outcome.ok,
     models: outcome.ok ? outcome.models : [],
+    ...(outcome.ok && outcome.visionModels && outcome.visionModels.length > 0
+      ? { visionModels: outcome.visionModels }
+      : {}),
     latencyMs: outcome.ok ? outcome.latencyMs : null,
   });
 }

@@ -15,6 +15,7 @@ import {
   verifyBearerToken,
   writeDiscoveryFile,
 } from "../src/auth.js";
+import { isMatchingEntrypointPath } from "../src/index.js";
 
 const tempDirs: string[] = [];
 
@@ -301,5 +302,25 @@ describe("daemon auth & discovery (Review Focus #1 & #5)", () => {
     expect(verifyBearerToken("short", token)).toBe(false);
     expect(verifyBearerToken("0".repeat(64), token)).toBe(false);
     expect(verifyBearerToken(null, token)).toBe(false);
+  });
+
+  it("matches Windows verbatim UNC entrypoint paths (\\\\?\\) returned by Tauri resource_dir()", () => {
+    expect(
+      isMatchingEntrypointPath(
+        "\\\\?\\C:\\Users\\Hp\\AppData\\Local\\Gaolda IDE\\resources\\daemon\\dist\\index.js",
+        "c:\\Users\\Hp\\AppData\\Local\\Gaolda IDE\\resources\\daemon\\dist\\index.js",
+        "win32",
+      ),
+    ).toBe(true);
+    expect(
+      isMatchingEntrypointPath(
+        "\\\\?\\UNC\\server\\share\\daemon\\dist\\index.js",
+        "\\\\server\\share\\daemon\\dist\\index.js",
+        "win32",
+      ),
+    ).toBe(true);
+    expect(isMatchingEntrypointPath("/opt/gaolda/index.js", "/opt/gaolda/other.js", "linux")).toBe(
+      false,
+    );
   });
 });

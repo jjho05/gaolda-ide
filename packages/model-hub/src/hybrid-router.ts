@@ -13,6 +13,7 @@ import type { KeychainSecretStore } from "./keychain-store.js";
 import type { LlamaServerController } from "./llama-server-controller.js";
 import {
   discoverExternalProviders,
+  isLikelyVisionModelName,
   isLoopbackUrl,
   normalizeValidatedBaseUrl,
   validateProviderBaseUrl,
@@ -455,6 +456,9 @@ export class HybridModelRouter {
             name: localStatus.modelName ?? localStatus.modelId,
             contextWindow: ctx,
             maxTokens,
+            ...(isLikelyVisionModelName(localStatus.modelId)
+              ? { input: ["text", "image"] as Array<"text" | "image"> }
+              : {}),
           },
         ],
       });
@@ -471,6 +475,7 @@ export class HybridModelRouter {
 
       const extCtx = routingConfig.contextTokenBudget;
       const extMaxTokens = computeLocalDefaultMaxTokens(extCtx);
+      const visionModels = new Set(ext.visionModels ?? []);
       usedRouteIds.add(ext.id);
       providersYamlEntries.push({
         id: ext.id,
@@ -486,6 +491,9 @@ export class HybridModelRouter {
           name: modelId,
           contextWindow: extCtx,
           maxTokens: extMaxTokens,
+          ...(visionModels.has(modelId) || isLikelyVisionModelName(modelId)
+            ? { input: ["text", "image"] as Array<"text" | "image"> }
+            : {}),
         })),
       });
     }

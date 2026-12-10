@@ -454,7 +454,13 @@ function createDefaultSpawnHost(
         const resolvedRoutes: DshProviderRoute[] = [];
         for (const route of rawRoutes) {
           if (isLocalOllamaRoute(route)) {
-            const proxy = await startLocalToolProxy({ upstreamBaseUrl: route.baseUrl });
+            const proxy = await startLocalToolProxy({
+              upstreamBaseUrl: route.baseUrl,
+              preferNativeOllamaApi: true,
+              ...(route.defaultContextWindow !== undefined
+                ? { contextWindow: route.defaultContextWindow }
+                : {}),
+            });
             localToolProxies.push(proxy);
             resolvedRoutes.push({ ...route, baseUrl: proxy.baseUrl });
           } else {

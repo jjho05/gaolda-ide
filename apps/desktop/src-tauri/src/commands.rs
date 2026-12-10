@@ -493,8 +493,21 @@ fn resolve_node_executable() -> String {
 
 static BUNDLED_RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+/// Strips Windows `\\?\` / `\\?\UNC\` verbatim prefixes (as returned by `app.path().resource_dir()`
+/// or `std::fs::canonicalize`) so Node.js `import.meta.url` comparisons and child tools stay clean.
+pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc_tail) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc_tail}"));
+    }
+    if let Some(drive_tail) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(drive_tail);
+    }
+    path.to_path_buf()
+}
+
 pub fn set_bundled_resource_dir(path: PathBuf) {
-    let _ = BUNDLED_RESOURCE_DIR.set(path);
+    let _ = BUNDLED_RESOURCE_DIR.set(strip_windows_verbatim_prefix(&path));
 }
 
 pub fn find_daemon_entrypoint_with_resources(
@@ -504,7 +517,7 @@ pub fn find_daemon_entrypoint_with_resources(
 ) -> Option<PathBuf> {
     let mut resource_roots: Vec<PathBuf> = Vec::new();
     if let Some(res_dir) = bundled_resource_dir {
-        resource_roots.push(res_dir.to_path_buf());
+        resource_roots.push(strip_windows_verbatim_prefix(res_dir));
     }
     if let Some(dir) = exe_dir {
         resource_roots.push(dir.to_path_buf());
@@ -2090,6 +2103,18 @@ mod tests {
         assert_eq!(resolved, Some(bundled_entry));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn strips_windows_verbatim_unc_prefix_from_resource_dir() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\Hp\AppData\Local\Gaolda IDE")),
+            PathBuf::from(r"C:\Users\Hp\AppData\Local\Gaolda IDE")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\Gaolda IDE")),
+            PathBuf::from(r"\\server\share\Gaolda IDE")
+        );
     }
 
     #[test]

@@ -859,4 +859,46 @@ describe("HybridModelRouter (Offline Guard, Prompt Cache, Token Budget & DSH Rou
       cloudFallbackRouter.resolveRoute("chat", { offlineMode: true }),
     ).rejects.toBeInstanceOf(OfflineModeError);
   });
+
+  it("propagates Ollama vision capabilities (e.g. gemma4:e2b) to input: ['text', 'image'] for DSH", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/tags")) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: "qwen2.5-coder:7b",
+                size: 4_000_000_000,
+                capabilities: ["completion", "tools"],
+              },
+              {
+                name: "gemma4:e2b",
+                size: 7_000_000_000,
+                capabilities: ["completion", "vision", "tools"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const discovered = await discoverExternalProviders({
+      ollamaBaseUrl: "http://127.0.0.1:11434",
+      lmStudioBaseUrl: "http://127.0.0.1:1234",
+      fetchImpl: mockFetch,
+    });
+    const ollama = discovered.find((p) => p.id === "ollama-local");
+    expect(ollama?.visionModels).toEqual(["gemma4:e2b"]);
+
+    const router = new HybridModelRouter({ externalProviders: discovered });
+    const dsh = await router.buildDshProviderRoutes({ offlineMode: false });
+    const ollamaRoute = dsh.providersYamlEntries.find((r) => r.id === "ollama-local");
+    const coder = ollamaRoute?.models.find((m) => m.id === "qwen2.5-coder:7b");
+    const gemma = ollamaRoute?.models.find((m) => m.id === "gemma4:e2b");
+    expect(coder?.input).toBeUndefined();
+    expect(gemma?.input).toEqual(["text", "image"]);
+  });
 });

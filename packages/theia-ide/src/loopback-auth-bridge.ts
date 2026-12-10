@@ -660,9 +660,9 @@ function resolveTheiaResourceFile(pathname: string, roots: readonly string[]): s
     return null;
   }
   const withoutLeadingSlash = decoded.replace(/^\/+/, "");
-  // Theia emits `.../theia-resource/file///abs/path` (no colon) while VS Code-style
-  // URIs use `file:///abs/path`; accept both.
-  if (!/^file(?::|\/)/i.test(withoutLeadingSlash)) {
+  // Theia emits `.../theia-resource/file///abs/path` (no colon), VS Code-style
+  // URIs use `file:///abs/path`, and raw Windows joins yield `fileC:/abs/path`.
+  if (!/^file(?::|\/|[A-Za-z]:)/i.test(withoutLeadingSlash)) {
     return null;
   }
   let fsPath = withoutLeadingSlash.replace(/^file:?\/*/i, "/");
@@ -796,9 +796,7 @@ export async function startLoopbackAuthBridge(
         parsedUrl.pathname.endsWith(".html") ||
         acceptHeader.includes("text/html"));
 
-    const isDiagEndpoint = req.method === "POST" && parsedUrl.pathname === "/__gaolda_diag";
-
-    if (!isStaticAsset && !mayBeHtml && !isDiagEndpoint) {
+    if (!isStaticAsset) {
       const presented = extractPresentedEmbedSecret(req, parsedUrl);
       if (!verifyTheiaEmbedSecret(presented, embedSecret)) {
         res.writeHead(403, { "Content-Type": "text/plain" });
@@ -996,7 +994,7 @@ export async function startLoopbackAuthBridge(
     }
 
     const upstreamPath = stripEmbedParamRaw(rawUpgradeUrl);
-    const upstreamSocket = net.connect(Number(parsedUrl.port), parsedUrl.hostname);
+    const upstreamSocket = net.connect(targetPort, "127.0.0.1");
     trackSocket(upstreamSocket);
 
     const teardown = () => {
@@ -1011,7 +1009,7 @@ export async function startLoopbackAuthBridge(
       const upstreamHeaders = rewriteUpstreamHeaders(
         req.headers,
         bridgePort,
-        Number(parsedUrl.port),
+        targetPort,
         capturedToken,
       );
       const headerLines: string[] = [`${req.method ?? "GET"} ${upstreamPath} HTTP/1.1`];

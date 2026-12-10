@@ -13,6 +13,19 @@ export {
 } from "./client.js";
 export { CLI_USAGE, type CliDeps, type CliResult, runCli } from "./commands.js";
 
+function normalizeEntrypointPath(value: string): string {
+  if (process.platform !== "win32") {
+    return value;
+  }
+  let clean = value;
+  if (clean.startsWith("\\\\?\\UNC\\")) {
+    clean = `\\\\${clean.slice("\\\\?\\UNC\\".length)}`;
+  } else if (clean.startsWith("\\\\?\\")) {
+    clean = clean.slice("\\\\?\\".length);
+  }
+  return clean.toLowerCase();
+}
+
 function isMainEntrypoint(): boolean {
   const arg1 = process.argv[1];
   if (!arg1) {
@@ -21,7 +34,7 @@ function isMainEntrypoint(): boolean {
   try {
     const resolvedArg = fs.realpathSync(path.resolve(arg1));
     const resolvedSelf = fs.realpathSync(fileURLToPath(import.meta.url));
-    return resolvedArg === resolvedSelf;
+    return normalizeEntrypointPath(resolvedArg) === normalizeEntrypointPath(resolvedSelf);
   } catch {
     return false;
   }

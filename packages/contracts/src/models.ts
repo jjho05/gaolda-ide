@@ -201,6 +201,7 @@ export const ExternalProviderDiscoverySchema = z.object({
   baseUrl: z.string().url(),
   reachable: z.boolean(),
   models: z.array(z.string()),
+  visionModels: z.array(z.string()).optional(),
   latencyMs: z.number().nonnegative().nullable(),
 });
 export type ExternalProviderDiscovery = z.infer<typeof ExternalProviderDiscoverySchema>;

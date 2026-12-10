@@ -75,6 +75,7 @@ export {
   DEFAULT_OLLAMA_BASE_URL,
   type DiscoverExternalProvidersOptions,
   discoverExternalProviders,
+  isLikelyVisionModelName,
   isLoopbackUrl,
   normalizeValidatedBaseUrl,
   resolveDefaultOllamaBaseUrl,

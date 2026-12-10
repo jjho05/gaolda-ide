@@ -172,29 +172,59 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-function terminateWindowsProcessTree(pid: number): Promise<void> {
+function terminateWindowsProcessTree(pid: number, onFallbackKill?: () => void): Promise<void> {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = () => {
+    let killer: ChildProcess | null = null;
+    const finish = (killFallback: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killFallback) {
+        try {
+          onFallbackKill?.();
+        } catch {
+          // Process already exited
+        }
+      }
       resolve();
     };
-    const timer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
+    const timer = setTimeout(
+      () => {
+        try {
+          killer?.kill("SIGKILL");
+        } catch {
+          // Ignore
+        }
+        finish(true);
+      },
+      Math.max(250, POST_SIGKILL_FAILSAFE_MS - 250),
+    );
     timer.unref?.();
 
     try {
-      const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+      killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
         stdio: "ignore",
         windowsHide: true,
       });
-      killer.once("exit", finish);
-      killer.once("error", finish);
+      killer.once("exit", (code) => finish(code !== 0));
+      killer.once("error", () => finish(true));
     } catch {
-      finish();
+      finish(true);
     }
   });
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 function isPosixProcessGroupAlive(pgid: number): boolean {
@@ -463,26 +493,43 @@ function createDefaultSpawnHost(
       }
 
       if (isWindows) {
-        if (procState.exited) {
+        if (procState.exited && !isPidAlive(pid)) {
           return;
         }
         await new Promise<void>((resolve) => {
           let settled = false;
+          let taskkillDone = false;
+          let pollTimer: ReturnType<typeof setInterval> | null = null;
           const finish = () => {
             if (settled) return;
             settled = true;
             clearTimeout(failsafeTimer);
-            child.off("exit", finish);
-            child.off("error", finish);
+            if (pollTimer !== null) clearInterval(pollTimer);
+            child.off("exit", maybeFinish);
+            child.off("error", maybeFinish);
             resolve();
+          };
+          const maybeFinish = () => {
+            if (taskkillDone && procState.exited && !isPidAlive(pid)) {
+              finish();
+            }
           };
           const failsafeTimer = setTimeout(finish, POST_SIGKILL_FAILSAFE_MS);
           failsafeTimer.unref?.();
-          child.once("exit", finish);
-          child.once("error", finish);
-          void terminateWindowsProcessTree(pid).then(() => {
-            if (procState.exited) {
-              finish();
+          child.once("exit", maybeFinish);
+          child.once("error", maybeFinish);
+          void terminateWindowsProcessTree(pid, () => {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Ignore
+            }
+          }).then(() => {
+            taskkillDone = true;
+            maybeFinish();
+            if (!settled && pollTimer === null) {
+              pollTimer = setInterval(maybeFinish, POSIX_GROUP_POLL_INTERVAL_MS);
+              pollTimer.unref?.();
             }
           });
         });

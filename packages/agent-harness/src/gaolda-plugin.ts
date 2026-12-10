@@ -377,7 +377,7 @@ body:not([data-ds-dark-theme])[data-gaolda-theme="gaolda-light"] {
   return `html, body { background-color: ${initialBg}; }${darkOverride}${brandCss}`;
 }
 
-function buildEmbedBootstrapScript(themeId: string, workspacePath: string): string {
+export function buildEmbedBootstrapScript(themeId: string, workspacePath: string): string {
   const isDark = themeId !== "gaolda-light";
   const themeJson = JSON.stringify(themeId);
   const paramJson = JSON.stringify(EMBED_QUERY_PARAM);
@@ -505,6 +505,40 @@ function buildEmbedBootstrapScript(themeId: string, workspacePath: string): stri
         } catch (_) {}
         return origFetch(input, init);
       };
+      var XHR = window.XMLHttpRequest;
+      if (XHR && XHR.prototype) {
+        var origXhrOpen = XHR.prototype.open;
+        var origXhrSend = XHR.prototype.send;
+        XHR.prototype.open = function(method, url) {
+          this.__gaoldaSameOrigin = false;
+          try {
+            var xhrUrl = new URL(String(url), window.location.origin);
+            if (xhrUrl.origin === window.location.origin) {
+              this.__gaoldaSameOrigin = true;
+            }
+          } catch (_) {}
+          return origXhrOpen.apply(this, arguments);
+        };
+        XHR.prototype.send = function() {
+          if (this.__gaoldaSameOrigin) {
+            try { this.setRequestHeader(${headerJson}, secret); } catch (_) {}
+          }
+          return origXhrSend.apply(this, arguments);
+        };
+      }
+      // Route DSH file/image uploads through main-window fetch so x-gaolda-embed attaches
+      // instead of failing 401 inside an unauthenticated blob: Web Worker on cross-site iframes.
+      if (!window.__DSH_FILE_UPLOAD__) {
+        window.__DSH_FILE_UPLOAD__ = {
+          fetch: function(uploadPath, init) {
+            var resolved = uploadPath;
+            try {
+              resolved = new URL(String(uploadPath), window.location.origin + "/").toString();
+            } catch (_) {}
+            return window.fetch(resolved, init);
+          }
+        };
+      }
       var OrigWebSocket = window.WebSocket;
       if (OrigWebSocket) {
         var PatchedWebSocket = function(url, protocols) {

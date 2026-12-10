@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -118,6 +119,8 @@ const DOC_OR_TEST_DIR_NAMES = new Set([
 const DOC_MARKDOWN_RE =
   /^(?:readme|changelog|history|contributing|authors|security)(?:\.[^.]+)?\.md$/i;
 const DSH_ASSET_SEGMENT_RE = /(?:^|[/\\])(?:assets|skills|references|devtools)(?:[/\\]|$)/i;
+const MSBUILD_TEMP_EXT_RE =
+  /\.(?:tlog|lastbuildstate|obj|iobj|ipdb|ilk|pdb|vcxproj(?:\.[^.]+)?|sln)$/i;
 
 function shouldPreserveTypeDeclaration(fullPath) {
   // Monaco Editor's worker can inspect bundled TypeScript lib definitions at runtime.
@@ -190,11 +193,28 @@ export function stripNonRuntimeArtifacts(rootDir, targetTriple = detectHostTarge
           fs.rmSync(fullPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
           continue;
         }
+        if (
+          relPosix.includes("node_modules/") &&
+          (entry.name === "obj" || entry.name.endsWith(".tlog")) &&
+          /(?:^|\/)build\//i.test(relPosix)
+        ) {
+          fs.rmSync(fullPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+          continue;
+        }
         walk(fullPath);
         continue;
       }
 
       if (!stat.isFile()) continue;
+
+      if (
+        relPosix.includes("node_modules/") &&
+        /(?:^|\/)build\//i.test(relPosix) &&
+        MSBUILD_TEMP_EXT_RE.test(entry.name)
+      ) {
+        fs.rmSync(fullPath, { force: true });
+        continue;
+      }
 
       if (entry.name.endsWith(".map") || entry.name.endsWith(".tsbuildinfo")) {
         fs.rmSync(fullPath, { force: true });
@@ -331,19 +351,86 @@ export function prepareStandaloneBundle(options = {}) {
       // Force hoisted linker so Tauri resource bundler copies real directories instead of .pnpm symlinks.
       const daemonBundleDir = path.join(resourcesDir, "daemon");
       fs.rmSync(daemonBundleDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-      execFileSync(
-        process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-        [
-          "--filter",
-          "@gaolda/daemon",
-          "deploy",
-          "--prod",
-          "--legacy",
-          "--config.node-linker=hoisted",
-          daemonBundleDir,
-        ],
-        { cwd: repoRoot, stdio: "inherit", shell: process.platform === "win32" },
-      );
+      // On Windows, node-gyp embeds `<cwd>/build/node.profdata` unquoted on Node 24+,
+      // which breaks if the workspace path contains spaces (e.g. `Gaolda IDE`). Deploy
+      // into a space-free temp dir first and move it into `daemonBundleDir` when needed.
+      const needsSpaceFreeDeploy = process.platform === "win32" && daemonBundleDir.includes(" ");
+      const stageTargetDir = needsSpaceFreeDeploy
+        ? path.join(os.tmpdir(), `gaolda-daemon-deploy-${process.pid}`)
+        : daemonBundleDir;
+      if (needsSpaceFreeDeploy) {
+        fs.rmSync(stageTargetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+      const childEnv = { ...process.env };
+      if (!childEnv.npm_config_node_gyp) {
+        try {
+          const pnpmStoreDir = path.join(repoRoot, "node_modules", ".pnpm");
+          const gypDir = fs
+            .readdirSync(pnpmStoreDir)
+            .find((name) => name.startsWith("node-gyp@12.") || name.startsWith("node-gyp@13."));
+          if (gypDir) {
+            const gypBin = path.join(
+              pnpmStoreDir,
+              gypDir,
+              "node_modules",
+              "node-gyp",
+              "bin",
+              "node-gyp.js",
+            );
+            if (fs.existsSync(gypBin)) {
+              childEnv.npm_config_node_gyp = gypBin;
+            }
+          }
+        } catch {
+          // Fall back to pnpm's bundled node-gyp
+        }
+      }
+      const deployTarget =
+        !needsSpaceFreeDeploy &&
+        !path.relative(repoRoot, stageTargetDir).startsWith("..") &&
+        !path.isAbsolute(path.relative(repoRoot, stageTargetDir)) &&
+        !path.relative(repoRoot, stageTargetDir).includes(" ")
+          ? path.relative(repoRoot, stageTargetDir)
+          : stageTargetDir;
+      try {
+        execFileSync(
+          process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+          [
+            "--filter",
+            "@gaolda/daemon",
+            "deploy",
+            "--prod",
+            "--legacy",
+            "--config.node-linker=hoisted",
+            deployTarget,
+          ],
+          { cwd: repoRoot, env: childEnv, stdio: "inherit", shell: process.platform === "win32" },
+        );
+        if (needsSpaceFreeDeploy) {
+          fs.mkdirSync(path.dirname(daemonBundleDir), { recursive: true });
+          try {
+            fs.renameSync(stageTargetDir, daemonBundleDir);
+          } catch {
+            fs.cpSync(stageTargetDir, daemonBundleDir, { recursive: true, force: true });
+            fs.rmSync(stageTargetDir, {
+              recursive: true,
+              force: true,
+              maxRetries: 5,
+              retryDelay: 50,
+            });
+          }
+        }
+      } catch (err) {
+        if (needsSpaceFreeDeploy) {
+          fs.rmSync(stageTargetDir, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 50,
+          });
+        }
+        throw err;
+      }
       stripNonRuntimeArtifacts(daemonBundleDir, targetTriple);
     } else {
       const stageDirs = [
