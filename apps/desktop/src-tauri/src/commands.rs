@@ -1817,7 +1817,10 @@ mod tests {
                 "/usr/local/bin/node",
             ]),
         );
-        assert_eq!(resolved_bundled, "/Applications/Gaolda IDE.app/Contents/MacOS/node");
+        assert_eq!(
+            PathBuf::from(&resolved_bundled),
+            PathBuf::from("/Applications/Gaolda IDE.app/Contents/MacOS/node")
+        );
 
         // 3. Active node on $PATH wins over standard fallbacks when present
         let resolved_path = resolve_node_executable_with(
@@ -1831,8 +1834,8 @@ mod tests {
             ]),
         );
         assert_eq!(
-            resolved_path,
-            "/Users/dev/.nvm/versions/node/v24.0.0/bin/node"
+            PathBuf::from(&resolved_path),
+            PathBuf::from("/Users/dev/.nvm/versions/node/v24.0.0/bin/node")
         );
 
         // 4. GUI macOS/Linux launch with minimal $PATH (/usr/bin:/bin) falls back to /opt/homebrew/bin/node then /usr/local/bin/node
@@ -2141,8 +2144,8 @@ mod tests {
             |_| vec!["v20.11.0".to_string(), "v24.3.0".to_string()],
         );
         assert_eq!(
-            resolved_nvm,
-            "/Users/dev/.nvm/versions/node/v24.3.0/bin/node"
+            PathBuf::from(&resolved_nvm),
+            PathBuf::from("/Users/dev/.nvm/versions/node/v24.3.0/bin/node")
         );
 
         // Volta shim takes priority over nvm/fnm
@@ -2155,7 +2158,10 @@ mod tests {
             exists_set(&["/Users/dev/.volta/bin/node"]),
             |_| Vec::new(),
         );
-        assert_eq!(resolved_volta, "/Users/dev/.volta/bin/node");
+        assert_eq!(
+            PathBuf::from(&resolved_volta),
+            PathBuf::from("/Users/dev/.volta/bin/node")
+        );
 
         // fnm default alias fallback
         let resolved_fnm = resolve_node_executable_with_home(
@@ -2167,7 +2173,10 @@ mod tests {
             exists_set(&["/Users/dev/.fnm/aliases/default/bin/node"]),
             |_| Vec::new(),
         );
-        assert_eq!(resolved_fnm, "/Users/dev/.fnm/aliases/default/bin/node");
+        assert_eq!(
+            PathBuf::from(&resolved_fnm),
+            PathBuf::from("/Users/dev/.fnm/aliases/default/bin/node")
+        );
     }
 
     #[test]
