@@ -105,10 +105,82 @@ jobs:
             git push origin "$RELEASE_TAG"
           fi
 
-  build-desktop:
-    name: Package Standalone (${{ matrix.label }})
+  prepare-release:
+    name: Ensure GitHub Release Exists
     needs: [preflight, create-release-tag]
     if: always() && needs.preflight.result == 'success' && (needs.create-release-tag.result == 'success' || needs.create-release-tag.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create or reuse GitHub Release for ${{ needs.preflight.outputs.release_tag }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          RELEASE_DRAFT: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release }}
+          RELEASE_PRERELEASE: ${{ contains(needs.preflight.outputs.release_tag, '-') }}
+        run: |
+          node - <<'EOF'
+          const repo = process.env.GITHUB_REPOSITORY;
+          const tag = process.env.RELEASE_TAG;
+          const draft = process.env.RELEASE_DRAFT === "true";
+          const prerelease = process.env.RELEASE_PRERELEASE === "true";
+          const token = process.env.GH_TOKEN;
+          const headers = {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${token}`,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "gaolda-release-workflow",
+          };
+          const body = [
+            "## Gaolda IDE — Standalone Multi-OS Release",
+            "",
+            "- **3-Mode Zero-Unmount Workbench (`IDE + Agents` / `Solo IDE` / `Agents`)**: Instant switching without losing editor or chat state, real on-demand hibernation (`0 MB` at rest), conflict-free shortcuts (`⌘⌥1/2/3`, `⌘⇧P`, `⌘⌥K/I/L/J`), and Command Palette.",
+            "- **Zero-Ollama 1-Click Local AI & Auto-Compaction**: Curated GGUF catalog + 1-click `llama-server` setup, RAM Traffic Light, resumable downloads, Ollama/LM Studio discovery, OS Keychain Cloud APIs, Hybrid Router, and proportional local context auto-compaction.",
+            "- **Multi-Terminal Real PTY Deck & 7 Built-in CLIs**: Native Rust `portable-pty` + POSIX PTY splits (`1x1`/`2x1`/`2x2`) supporting Claude Code, Codex, Gemini CLI, OpenCode, Aider, Antigravity (`agy`), Shell, and `~/.gaolda/harnesses/*.json` with isolated Git Worktrees and `.gaolda/bus/`.",
+            "- **Cursor Layer (`⌘⌥K` / `⌘⌥I` / `Tab`) & Safety Guards**: Editor-synced Inline Edit & multi-file Composer with automatic `.gaolda/rollback/` snapshots, bounded big-doc diffing, Anti-SSRF context protection, and safe Git conflict auto-abort.",
+            "- **Full MCP (`tools/call` + SSE), Dual Spec Graph & Browser Preview On-Demand**: Real Spec Graph worker execution in worktrees and zero-Chromium loopback CDP preview.",
+            "- **Hardened & Verified**: Passed zero-telemetry (0), license (0), 8 GB Eco offline rehearsal, Rust tests, and 18/18 Extreme Chaos QA scenarios (`C01`–`C18`).",
+            "- **Native Desktop Installers & Auto-Updates**: `.dmg` (Apple Silicon & Intel), `.AppImage` / `.deb` (Linux x64 & ARM64), and `.msi` / `.exe` (Windows x64 & ARM64) with signed in-app updates via `tauri-plugin-updater` (disabled in Offline Mode).",
+            "",
+            "### First-run notes (unsigned OS binaries)",
+            "- **macOS (`.dmg`)**: If Gatekeeper blocks launch, run `xattr -cr \"/Applications/Gaolda IDE.app\"` or right-click → **Open**.",
+            "- **Linux (`.AppImage` / `.deb`)**: Run `chmod +x Gaolda-IDE*.AppImage && ./Gaolda-IDE*.AppImage` or `sudo apt install ./gaolda-ide*.deb`.",
+            "- **Windows (`.msi` / `.exe`)**: On SmartScreen, click **More info → Run anyway**.",
+          ].join("\n");
+          (async () => {
+            const listRes = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=30`, { headers });
+            if (!listRes.ok) throw new Error(`Failed listing releases: ${listRes.status} ${await listRes.text()}`);
+            const releases = await listRes.json();
+            if (releases.some((r) => r.tag_name === tag)) {
+              console.log(`Release for ${tag} already exists.`);
+              return;
+            }
+            const createRes = await fetch(`https://api.github.com/repos/${repo}/releases`, {
+              method: "POST",
+              headers: { ...headers, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                tag_name: tag,
+                name: `Gaolda IDE ${tag}`,
+                body,
+                draft,
+                prerelease,
+              }),
+            });
+            if (!createRes.ok && createRes.status !== 422) {
+              throw new Error(`Failed creating release: ${createRes.status} ${await createRes.text()}`);
+            }
+            console.log(`Release ${tag} ensured (status ${createRes.status}).`);
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
+
+  build-desktop:
+    name: Package Standalone (${{ matrix.label }})
+    needs: [preflight, prepare-release]
+    if: always() && needs.preflight.result == 'success' && needs.prepare-release.result == 'success'
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -213,6 +285,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
           projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          retryAttempts: 2
           tagName: ${{ needs.preflight.outputs.release_tag }}
           releaseName: "Gaolda IDE ${{ needs.preflight.outputs.release_tag }}"
           releaseBody: |
